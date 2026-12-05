@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-05T13:03:49.508Z. Report: defeda6d-a900-465d-a8fd-6996017d7c1c. **Provisional.**
+Generated: 2026-12-05T13:08:00.322Z. Report: 7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0. **Provisional.**
 
-Observed API requests: 561. Total tokens with all fields present: 83929893.
+Observed API requests: 575. Total tokens with all fields present: 85973316.
 
-Observed event span: 6289305 ms. API-request time: 7855817 ms. These are not summed agent/task wall time.
+Observed event span: 6519288 ms. API-request time: 7959815 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -15,7 +15,7 @@ Observed event span: 6289305 ms. API-request time: 7855817 ms. These are not sum
 | docs/tasks/2026-12-05-config-loader / kordrun:implementer | claude-haiku-5-5, claude-opus-5-5 | high, low | 1933988 | 125 | 78588 | 205738 | 22050890 | 1725712 | stopped | agent_summary |
 | docs/tasks/2026-12-05-config-loader / kordrun:test-writer | claude-haiku-5-5, claude-sonnet-5-5 | high, low | unavailable | 144 | 87295 | 288059 | 17700385 | 889753 | stopped | agent_summary |
 | docs/tasks/2026-12-05-config-loader / compaction | claude-opus-5-5 | high | unavailable | 1 | 2160 | 8576 | 322964 | 59 | request_observations | compact |
-| docs/tasks/2026-12-05-config-loader / coordinator | claude-opus-5-5 | high | unavailable | 81 | 196 | 135869 | 17985331 | 439084 | request_observations | repl_main_thread |
+| docs/tasks/2026-12-05-config-loader / coordinator | claude-opus-5-5 | high | unavailable | 95 | 226 | 144056 | 20002665 | 456956 | request_observations | repl_main_thread |
 | docs/tasks/2026-12-05-config-loader / unattributed | claude-haiku-5-5 | medium | unavailable | 1 | 2973 | 25 | 0 | 0 | request_observations | generate_session_title |
 | docs/tasks/2026-12-05-config-loader / unattributed | claude-opus-5-5 | high | unavailable | 3 | 1518 | 148 | 683881 | 168 | request_observations | prompt_suggestion |
 

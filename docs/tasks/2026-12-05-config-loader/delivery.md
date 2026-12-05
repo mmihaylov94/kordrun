@@ -1,0 +1,13 @@
+# Delivery
+
+Index only. The immutable observations are the linked evidence files and the delivery entries in
+[records/](records/), rendered in [status.md](status.md).
+
+| State | Head | Evidence |
+|---|---|---|
+| local-complete | working tree, snapshot `ff3a1ca3…` | [evidence/009-local-verification-3.md](evidence/009-local-verification-3.md) |
+| published | `5a26f77` on [PR #3](https://github.com/mmihaylov94/kordrun/pull/3) (draft); Linux and Windows CI passed | [evidence/010-ci-5a26f77.md](evidence/010-ci-5a26f77.md) |
+
+This audit closure commit cannot record its own hash or CI result. The final PR head, its checks and
+the ready-for-review transition are reported in the [PR](https://github.com/mmihaylov94/kordrun/pull/3)
+body and the task's final report. The PR is not merged by this workflow.

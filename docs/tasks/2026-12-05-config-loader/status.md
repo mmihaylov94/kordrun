@@ -1,19 +1,20 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-05T13:03:48.989Z.
+Recorded through: 2026-12-05T13:07:59.859Z.
 
-Stage: Local work complete; not published
+Stage: Delivery observed: published
 
-Next: Await owner review or explicit publication instructions.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
-Evidence: [evidence/009-local-verification-3.md](evidence/009-local-verification-3.md)
+Evidence: [evidence/010-ci-5a26f77.md](evidence/010-ci-5a26f77.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/3
+Observed head: 5a26f77e70c160401e18498578dffe7be0eb5151
 
 Recorded open items:
-- Commit and push the feature branch
-- Open a draft PR to main
-- Hosted Linux and Windows CI (Node 22) on the PR head (AC-18)
-- Mark the PR ready only after current-head checks pass; do not merge
+- Verify hosted CI for the audit closure commit (final PR head) on the PR; the final SHA, checks and readiness are reported in the PR body, not in this record
+- Mark the PR ready only after that final head passes; do not merge
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

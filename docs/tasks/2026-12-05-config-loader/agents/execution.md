@@ -42,5 +42,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-05T13:03:30.169Z | result | D017 | completed [records/000035.json](../records/000035.json) · [agents/017-reviewer-round2-result.md](../agents/017-reviewer-round2-result.md) |
 | 2026-12-05T13:03:48.592Z | checkpoint | — | deliver [records/000036.json](../records/000036.json) |
 | 2026-12-05T13:03:48.989Z | delivery | — | local-complete [records/000037.json](../records/000037.json) · [evidence/009-local-verification-3.md](../evidence/009-local-verification-3.md) |
+| 2026-12-05T13:07:59.859Z | delivery | — | published [records/000038.json](../records/000038.json) · [evidence/010-ci-5a26f77.md](../evidence/010-ci-5a26f77.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
