@@ -32,8 +32,14 @@ Inspect changes and stage explicit paths for authorized commits. Never merge aut
 For PRs targeting main, require the current source head's Linux and Windows tooling checks.
 Update this file and CLAUDE.md consistently, and keep README setup aligned with implemented behavior.
 
-For explicitly invoked full Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
-conversation. Follow the installed protocol, role reuse, independent gates and audit recorder.
+For new explicitly invoked full Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
+conversation. Accept the command and full multiline request as one message, including an explicit
+pasted request routed through the Skill tool. Do not require a separate command/prompt exchange or
+re-invoke the workflow after it loads. Ordinary coding requests do not start a full workflow.
+For bounded corrections use /kordrun:follow-up in the original conversation, with the original task
+path and full request in one message. Preserve actual worker identities and numbered follow-up audit;
+new-session reconstruction is an explicit fallback. Follow the installed protocol, independent gates
+and audit recorder. Context reuse never guarantees cache hits.
 The loader exists, but no launcher, bootstrap, recorder, skill or CI check consumes it, so the bootstrap
 still refuses an active kordrun.config.json. Do not
 activate the imported Dayflow templates or install/update collector services as a workflow side effect.

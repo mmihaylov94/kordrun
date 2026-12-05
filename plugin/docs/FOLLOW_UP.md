@@ -1,0 +1,77 @@
+# Follow-up execution
+
+Use this path for bounded corrections or review feedback to an existing feature or bug task.
+The parent task, accepted decisions and audit remain authoritative. New unrelated work uses task/bug.
+
+## Entry and context
+
+Accept `/kordrun:follow-up docs/tasks/<task-id>` and the entire request in one message. In the same
+original conversation the path may be omitted only when one task is unambiguous. Do not clear it.
+Prefer resuming the original Claude conversation if it was closed. A new conversation can continue
+from recorded evidence, but must label context reconstructed and unavailable workers replaced.
+Context reuse does not guarantee a cache hit; report observed input/output/cache tokens separately.
+
+1. Run runtime `resume <task-dir>`; read task identity, latest checkpoint, worker ledger and relevant
+   findings/decisions. Inspect current branch, dirty files, base and PR state/head. Do not switch/reset
+   unrelated work or assume a saved PR status is current. No branch override: an open PR continues
+   on the recorded branch. Merged work needs a new linked task/branch/PR; do not reopen its audit.
+   For a closed unmerged PR, record the state and reopen only within the user's delivery intent.
+2. Bind this actual parent session. Before delegation save the complete invoking user message at
+   `follow-ups/F001/prompt.md` (next unused sequential ID). Record follow-up start per AUDIT.md.
+   Save `context.md`: parent task/PR, observed head, dirty-file disposition, installed artifact/version,
+   previous checkpoint, original runtime worker IDs, which are actually resumable, missing evidence,
+   and repair rounds already spent on these findings. Never rewrite task.json or earlier evidence.
+   An interrupted active round uses continue with a new immutable prompt file; do not start a new
+   round to erase history. Join/reconcile recorded workers first; do not invent completed results.
+3. Coordinator writes a short `plan.md`: requested delta, finding IDs, acceptance, affected files,
+   ownership and checks. Record actual questions/answers only for material gaps, plus agent choices
+   separately. Do not ask the user to reconfirm settled decisions. Plans are numbered if revised.
+   Architecture/scope expansion requires an explicit scope decision and the applicable full planning
+   or bug diagnosis gates; record why. Ordinary feedback does not spawn planner and critic again.
+
+## Work, verification and review
+
+- Resume the original implementer/test writer/reviewer by actual runtime ID using the available
+  Claude resume mechanism (for example SendMessage to that completed agent). A new Agent call with
+  the same name is not reuse. Use dispatch mode resume with that ID; retain the logical worker ID.
+  If unavailable, record replacement with reason, fresh runtime ID and compact evidence handoff.
+  A changed parent session alone is not proof workers survived. Keep requested/observed profiles
+  separate and use role-specific installed profiles. Do not replace agents to reset repair limits.
+- Handoffs contain parent/round/plan links, changed facts/files, precise assignment, ownership,
+  acceptance, previous evidence, blockers and join condition. Do not resend unchanged background.
+- For a newly reported defect, establish reproduction/root cause before a fix; prefer an independent
+  failing regression first. Record a concrete reason when a regression is impractical. Known review
+  findings with sufficient evidence do not need a duplicate investigation. Apply bug-workflow gates.
+- Parallelize settled, disjoint implementation and tests. At most three active agents/two implementers.
+  Only one check runner uses shared build outputs. Join all writers before the stable verification
+  wave; parallel read-only independent review/documentation drafting can share that snapshot.
+- Reuse original passing verification only after manifest/environment comparison establishes its
+  validity. Run affected checks once per stable snapshot. Changed instructions/config/tests need
+  relevant checks. Do not rerun a whole suite solely for stage transitions or audit closure.
+- Independent reviewer checks changed behavior, regressions and each finding's disposition, using
+  actual test evidence. Resume that reviewer for targeted closure. Keep reviewer separate from the
+  author. Choose roles needed for the delta; documentation-only work need not spawn a test writer.
+  Record omitted phases with justification; no self-awarded independent review.
+- Two repair rounds per set of findings, counting prior attempts at those findings. If exhausted,
+  checkpoint with unresolved evidence and a user decision; a new follow-up command is not a reset.
+
+## Audit and delivery
+
+Use the parent's common immutable records and increasing dispatch IDs; do not start a second worker
+ledger. Keep exact worker prompts/results under `follow-ups/Fnnn/agents/`, plus plans, actual user
+answers, decisions, findings/dispositions, immutable checks/review evidence and documentation results.
+Hash evidence through recorder dispatch/result/delivery references. Keep old evidence unchanged.
+Record follow-up finish (completed, blocked or cancelled) with immutable closure evidence after joining
+workers. Completed means this round finished, not that CI passed, the task was accepted or PR merged.
+
+Export both cumulative `report <task-dir>` and `report <task-dir> --follow-up Fnnn` after final worker
+results and telemetry delivery. The latter is a provisional observed time-window breakdown, not exact
+request-to-round attribution; see AUDIT.md. Keep its explicit cutoffs, missing coverage and snapshot
+IDs. Preserve prior reports before refresh if referenced as immutable evidence. Never add cumulative
+snapshots together or claim savings from requested profiles alone.
+
+Reconcile documentation and all open items. Follow shared commit/CI guidance: scoped local checks,
+commit/push recorded branch, update existing PR description around final behavior, await required CI
+for the actual published head, report pending manual gates. No automatic merge. The explicit invocation
+authorizes this delivery unless narrowed by the user. Do not make a new PR for an already open one.
+Do not generate endless closure commits to record their own future CI: final PR checks remain remote.

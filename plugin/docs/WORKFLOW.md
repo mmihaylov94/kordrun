@@ -2,13 +2,38 @@
 
 This bootstrap uses origin, its advertised default branch, docs/tasks/, feat/ and bug/ prefixes.
 It does not read kordrun.config.json. If that file exists, new tasks fail with a clear message;
-finish the configuration loader before using configurable paths or policy. Existing bootstrap tasks
+complete configuration consumer integration before using configurable paths or policy. Existing bootstrap tasks
 can resume with their recorded settings. Project guidance determines checks and manual acceptance.
 
 ## Entry and recovery
 
-A new task needs a fresh conversation. A skill cannot clear its own context. If this is an old
-conversation, preserve the request in an ignored scratch file, ask the user to /clear, then invoke
+### One message is enough
+
+Accept the command and its entire multiline prompt in one user message. This works through direct
+slash-command dispatch or Claude's Skill tool when the command is part of pasted text. Require the
+user's explicit request to run the task/bug/follow-up workflow; ordinary coding requests, documentation or
+quoted examples are not authorization. Loading the skill does not require another confirmation.
+
+Use the complete supplied arguments as the request. If arguments are empty or abbreviated during
+routing, recover the full request from the invoking user message; never drop the lines after the
+command or ask the user to paste text already supplied. A command without any request or existing
+task needs a question for the missing scope, not a second invocation. Never invoke this skill again
+or launch a nested Claude process to bootstrap it.
+
+A leading docs/tasks/<task-id> selects an existing task. Any remaining text, including subsequent
+lines, is follow-up scope for that task. Validate its branch/workflow with runtime resume, save the
+exact new user message in the next numbered follow-up folder and use FOLLOW_UP.md for bounded
+new instructions (read that file directly; do not recursively invoke another skill). A bare task path
+resumes the next unfinished phase; it does not invent a follow-up request. Do not create a new task, overwrite the original prompt, or ignore follow-up text because
+the previous delivery was finished. Keep the original task.json identity and runtime artifact; if
+the installed artifact changed since the previous session, append its current version/hash as
+session evidence instead of rewriting historical metadata.
+
+### Context and runtime
+
+A new task needs a fresh conversation. The user request, skill loading and startup discussion for
+that same task count as one fresh entry, not prior work. A skill cannot clear its own context. If the
+conversation contains unrelated previous work, preserve the request in an ignored scratch file, ask the user to /clear, then invoke
 again with that file. Do not claim context was cleared. Do not use personal memory to replace the
 current request, project instructions or audit. No global memory/permission setting is changed.
 
@@ -73,6 +98,13 @@ Then write a short fix plan tied to the cause; no routine feature planner/critic
 implementation, testing, review and documentation with the same audit and scheduling rules above.
 A substantial architectural redesign requires an explicit scope decision before proceeding.
 
+## Follow-up workflow
+
+For bounded corrections to an existing task, read FOLLOW_UP.md. Continue the same conversation and
+actual worker IDs when available, preserve the original audit, and record a numbered follow-up.
+Use a short coordinator plan with conditional diagnosis/planning, targeted independent review and
+valid scoped checks. A reconstructed session records replacement agents and unavailable context.
+
 ## Verification and delivery
 
 Use the current repository's tests/build/CI and design guidance. UI changes require the affected
@@ -82,7 +114,8 @@ or unavailable required checks are never PASS. One justified scoped or full rout
 Reuse checks only after inspecting manifest delta and environment; instruction/config changes are
 not automatically prose-only. No second full suite just for stage transitions or audit closure.
 
-An explicit /kordrun:task or /kordrun:bug invocation authorizes verified branch commit, push and PR
+An explicit request to run /kordrun:task, /kordrun:bug or /kordrun:follow-up (direct or routed from pasted text)
+authorizes verified branch commit, push and PR
 unless the user narrows delivery. A standalone coding request does not. Local checks precede commit;
 remote CI follows push. Never weaken project gates, change Git identity, force-push or bypass hooks.
 Keep pending manual acceptance visible; it blocks readiness. Missing token observations do not erase

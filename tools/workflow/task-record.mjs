@@ -89,6 +89,19 @@ function normalize(input) {
     event = { type, dispatch_id: input.dispatch_id, outcome: input.outcome, result_path: input.result_path, runtime_id: optionalText(input.runtime_id) };
     if (!id(event.dispatch_id) || !['completed', 'partial', 'failed', 'cancelled'].includes(event.outcome) || !pathOK(event.result_path) ||
         (event.runtime_id !== null && !text(event.runtime_id))) throw new Error('Invalid result.');
+  } else if (type === 'follow-up') {
+    const starting = input.action === 'start' || input.action === 'continue';
+    const allowed = starting
+      ? ['type', 'action', 'follow_up_id', 'session_id', 'context_mode', 'prompt_path']
+      : ['type', 'action', 'follow_up_id', 'outcome', 'evidence_path'];
+    keys(input, allowed, allowed);
+    event = { ...input };
+    if (!/^F[0-9]{3,6}$/.test(event.follow_up_id ?? '') ||
+        !['start', 'continue', 'finish'].includes(event.action)) throw new Error('Invalid follow-up identity/action.');
+    if (starting ? (!text(event.session_id, 200) || !['continued', 'reconstructed'].includes(event.context_mode) || !pathOK(event.prompt_path))
+      : (!['completed', 'blocked', 'cancelled'].includes(event.outcome) || !pathOK(event.evidence_path))) throw new Error('Invalid follow-up evidence/context.');
+    const reference = starting ? event.prompt_path : event.evidence_path;
+    if (!reference.startsWith('follow-ups/' + event.follow_up_id + '/')) throw new Error('Follow-up evidence must live in its numbered folder.');
   } else if (type === 'checkpoint') {
     keys(input, ['type', 'stage', 'next_action', 'open_items', 'summary'], ['type', 'stage', 'next_action']);
     event = { type, stage: input.stage, next_action: input.next_action, open_items: strings(input.open_items), summary: optionalText(input.summary) };
@@ -140,18 +153,42 @@ function evidence(task, event) {
   return { path, algorithm: EVIDENCE_ALGORITHM, sha256: digest(content.replaceAll('\r\n', '\n')) };
 }
 function stateFor(records) {
-  const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true };
+  const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null };
   for (const record of records) {
     const event = record.event;
-    if (event.type === 'dispatch') {
+    if (event.type === 'follow-up') {
+      if (state.delivery?.state === 'merged') throw new Error('Merged work needs a new linked task and branch.');
+      if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before a follow-up transition.');
+      if (event.action === 'start') {
+        const expected = 'F' + String(state.follow_ups.length + 1).padStart(3, '0');
+        if (state.active_follow_up || event.follow_up_id !== expected) throw new Error('Follow-ups must be sequential and cannot overlap.');
+        state.active_follow_up = { id: event.follow_up_id, start: record, continuations: [], finish: null };
+        state.follow_ups.push(state.active_follow_up);
+        state.delivery = null;
+        state.checkpoint = { stage: 'Follow-up ' + event.follow_up_id, next_action: 'Reconcile scope, context and previous evidence before work.' };
+      } else {
+        if (state.active_follow_up?.id !== event.follow_up_id) throw new Error('Follow-up transition needs its active round.');
+        if (event.action === 'continue') state.active_follow_up.continuations.push(record);
+        else {
+          state.active_follow_up.finish = record;
+          state.active_follow_up = null;
+        }
+      }
+    } else if (event.type === 'dispatch') {
       if (state.delivery?.state === 'merged') throw new Error('A merged task cannot dispatch more work.');
+      if (state.follow_ups.length && !state.active_follow_up) throw new Error('Start the next follow-up before dispatching more work.');
+      if (state.active_follow_up && event.mode === 'resume' && !event.runtime_id) throw new Error('Follow-up reuse needs the actual known runtime ID.');
       if (state.dispatches.has(event.dispatch_id)) throw new Error('Duplicate dispatch ID.');
       const prior = state.workers.get(event.worker_id);
       if (event.mode === 'new' ? Boolean(prior) : !prior || prior.active) throw new Error('Invalid worker creation/resume/replacement.');
       if (event.mode !== 'new' && prior.role !== event.role) throw new Error('A worker must retain its role.');
       if (event.mode === 'resume' && prior.runtime_id !== null && event.runtime_id !== prior.runtime_id) throw new Error('Resume must retain the known runtime ID.');
       if (event.mode === 'replacement' && event.runtime_id !== null && event.runtime_id === prior.runtime_id) throw new Error('A replacement must not reuse the previous runtime ID.');
-      const worker = { ...event, active: true, outcome: null };
+      const context = state.active_follow_up?.continuations.at(-1)?.event ?? state.active_follow_up?.start.event;
+      if (event.mode === 'resume' && context && (prior.runtime_session_id ? prior.runtime_session_id !== context.session_id : context.context_mode === 'reconstructed')) {
+        throw new Error('Agent reuse across parent sessions is not established; record a replacement.');
+      }
+      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null };
       state.workers.set(event.worker_id, worker);
       state.dispatches.set(event.dispatch_id, { event, result: null });
       state.delivery = null;
@@ -205,6 +242,13 @@ function readRecords(task) {
   return records;
 }
 export function readTaskRecords(root, taskPath) { return readRecords(taskDirectory(root, taskPath)); }
+export function readFollowUp(root, taskPath, followUpId) {
+  const state = stateFor(readTaskRecords(root, taskPath));
+  const round = state.follow_ups.find(item => item.id === followUpId);
+  if (!round) throw new Error('Unknown follow-up round.');
+  return round;
+}
+
 function viewTargets(task, adoptLegacy) {
   // Preflight every existing component/output before preserving or replacing any view.
   for (const relative of ['agents', 'records', 'records/legacy']) {
@@ -234,7 +278,7 @@ function views(records) {
   for (const record of records) {
     const e = record.event, reference = evidencePath(e);
     let detail = e.type === 'dispatch' ? e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable')
-      : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.state;
+      : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome) : e.state;
     ledger.push('| ' + [record.recorded_at, e.type, [e.dispatch_id, e.worker_id].filter(Boolean).join(' / ') || '—', detail].map(md).join(' | ') +
       ' ' + link('records/' + String(record.sequence).padStart(6, '0') + '.json', true) + (reference ? ' · ' + link(reference, true) : '') + ' |');
   }
@@ -251,6 +295,12 @@ function views(records) {
   status.push(...state.open_items.map(item => '- ' + md(item)));
   status.push('', '| Worker | Role | Runtime ID | Reported state |', '| --- | --- | --- | --- |');
   for (const worker of state.workers.values()) status.push('| ' + [worker.worker_id, worker.role, worker.runtime_id, worker.active ? 'active / awaiting result' : worker.outcome].map(md).join(' | ') + ' |');
+  if (state.follow_ups.length) {
+    status.push('', '## Follow-ups', '', '| Round | Context | Recorded start | Recorded finish | Outcome |', '| --- | --- | --- | --- | --- |');
+    for (const round of state.follow_ups) status.push('| ' + [round.id, round.start.event.context_mode,
+      round.start.recorded_at, round.finish?.recorded_at, round.finish?.event.outcome ?? 'in progress'].map(md).join(' | ') + ' |');
+    status.push('', 'Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.');
+  }
   status.push('', 'Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.', '');
   return { ledger: ledger.join('\n') + '\n', status: status.join('\n') };
 }
@@ -299,7 +349,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   } });
   if (values.help) {
     console.log('node tools/workflow/task-record.mjs <docs/tasks/task-id> (--input <event.json> | --render) [--adopt-legacy]');
-    console.log('Event types: dispatch, result, checkpoint, delivery. Clock times are recording times, not execution measurements.');
+    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up. Clock times are recording times, not execution measurements.');
     return;
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');

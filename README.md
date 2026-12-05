@@ -3,7 +3,7 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: user-level task/bug workflow bootstrap and configuration loader implemented.** The loader API in
+**Status: user-level task/bug/follow-up workflow bootstrap and configuration loader implemented.** The loader API in
 `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` (see
 [CONFIG_LOADER.md](docs/CONFIG_LOADER.md)). No consumer uses it yet: the launcher, bootstrap, audit recorder,
 skills and CI-readiness logic do not read the file. Consumer migration, `config-resolution` audit records,
@@ -26,15 +26,18 @@ npm install --ignore-scripts --offline --no-audit --no-fund /absolute/path/to/ko
 ```
 
 The npm archive is a development snapshot. npm installation alone copies files without activation.
-Use the explicit [user-level workflow installation](docs/USER_WORKFLOWS.md) to enable `/kordrun:task`
-and `/kordrun:bug` across local projects. It does not install services or replace the Dayflow collector.
+Use the explicit [user-level workflow installation](docs/USER_WORKFLOWS.md) to enable `/kordrun:task`,
+`/kordrun:bug` and `/kordrun:follow-up` across local projects. It does not install services or replace the Dayflow collector.
 `private: true` prevents npm publication. The source repository is public; package distribution
 remains local, with no npm publication or hosted package release.
 
 ## Claude workflows
 
 Run `npm run plugin:install`, then start a fresh Claude conversation in the project and invoke
-`/kordrun:task <request>` or `/kordrun:bug <report>`. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
+`/kordrun:task <request>` or `/kordrun:bug <report>`. Paste the command and the full multiline request
+as one message; Claude can load the explicitly requested skill without a separate command step. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
+For review corrections, use `/kordrun:follow-up docs/tasks/<task-id>` with the full prompt in the
+original conversation. It reuses available agents and appends a numbered audit round.
 The bootstrap uses `origin`, its default branch and `docs/tasks/`; it still refuses an active
 `kordrun.config.json` because it does not call the loader yet. No global permission changes or npm publication are needed.
 

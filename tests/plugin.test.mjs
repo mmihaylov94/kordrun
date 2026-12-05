@@ -7,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { buildPlugin, installPlugin, verifyPlugin } from '../scripts/plugin-package.mjs';
 import { startPortable, prepare, rootAt, bindPortable, captureHook } from '../tools/workflow/plugin-runtime.mjs';
-import { readEvents } from '../tools/workflow/agent-audit.mjs';
+import { readEvents, writeEvent } from '../tools/workflow/agent-audit.mjs';
 import { openStore } from '../tools/workflow/audit-store.mjs';
+import { recordTask, readTaskRecords, readFollowUp } from '../tools/workflow/task-record.mjs';
+import { exportReport, followUpWindow } from '../tools/workflow/audit-report.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
 function fixture(t) {
@@ -39,7 +41,7 @@ function cli(runtime,root,args,env={}) {
 test('artifact is deterministic, includes portable components and has no audit/service payload',t=>{
   const dir=fixture(t),a=buildPlugin({output:join(dir,'a')}),b=buildPlugin({output:join(dir,'b')});
   assert.equal(a.digest,b.digest);const meta=verifyPlugin(a.destination);
-  for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs']) assert.ok(meta.files[name]);
+  for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','skills/follow-up/SKILL.md','docs/FOLLOW_UP.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs']) assert.ok(meta.files[name]);
   for(const name of Object.keys(meta.files)) assert.doesNotMatch(name,/(?:docs\/tasks|collector|\.env|settings\.local|\.git\/)/);
   const home=join(dir,'Claude home');mkdirSync(home);writeFileSync(join(home,'settings.json'),'{"foreign":true}');
   const installed=installPlugin(a.destination,home);assert.equal(installed.unchanged,false);
@@ -138,4 +140,88 @@ test('legacy project hooks prevent mixed workflow capture without altering their
  assert.throws(()=>startPortable({cwd:root,slug:'mixed',prompt:'x'}),/legacy audit hooks/);
  assert.equal(readFileSync(join(root,'.claude/settings.json'),'utf8'),content);
  assert.equal(existsSync(join(root,'docs/tasks')),false);
+});
+
+
+function auditFixture(t) {
+ const dir=fixture(t),root=repository(dir),taskPath='docs/tasks/follow-up-fixture';
+ git(root,'switch','-c','feat/follow-up-fixture');
+ const task=join(root,taskPath);mkdirSync(task,{recursive:true});
+ writeFileSync(join(task,'task.json'),JSON.stringify({id:'follow-up-fixture',branch:'feat/follow-up-fixture',workflow:'feature',runtime:'kordrun-bootstrap-v1'}));
+ const evidence=(path,content='Evidence for '+path)=>{mkdirSync(join(task,path,'..'),{recursive:true});writeFileSync(join(task,path),content);return path;};
+ const record=event=>recordTask(root,taskPath,event);
+ const start=(id='F001',session='parent-one',mode='continued',action='start')=>record({type:'follow-up',action,follow_up_id:id,session_id:session,context_mode:mode,prompt_path:evidence('follow-ups/'+id+'/'+action+'-'+session+'.md')});
+ const finish=(id='F001',outcome='completed')=>record({type:'follow-up',action:'finish',follow_up_id:id,outcome,evidence_path:evidence('follow-ups/'+id+'/closure.md')});
+ const dispatch=(id,mode='new',runtime=null)=>record({type:'dispatch',dispatch_id:id,worker_id:'W-impl',mode,role:'kordrun:implementer',runtime_id:runtime,prompt_path:evidence('agents/'+id+'-prompt.md'),...(mode==='replacement'?{reason:'Original agent unavailable in the new parent session.'}:{})});
+ const result=(id,runtime='actual-agent-one')=>record({type:'result',dispatch_id:id,runtime_id:runtime,outcome:'completed',result_path:evidence('agents/'+id+'-result.md')});
+ return {root,task,taskPath,evidence,record,start,finish,dispatch,result};
+}
+
+test('follow-up preserves parent evidence, sequences rounds and reuses actual worker identity',t=>{
+ const f=auditFixture(t);f.dispatch('D001');f.result('D001');
+ const first=readFileSync(join(f.task,'records/000001.json'));
+ f.record({type:'delivery',state:'published',head_sha:'a'.repeat(40),pr_url:'https://github.com/example/project/pull/1',open_items:['CI'],evidence_path:f.evidence('published.md')});
+ f.start();assert.doesNotMatch(readFileSync(join(f.task,'status.md'),'utf8'),/Delivery observed: published/);
+ assert.throws(()=>f.start('F003'),/sequential/);
+ assert.throws(()=>f.dispatch('D002','resume'),/known runtime ID/);
+ assert.throws(()=>f.dispatch('D002','resume','pretend-agent'),/known runtime ID/);
+ f.dispatch('D002','resume','actual-agent-one');
+ assert.throws(()=>f.finish(),/Join active/);
+ f.result('D002');f.finish();
+ assert.throws(()=>f.dispatch('D003','resume','actual-agent-one'),/next follow-up/);
+ f.start('F002');f.dispatch('D003','resume','actual-agent-one');f.result('D003');f.finish('F002');
+ assert.equal(readFollowUp(f.root,f.taskPath,'F001').finish.event.outcome,'completed');
+ assert.match(readFileSync(join(f.task,'status.md'),'utf8'),/F002/);
+ assert.ok(readFileSync(join(f.task,'records/000001.json')).equals(first));
+ assert.throws(()=>f.start('F002'),/sequential/);
+ writeFileSync(join(f.task,'follow-ups/F001/start-parent-one.md'),'changed request');
+ assert.throws(()=>readTaskRecords(f.root,f.taskPath),/changed audit evidence/);
+});
+
+test('follow-up recovery records reconstructed context and prevents false cross-session reuse',t=>{
+ const f=auditFixture(t);f.start();f.dispatch('D001');f.result('D001');
+ f.start('F001','parent-two','reconstructed','continue');
+ assert.throws(()=>f.dispatch('D002','resume','actual-agent-one'),/across parent sessions/);
+ f.dispatch('D002','replacement');f.result('D002','actual-agent-two');f.finish();
+ const round=readFollowUp(f.root,f.taskPath,'F001');assert.equal(round.continuations[0].event.context_mode,'reconstructed');
+ const delivery={type:'delivery',head_sha:'a'.repeat(40),pr_url:'https://github.com/example/project/pull/1',open_items:[],evidence_path:f.evidence('merged.md')};
+ for(const state of ['published','ready','merged'])f.record({...delivery,state});
+ assert.throws(()=>f.start('F002'),/Merged work/);
+ assert.throws(()=>f.record({type:'follow-up',action:'start',follow_up_id:'F002',session_id:'x',context_mode:'continued',prompt_path:'../escape.md'}));
+});
+
+test('follow-up windows use explicit sessions and event timestamps, never arrival-time or identity guesses',()=>{
+ const at=second=>'2026-01-01T00:00:'+String(second).padStart(2,'0')+'.000Z';
+ const round={id:'F001',start:{recorded_at:at(10),event:{session_id:'s1'}},continuations:[{event:{session_id:'s2'}}],finish:{recorded_at:at(20)}};
+ const events=[{session_id:'s1',timestamp:at(9)},{session_id:'s1',timestamp:at(10),recorded_at:at(30)},
+  {session_id:'s2',timestamp:at(19)},{session_id:'s2',timestamp:at(20)},
+  {session_id:'foreign',timestamp:at(15)},{session_id:'s1',recorded_at:at(15)}];
+ const window=followUpWindow(events,round);
+ assert.deepEqual(window.events,[events[1],events[2]]);assert.equal(window.metadata.missing_timestamp_events_excluded,1);
+ assert.equal(window.metadata.recorded_elapsed_ms,10000);assert.match(window.metadata.measurement,/not_exact/);
+ assert.throws(()=>followUpWindow(events,{...round,finish:null},at(5)),/clock/);
+});
+
+test('follow-up export is isolated from cumulative totals, retains late requests and refuses missing raw history',t=>{
+ const f=auditFixture(t);bindPortable(f.root,f.taskPath,'parent-one',{store:null});
+ const start=f.start().record.recorded_at;const time=delta=>new Date(Date.parse(start)+delta).toISOString();
+ const event=(id,delta)=>({schema_version:1,event_id:id,kind:'api_request',session_id:'parent-one',timestamp:time(delta),recorded_at:time(2000),
+  request_id:id,agent_id:null,query_source:'sdk',observed_model:'fixture-model',observed_effort:'high',duration_ms:10,
+  input_tokens:1,output_tokens:2,cache_read_tokens:3,cache_creation_tokens:4});
+ writeEvent(f.root,event('before',-100));writeEvent(f.root,event('during',100));
+ const cumulative=exportReport(f.root,f.taskPath,{now:time(1000)});
+ assert.equal(cumulative.report.summary.api_request_count,2);const original=readFileSync(join(f.task,'metrics/agents.json'));
+ let scoped=exportReport(f.root,f.taskPath,{followUp:'F001',now:time(1000)});
+ assert.equal(scoped.report.summary.api_request_count,1);assert.equal(scoped.report.summary.total_tokens,10);
+ assert.match(scoped.report.scope.follow_up.measurement,/not_exact/);
+ assert.equal(scoped.output,join(f.task,'follow-ups/F001/metrics'));
+ assert.match(readFileSync(join(scoped.output,'summary.md'),'utf8'),/not exact round attribution/);
+ assert.match(readFileSync(join(scoped.output,'agents.csv'),'utf8'),/F001/);
+ writeEvent(f.root,event('late',200));scoped=exportReport(f.root,f.taskPath,{followUp:'F001',now:time(1100)});
+ assert.equal(scoped.report.summary.api_request_count,2);assert.equal(scoped.report.summary.total_tokens,20);
+ assert.ok(readFileSync(join(f.task,'metrics/agents.json')).equals(original));
+ assert.throws(()=>exportReport(f.root,f.taskPath,{followUp:'F999'}),/Unknown follow-up/);
+ assert.throws(()=>exportReport(f.root,f.taskPath,{followUp:'F001',all:true}),/one task/);
+ // A historical window refresh cannot discard earlier source event identities.
+ assert.throws(()=>exportReport(f.root,f.taskPath,{followUp:'F001',now:time(150)}),/earlier source events/);
 });
