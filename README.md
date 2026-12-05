@@ -3,9 +3,11 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: user-level task/bug workflow bootstrap implemented.** The configuration contract is designed;
-its loader, full consumer migration and collector installation/update packaging remain unimplemented.
-The selected project configuration filename is `kordrun.config.json`; no tool consumes it yet.
+**Status: user-level task/bug workflow bootstrap and configuration loader implemented.** The loader API in
+`tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` (see
+[CONFIG_LOADER.md](docs/CONFIG_LOADER.md)). No consumer uses it yet: the launcher, bootstrap, audit recorder,
+skills and CI-readiness logic do not read the file. Consumer migration, `config-resolution` audit records,
+the machine-local file format, shell rendering and collector installation/update packaging remain unimplemented.
 
 ## Develop and verify
 
@@ -33,15 +35,17 @@ remains local, with no npm publication or hosted package release.
 
 Run `npm run plugin:install`, then start a fresh Claude conversation in the project and invoke
 `/kordrun:task <request>` or `/kordrun:bug <report>`. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
-The bootstrap uses `origin`, its default branch and `docs/tasks/`; it refuses active configuration
-until the loader is implemented. No global permission changes or npm publication are needed.
+The bootstrap uses `origin`, its default branch and `docs/tasks/`; it still refuses an active
+`kordrun.config.json` because it does not call the loader yet. No global permission changes or npm publication are needed.
 
 ## Layout
 
 - `plugin/`: portable skills, agent profiles, gated lifecycle hooks and shared protocol.
-- `tools/workflow/`: extracted Node tools and tests, retaining existing Dayflow defaults for now.
+- `tools/workflow/`: extracted Node tools and tests, retaining existing Dayflow defaults for now, plus the
+  unconsumed configuration loader (`config-loader.mjs`, `config-json.mjs`, `config-schema.mjs`, `config-defaults.v1.json`).
 - `templates/dayflow/.claude/`: inactive agent, skill and hook definitions; not automatically loaded.
 - `docs/WORKFLOW_CONFIG_CONTRACT.md`: authoritative reusable configuration design.
+- `docs/CONFIG_LOADER.md`: the implemented loader API, diagnostics, limits and what is not yet consumed.
 - `docs/workflow-config/`: schema, inactive examples and implementation acceptance cases.
 - `provenance/dayflow-extraction.json`: pinned source revision, hashes and extraction adaptations.
 - `docs/tasks/`: Kordrun's own task records; historical Dayflow audits remain in Dayflow.

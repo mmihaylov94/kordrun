@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "sequence": 22,
+  "recorded_at": "2026-12-05T12:37:30.965Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D011",
+    "worker_id": "W-implementer",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "ab804e14123d9b77b",
+    "profile": {
+      "model": "opus",
+      "effort": "high"
+    },
+    "phase": "repair-1",
+    "group": "G7",
+    "dependencies": [
+      "D010"
+    ],
+    "ownership": [
+      "tools/workflow/config-loader.mjs",
+      "tools/workflow/config-schema.mjs",
+      "tools/workflow/config-json.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/011-implementer-fix-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/011-implementer-fix-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "deb9501cca45d8ba9df0d2304d6be4d2504bccb2b304b9c91d0199ffce5685c6"
+  }
+}

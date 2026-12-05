@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "sequence": 7,
+  "recorded_at": "2026-12-05T11:51:58.705Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D004",
+    "worker_id": "W-implementer",
+    "mode": "new",
+    "role": "kordrun:implementer",
+    "runtime_id": null,
+    "profile": {
+      "model": "opus",
+      "effort": "high"
+    },
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D003"
+    ],
+    "ownership": [
+      "tools/workflow/config-json.mjs",
+      "tools/workflow/config-schema.mjs",
+      "tools/workflow/config-loader.mjs",
+      "tools/workflow/config-defaults.v1.json",
+      "package.json",
+      "docs/workflow-config/project-config.v1.schema.json (title and root $comment only)"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/004-implementer-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/004-implementer-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "9735653341792e9dded5cebd5040791e859d18f986fbaca80d2c1cf237f55a5e"
+  }
+}

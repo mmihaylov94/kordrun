@@ -2,11 +2,11 @@
 
 # Workflow project configuration contract (schema version 1)
 
-**Status: Design only; not implemented.** No workflow tool reads a project configuration file. The imported tools retain legacy defaults; the user-level bootstrap uses explicit consuming-project roots with fixed defaults. Neither implements this configuration contract. This document, the [schema](workflow-config/project-config.v1.schema.json) and the two inactive examples ([Dayflow](workflow-config/examples/dayflow.example.json), [hypothetical Python CLI](workflow-config/examples/hypothetical-notes-cli.example.json)) are the step 3 design of the [workflow platform roadmap](WORKFLOW_PLATFORM_ROADMAP.md). [Validation cases](workflow-config/VALIDATION_CASES.md) define the acceptance tests for the step 5 implementation. Task record: [2026-12-05-reusable-config-contract](https://github.com/mmihaylov94/dayflow/tree/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/).
+**Status: Design complete; loader slice implemented, consumers not migrated.** The loader in `tools/workflow/config-loader.mjs` implements this contract (see [CONFIG_LOADER.md](CONFIG_LOADER.md) and [Implementation decisions](#15-implementation-decisions)), but no workflow tool consumes a project configuration file. The imported tools retain legacy defaults; the user-level bootstrap uses explicit consuming-project roots with fixed defaults and still refuses an active `kordrun.config.json`. This document, the [schema](workflow-config/project-config.v1.schema.json) and the two inactive examples ([Dayflow](workflow-config/examples/dayflow.example.json), [hypothetical Python CLI](workflow-config/examples/hypothetical-notes-cli.example.json)) are the step 3 design of the [workflow platform roadmap](WORKFLOW_PLATFORM_ROADMAP.md). [Validation cases](workflow-config/VALIDATION_CASES.md) define the acceptance tests for the step 5 implementation; section 18 there maps them to committed tests. Task record: [2026-12-05-reusable-config-contract](https://github.com/mmihaylov94/dayflow/tree/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/).
 
 | Delivered in step 3 | Designed only (step 4–5 or later) |
 |---|---|
-| This contract, the JSON Schema, two inactive examples, documented validation cases | Loader and validator, active project file, consumer migration, `config-resolution` audit evidence, machine-local file, renaming `dayflow-*` and `DAYFLOW_*`, a real second project |
+| This contract, the JSON Schema, two inactive examples, documented validation cases | Loader and validator (implemented later in step 5 as an unconsumed API); still undelivered: active project file, consumer migration, `config-resolution` audit evidence, machine-local file, renaming `dayflow-*` and `DAYFLOW_*`, a real second project |
 
 ## 1. Format
 
@@ -16,7 +16,7 @@
 - Unknown keys are errors in every object. The only map is `commands`; its keys must be `$comment` or a command ID.
 - **Reading the file.** The bytes must be valid UTF-8 (a fatal decoder, as in `tools/workflow/task-record.mjs:13`). One leading UTF-8 BOM is accepted and stripped before parsing, as `fingerprint.mjs:108` and `task-record.mjs:312` already do; the `sha256-utf8-lf-v1` source hash keeps it. CRLF line endings are ordinary JSON whitespace. A duplicate key in any object, including two command IDs, is an error. `JSON.parse` silently keeps the last duplicate, so the step 5 loader needs a duplicate-aware parse before trusting `JSON.parse`.
 - IDs (command, `verification.rules[].id`, `manual_acceptance[].id`, `exclusive_group`) match `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, so they can never collide with `$comment` or `$schema`. `project.id` matches `^[a-z0-9]+(-[a-z0-9]+)*$`, is stable and is never reused.
-- The selected active project filename is `kordrun.config.json` at the repository root. The examples remain inactive; no consumer reads this file until step 5.
+- The selected active project filename is `kordrun.config.json` at the repository root. The examples remain inactive; the loader can read this file, but no consumer does yet.
 
 **Rejected alternatives:** YAML and TOML need a parser dependency. JSONC is not accepted by `JSON.parse`. A JavaScript module is executable configuration. Environment-only configuration cannot express nested structure.
 
@@ -202,7 +202,7 @@ A task profile change is an `applied_overrides` entry and normally also appears 
 
 ## 11. Worked examples
 
-All use the Dayflow example as the project layer unless stated; project file path label `kordrun.config.json` (selected name; loader not implemented).
+All use the Dayflow example as the project layer unless stated; project file path label `kordrun.config.json` (selected name; the loader exists but is not consumed).
 
 - **(a) Default resolution.** No task overrides. Effective: remote `origin`, base `origin/main`, prefixes `feat/` and `bug/`, delivery `pull-request`, concurrency 3/2, profiles from the project file. A feature task `x` started on 2026-12-05 gets branch `feat/2026-12-05-x`. `applied_overrides: []`.
 - **(b) Task lowers implementers.** User instruction "use one implementer" → `/concurrency/max_implementers` 1 ≤ 2: accepted. Entry `{layer: "task", pointer: "/concurrency/max_implementers", value: 1, source: "user-instruction", evidence: "docs/tasks/<id>/prompts/001.md"}`.
@@ -254,16 +254,18 @@ Every value in the [Dayflow example](workflow-config/examples/dayflow.example.js
 
 ## 13. Steps 4–5 implementation and migration
 
-Step 4 extraction is underway. The implementation and migration items in step 5 remain undelivered.
+Step 4 extraction is complete. Step 5 item 1 (the loader and validator) is delivered as an unconsumed API; the remaining items in step 5 are undelivered.
 
 - **Step 4:** the schema and this contract move to the new repository as the authoritative source. Dayflow keeps its example and all task audits.
 - **Step 5:**
-  1. A strict loader and validator built from the [validation cases](workflow-config/VALIDATION_CASES.md), tested on Linux and Windows CI.
+  1. A strict loader and validator built from the [validation cases](workflow-config/VALIDATION_CASES.md), tested on Linux and Windows CI. *Delivered* in `tools/workflow/config-loader.mjs` ([CONFIG_LOADER.md](CONFIG_LOADER.md)); Linux and Windows CI results belong to the pull request, not this text.
   2. Replace hardcoded consumers one at a time: launcher, task recorder, fingerprint root, validator profiles, then the test and CI skills. The existing `workflow.test.mjs` passes unchanged, and the resolved Dayflow configuration equals today's constants.
   3. Activate Dayflow's file at the selected root path, `kordrun.config.json`, only once it is consumed.
   4. Add `config-resolution` audit evidence, and have the launcher record its raw launch arguments in `task.json` so `launch-argument` overrides can be verified (section 4).
   5. Rename shared `dayflow-*` names and `DAYFLOW_*` variables, reading the old names during the transition.
   6. A real second project waits for step 10.
+
+Progress note: only item 1 is delivered. No consumer (launcher, recorder, fingerprint, validator, skills) uses the loader. Item 4 (`config-resolution` records and raw launch-argument recording) and item 5 (the rename) are not started. The loader returns the safe resolution metadata that item 4 will record but writes no record.
 
 ## 14. Plan critique and review dispositions
 
@@ -286,3 +288,24 @@ The thirteen design gaps found while writing the validation cases are resolved p
 Code review findings were accepted and fixed in repair round 1 per [decision D-06](https://github.com/mmihaylov94/dayflow/blob/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/decisions.md) ([review](https://github.com/mmihaylov94/dayflow/blob/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/reviews/001-code.md)).
 
 The later [PR review correction](https://github.com/mmihaylov94/dayflow/blob/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/evidence/010-review-corrections.md) restores all-applicable-check readiness, separates drift from check outcomes and includes the existing case-insensitive `HEAD` refusal. Matching validation cases and AT-10 specify the corrected behavior.
+
+## 15. Implementation decisions
+
+Choices made while implementing the loader slice where the contract was silent or its example was inconsistent. They do not change the normative rules above. Details: [CONFIG_LOADER.md](CONFIG_LOADER.md).
+
+- **Platform check first.** An unsupported platform returns the single `platform.unsupported` diagnostic after the root is verified and before the project file is read (section 7 versus the section 8 short-circuits).
+- **Rules in both section 3 and section 6.** Command-reference and scratch-in-root checks are reported in the section 6 cross-field phase, in the section 6 order.
+- **Root pointer.** A diagnostic about the document root uses `/`. Pointer control characters are escaped as `\uXXXX` in `message` only; the `pointer` field keeps the raw RFC 6901 form with credential-shaped segments replaced by `<redacted>`.
+- **Credential-shaped project strings** are warnings (`credential.suspected`), never errors, as section 9 says. A credential-shaped value in a task override is redacted but produces no warning.
+- **Branch refusal.** Comparison is case-insensitive only for `HEAD`, `main`, `master`, `repository.default_branch` and the remote HEAD default; the `refs/` prefix, the `<remote>/` prefix and `protected_branches` compare exactly. An unresolved remote HEAD is a warning (`git.remote-head-unknown`), not an error.
+- **Task record.** With a task, `workflow`, `branch`, `branch_mode` and `base_ref` always come from the task's `task.json`. Launch-argument entries only mark values as launch arguments and must equal the record. `--base` with a reused branch is `cross.base-reuse` independent of that comparison. Without a task, task fields are null and the task cross-field rules are skipped.
+- **Task overrides.** `/task/extra_verification` accepts either source; a later entry wins only if it is still a valid narrowing, and the superseded entry is kept in `superseded_overrides`. A task `max_turns` is capped only by the resolved lower-layer value; there is no shared `max_turns` limit. For "use five agents" the cap diagnostic uses the example (c) text, not the validation-case T-10 wording.
+- **Machine-local.** Resolution is flag, then environment variable, then file entries, then the caller-supplied default. `null`, non-string values, duplicate file pointers and malformed entries are errors, never last-wins. Values from the default tier appear only in `resolution.sources`, not in `applied_overrides`. `/machine/claude_executable` has no flag, variable or built-in default; it resolves only from a file entry or a caller default (section 5 names none).
+- **Windows argument rules** always apply to a `platforms.windows` variant, whatever platform is loaded, and to a base form only when loading for `windows`. Trailing dots and spaces are stripped from the `argv[0]` basename before the batch-extension test.
+- **Source labels.** In `resolution.sources`, task files carry the bare repository path (section 10 "path label"); diagnostics use the `task:<path>` form.
+- **Example (i) normalised.** Example (i) in section 11 prints `task:<prompt path>:/concurrency/max_active_agents = 3 exceeds ...`, which does not follow the section 8 form `<source>:<json-pointer>: <problem>`. The loader emits `<task label>:/concurrency/max_active_agents: 3 exceeds kordrun.config.json:/concurrency/max_active_agents = 2 (project); expected ≤ 2; fix lower the task value`. Section 8 is normative; the example text is left unchanged.
+- **D-05 fix text.** Validation case D-05 suggests "create it or set its name". The loader has no project-file name option, so the fix is `create kordrun.config.json at the repository root`.
+- **P-10 case mismatch.** A path that differs only by case from an existing entry is `path.case-mismatch` ("differs only by case"), distinct from `path.outside-repository` for links, junctions and entries that cannot be resolved to a real path. Both are errors. Case mismatch is detected by directory listing, so behaviour is the same on case-sensitive and case-insensitive filesystems.
+- **Schema validator.** A hand-written subset validator supports `type`, `properties`, `additionalProperties`, `required`, `enum`, `const`, `pattern`, `minLength`, `minItems`, `uniqueItems`, `items`, `minimum`, `maximum`, `anyOf`, local `$ref` and `propertyNames`, with `$defs` as a container and `$schema`, `$comment`, `title`, `default` as ignored annotations. Any other keyword makes the loader throw `ERR_KORDRUN_DEFAULTS_INVALID` (fail closed).
+- **Schema annotations.** Only the schema's root `title` and root `$comment` changed, to stop saying "not implemented"; a test restores the original strings and compares the result with the provenance hash. The examples are byte-identical.
+
