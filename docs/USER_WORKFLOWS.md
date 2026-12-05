@@ -108,11 +108,25 @@ merge automatically. Default tool permissions still apply.
   invalid or missing configuration, uncommitted file edits, identity conflicts, an edited `task.json`
   and an unsupported root move. A historical task adopts configuration at its first resume in a
   configured repository, with no backfill.
-- Not enforced or not migrated: commands, verification rules, required CI checks, manual acceptance,
-  docs, concurrency and delivery mode are guidance only and never executed; configured model, effort
-  and `max_turns` are listed as not applied; user-instruction overrides, machine-local inputs, the
-  `.dayflow/agent-audit` store and `DAYFLOW_*` names, the legacy start-task CLI, validator profiles, CI
-  readiness, shell rendering and any active Dayflow configuration remain unmigrated.
+- Consumed after startup: for a configured task the test skill (`runtime verify context|select|check`)
+  selects and renders the configured commands, verification rules, manual acceptance and docs as one
+  line per shell-tool call, and `verify check` validates the immutable `evidence/NNN-verification.json`
+  (current or stale; verdict passed, failed, incomplete or review-only; content-delta reuse). A
+  review-only verdict means no command ran and is never "verification passed". The commit skill uses
+  `runtime delivery-context` (configured remote, default and protected branches, prefixes, repository
+  slug and push/PR argv; a remote URL that does not name the configured slug stops delivery). The CI
+  skill uses `runtime ci-readiness` over saved GitHub observations: all applicable checks on the exact
+  head of an open PR, required set from rulesets and legacy protection, drift warnings, verification
+  evidence, manual acceptance and earlier tasks' open items. Exit 3 means a precondition (run
+  `resume`, or fetch the head). Capture `gh` output and manifests through the Bash tool or PowerShell 7
+  (Windows PowerShell 5.1 redirection writes UTF-16). If the task edits `kordrun.config.json`, commit
+  that change first so verification runs on the committed configuration. Unconfigured tasks use
+  project guidance; `ci-readiness` also works for them.
+- Not enforced or not migrated: concurrency, delivery mode and the configured model, effort and
+  `max_turns` (listed as not applied); the runtime never executes a configured command. User-instruction
+  overrides, machine-local inputs, the `.dayflow/agent-audit` store and `DAYFLOW_*` names, the legacy
+  start-task CLI, validator profiles, YAML-based workflow discovery, `integration_id` binding and any
+  active Dayflow configuration remain unmigrated. Hosted CI results belong to the pull request.
 - A configured `scratch_dir` must already be ignored. Run `prepare` before `start`: it adds the
   `.kordrun/` fallback (unconfigured repositories) and the `.dayflow/` store to Git's local exclude
   file, and a prompt saved in `.kordrun/` earlier makes `start` report a dirty tree. No workflow copies

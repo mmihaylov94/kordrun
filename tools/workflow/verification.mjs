@@ -1,0 +1,674 @@
+// Configuration-aware verification consumer: context, selection with rendering, and evidence checks.
+// Nothing here executes a configured command. Rendered lines are printed for the check runner's own
+// permission-checked shell tool and never enter selections, templates or evidence. Results in evidence are
+// runner-reported; this module checks their consistency, not that the commands ran.
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { resolveCommandArgv } from './config-loader.mjs';
+import { SHELLS, renderCommand } from './command-render.mjs';
+
+const EVIDENCE_KIND = 'kordrun-verification';
+const NOT_RECORDED = 'configuration not recorded';
+const CHANGED_NOTE = 'configuration changed since the last resolution';
+const MAX_REUSE_DEPTH = 10;
+const MAX_INPUT = 1024 * 1024;
+const MAX_MANIFEST = 16 * 1024 * 1024;
+const OUTCOMES = ['passed', 'failed', 'not-run'];
+const MANUAL_STATUSES = ['pending', 'satisfied', 'not-applicable'];
+const GUIDANCE = 'No configuration applies to this task: follow the project instructions and the unconfigured test-skill path; nothing is required by this helper.';
+
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+/**
+ * Text of a JSON/text input. Windows PowerShell 5.1 writes UTF-16LE (`>`) or UTF-8 with a BOM (Set-Content, Out-File):
+ * UTF-16LE/BE are decoded by their byte-order mark and a UTF-8 BOM is stripped. Anything else must be valid UTF-8.
+ */
+export function decodeText(buffer) {
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(2));
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(2));
+  const start = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(start));
+}
+/**
+ * sha256-utf8-lf-v1 as the task recorder computes it (UTF-8 text, CRLF to LF, a UTF-8 BOM kept). A UTF-16 file, which
+ * the recorder cannot hash, is hashed over its decoded text encoded as UTF-8.
+ */
+export function evidenceSha256(input) {
+  if (typeof input === 'string') return sha256(input.replaceAll('\r\n', '\n'));
+  const bytes = Buffer.from(input);
+  const utf16 = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+  const text = utf16 ? decodeText(bytes) : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  return sha256(text.replaceAll('\r\n', '\n'));
+}
+/** A stable error code for diagnostics; messages that could carry absolute paths are never echoed. */
+function errorCode(error) {
+  if (error instanceof SyntaxError) return 'invalid-json';
+  if (error?.code === 'ERR_ENCODING_INVALID_ENCODED_DATA' || error instanceof TypeError && /encod|decod/i.test(String(error.message))) return 'invalid-encoding';
+  if (typeof error?.code === 'string' && /^E[A-Z]+$/.test(error.code)) return error.code;
+  const message = String(error?.message ?? '');
+  if (/not found/i.test(message)) return 'ENOENT';
+  if (/regular file|link/i.test(message)) return 'not-regular-file';
+  if (/too large|bounded/i.test(message)) return 'too-large';
+  if (/manifest|fingerprint/i.test(message)) return 'invalid-manifest';
+  return 'unreadable';
+}
+/** The selection hash: the referenced resolution's effective argv plus the decided extra arguments. */
+export const argvSha256 = (argv, extra = []) => sha256(JSON.stringify([...argv, ...extra]));
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonEmpty = (value, limit = 4000) => typeof value === 'string' && value.trim() !== '' && value.length <= limit && !value.includes('\0');
+const optionalText = (value, limit = 4000) => value === null || nonEmpty(value, limit);
+const hex64 = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const pointerPart = part => String(part).replaceAll('~', '~0').replaceAll('/', '~1');
+const pointer = (...parts) => parts.map(part => '/' + pointerPart(part)).join('');
+const taskRelative = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !value.startsWith('/') &&
+  !/[\\:\u0000-\u001f\u007f]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..');
+
+function diagnosticsResult(diagnostics) {
+  return { output: { kind: 'kordrun-diagnostics', diagnostics }, exitCode: 2 };
+}
+function precondition(code, message, details = {}) {
+  return { output: { kind: 'kordrun-precondition', code, message, details }, exitCode: 3 };
+}
+function changedUnresolved(configuration) {
+  return precondition('config-changed-unresolved', CHANGED_NOTE + '; run runtime resume ' + configuration.taskPath + ' first',
+    { changed_sources: [...(configuration.changed_sources ?? [])] });
+}
+function sourceOf(resolution, layer) { return (resolution?.sources ?? []).find(item => item.layer === layer) ?? null; }
+
+/** The configuration reference written into evidence. `platform` is the platform the commands were rendered for. */
+export function configurationReference(entry, platform) {
+  const project = sourceOf(entry.resolution, 'project'), shared = sourceOf(entry.resolution, 'shared');
+  return { record_sequence: entry.sequence, resolution_path: entry.resolution_path, resolution_sha256: entry.evidence_sha256,
+    project_sha256: project?.sha256 ?? null, shared_label: shared?.label ?? null, shared_sha256: shared?.sha256 ?? null, platform };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Decisions
+
+/**
+ * Validate applicability decisions against a resolution's effective settings. Returns { diagnostics, decisions }
+ * where decisions is the normalized form (every list present) or null when the input is not an object.
+ */
+export function validateDecisions(input, effective, base = '') {
+  const diagnostics = [];
+  const add = (code, at, message) => diagnostics.push({ code, pointer: base + at, message });
+  if (!isObject(input)) {
+    add('decisions.type', '', 'the decisions must be a JSON object');
+    return { diagnostics, decisions: null };
+  }
+  const fields = ['schema_version', 'rules', 'manual_acceptance', 'docs', 'additional_commands', 'extra_args'];
+  for (const key of Object.keys(input)) if (!fields.includes(key)) add('decisions.unknown-field', pointer(key), 'unknown field ' + JSON.stringify(key));
+  if (input.schema_version !== 1) add('decisions.schema-version', '/schema_version', 'schema_version must be 1');
+  const commands = effective?.resolved_commands ?? {};
+  const docs = effective?.docs ?? [];
+  const decided = (field, key, known, refused = new Set(), refusedMessage = '') => {
+    const value = input[field] ?? [];
+    const out = [];
+    if (!Array.isArray(value)) { add('decisions.type', pointer(field), field + ' must be an array'); return out; }
+    const seen = new Set();
+    value.forEach((entry, index) => {
+      const at = pointer(field, index);
+      if (!isObject(entry) || Object.keys(entry).length !== 3 || ![key, 'applies', 'reason'].every(name => Object.hasOwn(entry, name))) {
+        add('decisions.entry-shape', at, 'each entry must be exactly {' + key + ', applies, reason}');
+        return;
+      }
+      const id = entry[key];
+      if (typeof id !== 'string') { add('decisions.entry-shape', at + '/' + key, key + ' must be a string'); return; }
+      if (refused.has(id)) add('decisions.' + field + '-always', at + '/' + key, refusedMessage);
+      else if (!known.includes(id)) add('decisions.unknown-id', at + '/' + key, 'unknown ' + field + ' entry ' + JSON.stringify(id));
+      else if (seen.has(id)) add('decisions.duplicate', at + '/' + key, JSON.stringify(id) + ' is decided more than once');
+      seen.add(id);
+      if (typeof entry.applies !== 'boolean') add('decisions.applies', at + '/applies', 'applies must be true or false');
+      if (!nonEmpty(entry.reason, 2000)) add('decisions.reason', at + '/reason', 'reason must be a non-empty string');
+      out.push({ [key]: id, applies: entry.applies, reason: entry.reason });
+    });
+    for (const id of known) if (!seen.has(id)) add('decisions.missing', pointer(field), JSON.stringify(id) + ' is not decided');
+    return out;
+  };
+  const rules = decided('rules', 'id', (effective?.verification?.rules ?? []).map(rule => rule.id));
+  const manual = decided('manual_acceptance', 'id', (effective?.manual_acceptance ?? []).map(item => item.id));
+  const docDecisions = decided('docs', 'path', docs.filter(doc => doc.when !== 'always').map(doc => doc.path),
+    new Set(docs.filter(doc => doc.when === 'always').map(doc => doc.path)), 'documentation with when "always" applies automatically and is not decided');
+  const additional = input.additional_commands ?? [];
+  const additionalOut = [];
+  if (!Array.isArray(additional)) add('decisions.type', '/additional_commands', 'additional_commands must be an array of command IDs');
+  else {
+    additional.forEach((id, index) => {
+      const at = pointer('additional_commands', index);
+      if (typeof id !== 'string' || !Object.hasOwn(commands, id)) add('decisions.unknown-command', at, 'unknown command ID ' + JSON.stringify(id));
+      else if (additionalOut.includes(id)) add('decisions.duplicate', at, JSON.stringify(id) + ' is listed more than once');
+      else additionalOut.push(id);
+    });
+  }
+  const extra = input.extra_args ?? {};
+  const extraOut = {};
+  if (!isObject(extra)) add('decisions.type', '/extra_args', 'extra_args must be an object {commandId: [string]}');
+  else {
+    for (const [id, list] of Object.entries(extra)) {
+      const at = pointer('extra_args', id);
+      if (!Object.hasOwn(commands, id)) { add('decisions.unknown-command', at, 'unknown command ID ' + JSON.stringify(id)); continue; }
+      if (!Array.isArray(list) || list.some(item => typeof item !== 'string')) { add('decisions.extra-args-type', at, 'extra arguments must be an array of strings'); continue; }
+      if (list.length && !commands[id].extra_args) add('arg.extra-not-allowed', at, 'extra arguments are not allowed for this command (extra_args is false)');
+      extraOut[id] = [...list];
+    }
+  }
+  return { diagnostics, decisions: { schema_version: 1, rules, manual_acceptance: manual, docs: docDecisions, additional_commands: additionalOut, extra_args: extraOut } };
+}
+
+/**
+ * Selection from normalized decisions: rule order (commands in rule order), then task.extra_verification, then
+ * additional_commands; a repeated command keeps its first position. Applicable rules without commands are review-only.
+ */
+export function computeSelection(decisions, effective, base = '') {
+  const diagnostics = [];
+  const resolved = effective?.resolved_commands ?? {};
+  const applies = new Map(decisions.rules.map(rule => [rule.id, rule.applies]));
+  const entries = new Map();
+  const touch = id => {
+    if (!entries.has(id)) entries.set(id, { command_id: id, from_rules: [], extra_verification: false, additional: false });
+    return entries.get(id);
+  };
+  const reviewOnly = [];
+  for (const rule of effective?.verification?.rules ?? []) {
+    if (applies.get(rule.id) !== true) continue;
+    if (!rule.commands?.length) { reviewOnly.push(rule.id); continue; }
+    for (const id of rule.commands) touch(id).from_rules.push(rule.id);
+  }
+  for (const id of effective?.task?.extra_verification ?? []) touch(id).extra_verification = true;
+  for (const id of decisions.additional_commands) touch(id).additional = true;
+  const commands = [];
+  const groups = {};
+  for (const entry of entries.values()) {
+    const command = resolved[entry.command_id];
+    if (!command) { diagnostics.push({ code: 'selection.unknown-command', pointer: base, message: 'command ' + JSON.stringify(entry.command_id) + ' is not in the resolution' }); continue; }
+    const group = command.exclusive_group ?? null;
+    commands.push({ ...entry, exclusive_group: group, cwd: command.cwd, argv_sha256: argvSha256(command.argv, decisions.extra_args[entry.command_id] ?? []) });
+    if (group !== null) (groups[group] ??= []).push(entry.command_id);
+  }
+  for (const id of Object.keys(decisions.extra_args)) {
+    if (!entries.has(id)) diagnostics.push({ code: 'decisions.extra-args-unselected', pointer: base + pointer('extra_args', id), message: 'extra arguments name a command that is not selected' });
+  }
+  return { diagnostics, selection: { runner: 'single-sequential', commands, review_only: reviewOnly, exclusive_groups: groups } };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Leak scan: no repository root, home or temporary directory in any form; no drive-absolute or UNC path.
+
+function leakNeedles(root) {
+  const bases = new Set();
+  for (const base of [root, homedir(), tmpdir()]) {
+    if (typeof base !== 'string' || !base) continue;
+    bases.add(base);
+    try { bases.add(realpathSync(base)); bases.add(realpathSync.native(base)); } catch { /* keep the given form */ }
+  }
+  const needles = [];
+  for (const base of bases) {
+    const trimmed = base.replace(/[\\/]+$/, '');
+    const windows = /^[A-Za-z]:[\\/]/.test(base) || /^[\\/]{2}[^\\/]/.test(base);
+    if (trimmed.length < 3) continue;
+    if (!windows) { needles.push({ text: trimmed, insensitive: false }); continue; }
+    const slash = trimmed.replaceAll('\\', '/'), back = trimmed.replaceAll('/', '\\');
+    const forms = new Set([trimmed, slash, back, back.replaceAll('\\', '\\\\')]);
+    const drive = /^([A-Za-z]):/.exec(trimmed);
+    if (drive) forms.add('/' + drive[1] + slash.slice(2));
+    for (const form of forms) needles.push({ text: form.toLowerCase(), insensitive: true });
+  }
+  return needles;
+}
+const DRIVE_ABSOLUTE = /(^|[^A-Za-z0-9])[A-Za-z]:[\\/]/;
+const UNC = /(^|[\s'"`(=,;])\\\\[^\\\s]/;
+// Characters that continue a path segment. A needle matches only when it is not preceded by a path character or a
+// separator and is followed by a separator, the end of the text or a non-path character ("/tmp" never matches
+// "src/tmp/x" or "tests/tmpl").
+const PATH_CHAR = /[\p{L}\p{N}._~+@$-]/u;
+function boundaryMatch(text, needle) {
+  for (let index = text.indexOf(needle); index !== -1; index = text.indexOf(needle, index + 1)) {
+    const before = index === 0 ? '' : text[index - 1];
+    const after = text[index + needle.length] ?? '';
+    if (before && (PATH_CHAR.test(before) || before ==='\\')) continue;
+    if (after && PATH_CHAR.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+/** Pointers of strings (keys or values) that contain absolute or machine-local paths. Values are never echoed. */
+export function leakPointers(value, root) {
+  const needles = leakNeedles(root);
+  const found = [];
+  const leaks = text => DRIVE_ABSOLUTE.test(text) || UNC.test(text) ||
+    needles.some(needle => boundaryMatch(needle.insensitive ? text.toLowerCase() : text, needle.text));
+  const walk = (node, at) => {
+    if (typeof node === 'string') { if (leaks(node)) found.push(at); return; }
+    if (Array.isArray(node)) { node.forEach((item, index) => walk(item, at + '/' + index)); return; }
+    if (isObject(node)) {
+      for (const [key, item] of Object.entries(node)) {
+        if (leaks(key)) found.push(at + '/' + pointerPart(key));
+        walk(item, at + '/' + pointerPart(key));
+      }
+    }
+  };
+  walk(value, '');
+  return found;
+}
+const leakDiagnostics = (value, root, label) => leakPointers(value, root).map(at =>
+  ({ code: label + '.absolute-path', pointer: at, message: 'contains an absolute path, the repository root, or the home or temporary directory; record repository- or task-relative text only' }));
+
+// ---------------------------------------------------------------------------------------------------------
+// Evidence shape
+
+function exact(value, fields) { return isObject(value) && Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field)); }
+
+export function evidenceShapeDiagnostics(evidence) {
+  const diagnostics = [];
+  const add = (code, at, message) => diagnostics.push({ code, pointer: at, message });
+  const top = ['schema_version', 'kind', 'task_id', 'project_id', 'configuration', 'content', 'shell', 'shell_detail', 'decisions', 'selection',
+    'results', 'review_only_results', 'manual', 'additional_checks', 'reuse'];
+  if (!exact(evidence, top)) {
+    add('evidence.shape', '', 'evidence must have exactly the fields ' + top.join(', '));
+    return diagnostics;
+  }
+  if (evidence.schema_version !== 1) add('evidence.schema-version', '/schema_version', 'schema_version must be 1');
+  if (evidence.kind !== EVIDENCE_KIND) add('evidence.kind', '/kind', 'kind must be ' + EVIDENCE_KIND);
+  if (!nonEmpty(evidence.task_id, 200)) add('evidence.task-id', '/task_id', 'task_id must be the task ID');
+  if (!nonEmpty(evidence.project_id, 200)) add('evidence.project-id', '/project_id', 'project_id must be the project ID');
+  const c = evidence.configuration;
+  if (!exact(c, ['record_sequence', 'resolution_path', 'resolution_sha256', 'project_sha256', 'shared_label', 'shared_sha256', 'platform']) ||
+      !Number.isInteger(c.record_sequence) || c.record_sequence < 1 || typeof c.resolution_path !== 'string' ||
+      !/^config\/[0-9]{3}-resolution\.json$/.test(c.resolution_path) || !hex64(c.resolution_sha256) || !hex64(c.project_sha256) ||
+      !nonEmpty(c.shared_label, 200) || !hex64(c.shared_sha256) || !['windows', 'linux'].includes(c.platform)) {
+    add('evidence.configuration', '/configuration', 'configuration must be the reference printed by verify select');
+  }
+  const content = evidence.content;
+  if (!exact(content, ['manifest_path', 'fingerprint', 'after_manifest_path']) || !taskRelative(content.manifest_path) || !hex64(content.fingerprint) ||
+      (content.after_manifest_path !== null && !taskRelative(content.after_manifest_path))) {
+    add('evidence.content', '/content', 'content must be {manifest_path, fingerprint, after_manifest_path} with task-relative paths and the manifest fingerprint');
+  }
+  if (!SHELLS.includes(evidence.shell)) add('evidence.shell', '/shell', 'shell must be one of ' + SHELLS.join(', '));
+  if (!optionalText(evidence.shell_detail, 200)) add('evidence.shell-detail', '/shell_detail', 'shell_detail must be null or short text');
+  if (!isObject(evidence.decisions)) add('evidence.decisions', '/decisions', 'decisions must be an object');
+  if (!isObject(evidence.selection)) add('evidence.selection', '/selection', 'selection must be the object printed by verify select');
+  const list = (field, fields, check) => {
+    if (!Array.isArray(evidence[field])) { add('evidence.' + field, pointer(field), field + ' must be an array'); return; }
+    evidence[field].forEach((item, index) => {
+      const at = pointer(field, index);
+      if (!exact(item, fields)) add('evidence.' + field, at, 'each entry must have exactly ' + fields.join(', '));
+      else check(item, at);
+    });
+  };
+  list('results', ['command_id', 'sequence', 'exit_status', 'outcome', 'summary', 'counts'], (item, at) => {
+    if (typeof item.command_id !== 'string') add('evidence.results', at + '/command_id', 'command_id must be a string');
+    if (!Number.isInteger(item.sequence)) add('evidence.results', at + '/sequence', 'sequence must be an integer');
+    if (item.exit_status !== null && !Number.isInteger(item.exit_status)) add('evidence.results', at + '/exit_status', 'exit_status must be an integer or null');
+    if (!OUTCOMES.includes(item.outcome)) add('evidence.results', at + '/outcome', 'outcome must be one of ' + OUTCOMES.join(', '));
+    else if (item.outcome === 'passed' ? item.exit_status !== 0 : item.outcome === 'failed' ? item.exit_status === 0 : item.exit_status !== null) {
+      add('evidence.outcome-exit-status', at, 'passed needs exit_status 0, failed a non-zero or null exit_status, not-run a null exit_status');
+    }
+    if (!optionalText(item.summary)) add('evidence.results', at + '/summary', 'summary must be null or text');
+    if (item.counts !== null && !isObject(item.counts)) add('evidence.results', at + '/counts', 'counts must be null or an object');
+  });
+  list('review_only_results', ['rule_id', 'outcome', 'reviewer', 'note'], (item, at) => {
+    if (typeof item.rule_id !== 'string') add('evidence.review-only', at + '/rule_id', 'rule_id must be a string');
+    if (!['reviewed', 'pending'].includes(item.outcome)) add('evidence.review-only', at + '/outcome', 'outcome must be reviewed or pending');
+    if (!optionalText(item.reviewer, 200) || (item.outcome === 'reviewed' && !nonEmpty(item.reviewer, 200))) add('evidence.review-only', at + '/reviewer', 'a reviewed rule names its reviewer');
+    if (!optionalText(item.note)) add('evidence.review-only', at + '/note', 'note must be null or text');
+  });
+  list('manual', ['id', 'status', 'evidence_path'], (item, at) => {
+    if (typeof item.id !== 'string') add('evidence.manual', at + '/id', 'id must be a string');
+    if (!MANUAL_STATUSES.includes(item.status)) add('evidence.manual', at + '/status', 'status must be one of ' + MANUAL_STATUSES.join(', '));
+    if (item.evidence_path !== null && !taskRelative(item.evidence_path)) add('evidence.manual', at + '/evidence_path', 'evidence_path must be null or task-relative');
+  });
+  list('additional_checks', ['label', 'source', 'outcome', 'note'], (item, at) => {
+    if (!nonEmpty(item.label, 400)) add('evidence.additional-checks', at + '/label', 'label must be non-empty text');
+    if (!nonEmpty(item.source, 200)) add('evidence.additional-checks', at + '/source', 'source must be non-empty text');
+    if (!OUTCOMES.includes(item.outcome)) add('evidence.additional-checks', at + '/outcome', 'outcome must be one of ' + OUTCOMES.join(', '));
+    if (!optionalText(item.note)) add('evidence.additional-checks', at + '/note', 'note must be null or text');
+  });
+  const reuse = evidence.reuse;
+  if (reuse !== null) {
+    const delta = reuse?.content_delta;
+    const paths = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+    if (!exact(reuse, ['from', 'rationale', 'reviewer', 'content_delta']) || !taskRelative(reuse.from) ||
+        !exact(delta, ['added', 'removed', 'changed']) || !paths(delta.added) || !paths(delta.removed) || !paths(delta.changed)) {
+      add('evidence.reuse', '/reuse', 'reuse must be null or {from, rationale, reviewer, content_delta: {added, removed, changed}}');
+    } else {
+      if (!nonEmpty(reuse.rationale)) add('evidence.reuse', '/reuse/rationale', 'reuse needs a non-empty rationale');
+      if (!nonEmpty(reuse.reviewer, 200)) add('evidence.reuse', '/reuse/reviewer', 'reuse needs a non-empty reviewer');
+    }
+  }
+  return diagnostics;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Inspection of one evidence file (shape, leak scan, referenced resolution, manifests, consistency, reuse)
+
+function evidenceRelative(taskPath, file) {
+  const value = String(file ?? '').replaceAll('\\', '/');
+  return value.startsWith(taskPath + '/') ? value.slice(taskPath.length + 1) : value;
+}
+function parseJsonBuffer(buffer) { return JSON.parse(decodeText(buffer)); }
+
+function readManifest(env, rel, at, diagnostics) {
+  try {
+    const manifest = parseJsonBuffer(env.deps.readTaskFile(env.taskPath, rel, { maxBytes: MAX_MANIFEST }));
+    env.deps.validateManifest(manifest, { exclude: env.configuration.tasksRoot });
+    return manifest;
+  } catch (error) {
+    diagnostics.push({ code: 'evidence.manifest', pointer: at, message: 'the content manifest cannot be read or is invalid (' + errorCode(error) + ')' });
+    return null;
+  }
+}
+
+/**
+ * Settings the selection is recomputed from. The referenced resolution when the evidence was rendered on its
+ * platform; otherwise the live resolution for the current platform when the evidence was rendered on this platform
+ * and the referenced record's sources equal the current ones (verify select uses exactly that). In any other case
+ * argv hashes and cwd cannot be recomputed and are taken from the evidence; check reports platform-differs.
+ */
+function sameSources(a, b) {
+  const pa = sourceOf(a, 'project'), pb = sourceOf(b, 'project'), sa = sourceOf(a, 'shared'), sb = sourceOf(b, 'shared');
+  return Boolean(pa && pb && sa && sb) && pa.sha256 === pb.sha256 && sa.label === sb.label && sa.sha256 === sb.sha256;
+}
+function selectionBasis(env, evidence, entry) {
+  const live = env.configuration;
+  if (evidence.configuration.platform === entry.resolution.platform) return { effective: entry.resolution.effective, argvVerified: true };
+  if (evidence.configuration.platform === live.platform && live.resolution && sameSources(entry.resolution, live.resolution)) {
+    return { effective: live.resolution.effective, argvVerified: true };
+  }
+  return { effective: entry.resolution.effective, argvVerified: false };
+}
+
+function consistency(env, evidence, entry, base = '') {
+  const diagnostics = [];
+  const add = (code, at, message) => diagnostics.push({ code, pointer: base + at, message });
+  const { effective, argvVerified } = selectionBasis(env, evidence, entry);
+  if (evidence.task_id !== env.configuration.task.id) add('evidence.task-id', '/task_id', 'task_id names a different task');
+  if (evidence.project_id !== entry.resolution.project_id) add('evidence.project-id', '/project_id', 'project_id differs from the referenced resolution');
+  const reference = configurationReference(entry, evidence.configuration.platform);
+  for (const key of ['project_sha256', 'shared_label', 'shared_sha256']) {
+    if (evidence.configuration[key] !== reference[key]) add('evidence.configuration', '/configuration/' + key, key + ' differs from the referenced resolution');
+  }
+  const { diagnostics: decisionIssues, decisions } = validateDecisions(evidence.decisions, effective, base + '/decisions');
+  diagnostics.push(...decisionIssues);
+  if (!decisions || decisionIssues.length) return { diagnostics, decisions, selection: null };
+  const { diagnostics: selectionIssues, selection } = computeSelection(decisions, effective, base + '/decisions');
+  diagnostics.push(...selectionIssues);
+  if (!argvVerified && Array.isArray(evidence.selection?.commands)) {
+    // Platform-specific fields cannot be recomputed for another platform; everything else still must match.
+    for (const command of selection.commands) {
+      const recorded = evidence.selection.commands.find(item => item?.command_id === command.command_id);
+      if (recorded) { command.argv_sha256 = recorded.argv_sha256; command.cwd = recorded.cwd; }
+    }
+  }
+  if (!isDeepStrictEqual(evidence.selection, selection)) add('evidence.selection-mismatch', '/selection', 'the selection differs from the one recomputed from the decisions and the referenced resolution');
+  const selected = selection.commands.map(command => command.command_id);
+  const results = evidence.results;
+  const resultIds = results.map(item => item.command_id);
+  if (resultIds.length !== selected.length || new Set(resultIds).size !== resultIds.length || selected.some(id => !resultIds.includes(id))) {
+    add('evidence.results-coverage', '/results', 'results need exactly one entry per selected command');
+  }
+  results.forEach((item, index) => {
+    const position = selected.indexOf(item.command_id);
+    if (position !== -1 && item.sequence !== position + 1) {
+      add('evidence.results-sequence', pointer('results', index, 'sequence'), 'the sequence must equal the command\'s position in the selection (one sequential runner, in the printed order)');
+    }
+  });
+  const reviewIds = evidence.review_only_results.map(item => item.rule_id);
+  if (reviewIds.length !== selection.review_only.length || new Set(reviewIds).size !== reviewIds.length || selection.review_only.some(id => !reviewIds.includes(id))) {
+    add('evidence.review-only-coverage', '/review_only_results', 'review_only_results need exactly one entry per applicable review-only rule');
+  }
+  const applicable = new Set(decisions.manual_acceptance.filter(item => item.applies).map(item => item.id));
+  const known = new Set(decisions.manual_acceptance.map(item => item.id));
+  const seen = new Set();
+  evidence.manual.forEach((item, index) => {
+    const at = pointer('manual', index);
+    if (!known.has(item.id)) add('evidence.manual', at + '/id', 'unknown manual acceptance ID');
+    else if (seen.has(item.id)) add('evidence.manual', at + '/id', 'manual acceptance entry listed more than once');
+    seen.add(item.id);
+    if (applicable.has(item.id) ? item.status === 'not-applicable' : known.has(item.id) && item.status !== 'not-applicable') {
+      add('evidence.manual', at + '/status', 'status contradicts the applicability decision');
+    }
+    if (item.status === 'satisfied' && (item.evidence_path === null || !env.deps.taskFileExists(env.taskPath, item.evidence_path))) {
+      add('evidence.manual', at + '/evidence_path', 'satisfied manual acceptance needs an existing in-task evidence_path');
+    }
+  });
+  for (const id of applicable) if (!seen.has(id)) add('evidence.manual', '/manual', 'applicable manual acceptance ' + JSON.stringify(id) + ' has no entry');
+  return { diagnostics, decisions, selection, argvVerified };
+}
+
+function inspect(env, rel, depth, visited) {
+  const diagnostics = [];
+  const at = depth ? '/reuse' : '';
+  if (!taskRelative(rel) || !/^evidence\/.+\.json$/.test(rel)) {
+    return { diagnostics: [{ code: 'evidence.path', pointer: at, message: 'verification evidence must be a task-relative evidence/*.json file' }] };
+  }
+  if (visited.has(rel)) return { diagnostics: [{ code: 'evidence.reuse-cycle', pointer: at, message: 'reuse chain refers back to itself' }] };
+  visited.add(rel);
+  let buffer, evidence;
+  try {
+    buffer = env.deps.readTaskFile(env.taskPath, rel, { maxBytes: MAX_INPUT * 2 });
+    evidence = parseJsonBuffer(buffer);
+  } catch (error) {
+    return { diagnostics: [{ code: 'evidence.read', pointer: at, message: (depth ? 'reused ' : '') + 'evidence cannot be read as JSON (' + errorCode(error) + ')' }] };
+  }
+  const sha = evidenceSha256(buffer);
+  // Step 2: shape and leak scan.
+  diagnostics.push(...evidenceShapeDiagnostics(evidence), ...leakDiagnostics(evidence, env.deps.root, 'evidence'));
+  if (diagnostics.length) return { diagnostics, sha };
+  // Step 3 (fatal parts): referenced resolution, manifests.
+  const entry = env.configuration.history.find(item => item.sequence === evidence.configuration.record_sequence &&
+    item.resolution_path === evidence.configuration.resolution_path && item.evidence_sha256 === evidence.configuration.resolution_sha256);
+  if (!entry) diagnostics.push({ code: 'evidence.configuration-unknown', pointer: '/configuration', message: 'the configuration reference matches no verified config-resolution record of this task' });
+  const manifest = readManifest(env, evidence.content.manifest_path, '/content/manifest_path', diagnostics);
+  if (manifest && manifest.fingerprint !== evidence.content.fingerprint) {
+    diagnostics.push({ code: 'evidence.fingerprint', pointer: '/content/fingerprint', message: 'the fingerprint does not match the content manifest' });
+  }
+  if (manifest && evidence.content.after_manifest_path !== null) {
+    const after = readManifest(env, evidence.content.after_manifest_path, '/content/after_manifest_path', diagnostics);
+    if (after && !env.deps.compareManifests(manifest, after, { exclude: env.configuration.tasksRoot }).unchanged) {
+      diagnostics.push({ code: 'evidence.changed-during-run', pointer: '/content/after_manifest_path', message: 'files changed during the run (the after-run manifest differs from the before-run manifest)' });
+    }
+  }
+  if (diagnostics.length) return { diagnostics, sha };
+  // Step 4: consistency against the referenced resolution.
+  const checked = consistency(env, evidence, entry);
+  if (checked.diagnostics.length) return { diagnostics: checked.diagnostics, sha };
+  // Step 5: reuse, verified against manifests rather than typed text.
+  if (evidence.reuse !== null) {
+    if (depth + 1 > MAX_REUSE_DEPTH) return { diagnostics: [{ code: 'evidence.reuse-depth', pointer: '/reuse', message: 'a reuse chain may be at most ' + MAX_REUSE_DEPTH + ' deep' }], sha };
+    const from = inspect(env, evidence.reuse.from, depth + 1, visited);
+    if (from.diagnostics.length) {
+      return { diagnostics: from.diagnostics.map(item => ({ ...item, message: 'reused evidence ' + evidence.reuse.from + ': ' + item.message })), sha };
+    }
+    const issues = [];
+    if (from.evidence.configuration.platform !== evidence.configuration.platform) issues.push(['platform', 'reused evidence was rendered for a different platform']);
+    if (!isDeepStrictEqual(from.decisions, checked.decisions)) issues.push(['decisions', 'reused evidence has different decisions']);
+    if (!isDeepStrictEqual(from.evidence.selection, evidence.selection)) issues.push(['selection', 'reused evidence has a different selection']);
+    if (!isDeepStrictEqual(from.evidence.results, evidence.results)) issues.push(['results', 'reused evidence has different results']);
+    const delta = env.deps.compareManifests(from.manifest, manifest, { exclude: env.configuration.tasksRoot });
+    if (!isDeepStrictEqual({ added: delta.added, removed: delta.removed, changed: delta.changed }, evidence.reuse.content_delta)) {
+      issues.push(['content_delta', 'content_delta differs from the comparison of the two content manifests']);
+    }
+    if (issues.length) return { diagnostics: issues.map(([field, message]) => ({ code: 'evidence.reuse-mismatch', pointer: '/reuse/' + field, message })), sha };
+  }
+  return { diagnostics: [], sha, evidence, entry, manifest, decisions: checked.decisions, selection: checked.selection, argvVerified: checked.argvVerified };
+}
+
+/**
+ * verify check logic. Returns { exitCode, output }: 0 current and passed (or review-only with every applicable
+ * review-only rule reviewed), 1 stale, failed, incomplete or unreviewed review-only, 2 invalid evidence,
+ * 3 unresolved configuration change. Other preconditions are thrown by deps.taskConfiguration (ERR_KORDRUN_PRECONDITION).
+ */
+export async function checkEvidence(taskPath, file, deps, { configuration } = {}) {
+  const current = configuration ?? deps.taskConfiguration(deps.root, taskPath);
+  if (!current.configured) return { output: { kind: 'kordrun-verification-check', configured: false, configuration: NOT_RECORDED, guidance: GUIDANCE }, exitCode: 0 };
+  if (current.state === 'changed-unresolved') return changedUnresolved(current);
+  const env = { deps, taskPath, configuration: current };
+  const rel = evidenceRelative(taskPath, file);
+  const inspected = inspect(env, rel, 0, new Set());
+  if (inspected.diagnostics.length) return diagnosticsResult(inspected.diagnostics);
+  const { evidence, entry, manifest } = inspected;
+  const staleReasons = [];
+  let configDelta = null, contentDelta = null;
+  const latest = current.history.at(-1);
+  if (entry.sequence !== latest.sequence) {
+    configDelta = { from: entry.sequence, to: latest.sequence, changed_sources: deps.changedSources(entry.resolution, latest.resolution) };
+    staleReasons.push({ code: 'config-newer-record', details: configDelta });
+  }
+  if (evidence.configuration.platform !== current.platform) {
+    staleReasons.push({ code: 'platform-differs', details: { evidence: evidence.configuration.platform, current: current.platform, argv_verified: inspected.argvVerified } });
+  }
+  const now = deps.manifest({ exclude: current.tasksRoot });
+  const compared = deps.compareManifests(manifest, now, { exclude: current.tasksRoot });
+  if (!compared.unchanged) {
+    contentDelta = { from_fingerprint: compared.before_fingerprint, to_fingerprint: compared.after_fingerprint, added: compared.added, removed: compared.removed, changed: compared.changed };
+    staleReasons.push({ code: 'content-delta', details: contentDelta });
+  }
+  const outcomes = [...evidence.results.map(item => item.outcome), ...evidence.additional_checks.map(item => item.outcome)];
+  // review-only: no command and no additional check was recorded; this is never "verification passed".
+  const verdict = outcomes.length === 0 ? 'review-only' : outcomes.includes('failed') ? 'failed' : outcomes.includes('not-run') ? 'incomplete' : 'passed';
+  const status = staleReasons.length ? 'stale' : 'current';
+  const pendingReview = evidence.review_only_results.filter(item => item.outcome !== 'reviewed').map(item => item.rule_id);
+  return {
+    output: {
+      kind: 'kordrun-verification-check', configured: true, evidence_path: rel, status, verdict, evidence_sha256: inspected.sha,
+      stale_reasons: staleReasons, config_delta: configDelta, content_delta: contentDelta,
+      pending: {
+        manual: evidence.manual.filter(item => item.status === 'pending').map(item => item.id),
+        review_only: pendingReview,
+      },
+    },
+    exitCode: status === 'current' && (verdict === 'passed' || (verdict === 'review-only' && pendingReview.length === 0)) ? 0 : 1,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// context and select
+
+function contextOutput(configuration) {
+  const entry = configuration.latest;
+  // state 'current': the latest record's sources equal the live ones; commands are shown for the current platform.
+  const effective = configuration.resolution?.effective ?? entry.resolution.effective;
+  const rules = (effective.verification?.rules ?? []).map(rule => ({ id: rule.id, applies_when: rule.applies_when, commands: [...rule.commands], review_only: rule.commands.length === 0 }));
+  const commands = {};
+  for (const [id, command] of Object.entries(effective.resolved_commands ?? {})) {
+    commands[id] = { description: command.description ?? null, argv: [...command.argv], cwd: command.cwd, exclusive_group: command.exclusive_group ?? null, extra_args: Boolean(command.extra_args) };
+  }
+  const docs = (effective.docs ?? []).map(doc => ({ path: doc.path, when: doc.when, auto_applies: doc.when === 'always' }));
+  const manual = (effective.manual_acceptance ?? []).map(item => ({ id: item.id, applies_when: item.applies_when, requirement: item.requirement, procedure: item.procedure ?? null }));
+  return {
+    kind: 'kordrun-verification-context', configured: true, task: configuration.taskPath,
+    configuration: configurationReference(entry, configuration.platform),
+    recorded_platform: entry.resolution.platform ?? null,
+    warnings: (configuration.warnings ?? []).map(item => item.message ?? String(item)),
+    rules, commands, docs, manual_acceptance: manual,
+    ci_required_checks: effective.ci?.required_checks ?? null,
+    extra_verification: [...(effective.task?.extra_verification ?? [])],
+    runner: 'single-sequential',
+    decisions_template: {
+      schema_version: 1,
+      rules: rules.map(rule => ({ id: rule.id, applies: null, reason: '' })),
+      manual_acceptance: manual.map(item => ({ id: item.id, applies: null, reason: '' })),
+      docs: docs.filter(doc => !doc.auto_applies).map(doc => ({ path: doc.path, applies: null, reason: '' })),
+      additional_commands: [], extra_args: {},
+    },
+    notes: ['Record why each rule, conditional document and manual acceptance entry applies or not; applies_when is descriptive guidance, not a glob language.',
+      'Configuration supplements project instructions and acceptance criteria; it never waives an applicable gate.'],
+  };
+}
+
+function readDecisionsFile(deps, file) {
+  const path = resolve(deps.cwd ?? deps.root, file);
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink()) throw Object.assign(new Error('not a regular file'), { code: 'not-regular-file' });
+  if (stat.size > MAX_INPUT) throw Object.assign(new Error('too large'), { code: 'too-large' });
+  return JSON.parse(decodeText(readFileSync(path)));
+}
+
+async function select(configuration, deps, { decisions: file, shell }) {
+  const fail = (code, at, message) => diagnosticsResult([{ code, pointer: at, message }]);
+  if (!SHELLS.includes(shell)) return fail('usage.shell', '', '--shell must be one of ' + SHELLS.join(', '));
+  if (!file) return fail('usage.decisions', '', '--decisions <file> is required');
+  let input;
+  try { input = readDecisionsFile(deps, file); } catch (error) {
+    return fail('decisions.read', '', 'the decisions file cannot be read as JSON (' + errorCode(error) + ')');
+  }
+  const entry = configuration.latest;
+  // M-1: state 'current' means the latest record's sources equal the live ones, so the selection and argv hashes come
+  // from the live, loader-validated resolution for the current platform, which is also what is rendered.
+  const effective = configuration.resolution.effective;
+  const leaks = leakDiagnostics(input, deps.root, 'decisions');
+  const { diagnostics, decisions } = validateDecisions(input, effective);
+  if (leaks.length || diagnostics.length) return diagnosticsResult([...leaks, ...diagnostics]);
+  const computed = computeSelection(decisions, effective);
+  if (computed.diagnostics.length) return diagnosticsResult(computed.diagnostics);
+  const { selection } = computed;
+  // Executable argv comes only from the live, loader-validated configuration; never from resolution evidence.
+  const run = [];
+  const renderIssues = [];
+  selection.commands.forEach((command, index) => {
+    const resolved = resolveCommandArgv(configuration.config, command.command_id, decisions.extra_args[command.command_id] ?? []);
+    if (!resolved.ok) {
+      for (const item of resolved.diagnostics) renderIssues.push({ code: item.code, pointer: pointer('extra_args', command.command_id), message: item.message });
+      return;
+    }
+    try {
+      run.push({ command_id: command.command_id, sequence: index + 1,
+        line: renderCommand({ argv: resolved.argv, cwd: resolved.cwd, repositoryRoot: deps.root, platform: configuration.platform, shell }) });
+    } catch (error) {
+      if (error.code !== 'ERR_KORDRUN_RENDER') throw error;
+      renderIssues.push({ code: 'render', pointer: pointer('commands', command.command_id), message: error.message });
+    }
+  });
+  if (renderIssues.length) return diagnosticsResult(renderIssues);
+  const applicableManual = new Set(decisions.manual_acceptance.filter(item => item.applies).map(item => item.id));
+  const template = {
+    schema_version: 1, kind: EVIDENCE_KIND, task_id: configuration.task.id, project_id: entry.resolution.project_id,
+    configuration: configurationReference(entry, configuration.platform),
+    content: { manifest_path: null, fingerprint: null, after_manifest_path: null },
+    shell, shell_detail: null, decisions, selection,
+    results: selection.commands.map((command, index) => ({ command_id: command.command_id, sequence: index + 1, exit_status: null, outcome: 'not-run', summary: null, counts: null })),
+    review_only_results: selection.review_only.map(id => ({ rule_id: id, outcome: 'pending', reviewer: null, note: null })),
+    manual: decisions.manual_acceptance.map(item => ({ id: item.id, status: applicableManual.has(item.id) ? 'pending' : 'not-applicable', evidence_path: null })),
+    additional_checks: [], reuse: null,
+  };
+  const warnings = [];
+  if (entry.resolution.platform && entry.resolution.platform !== configuration.platform) {
+    warnings.push('the latest resolution was recorded on ' + entry.resolution.platform + '; its sources are unchanged, so the selection uses the live configuration for ' + configuration.platform);
+  }
+  return { output: { kind: 'kordrun-verification-selection', configured: true, selection, evidence_template: template, run, warnings }, exitCode: 0 };
+}
+
+const USAGE = 'verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix | verify check <task-dir> --evidence <file>';
+
+/** CLI: verify context|select|check. Returns { output, exitCode }; usage errors are invalid input (exit 2). */
+export async function verifyMain(args, deps) {
+  const [action, ...rest] = args;
+  let parsed;
+  try {
+    parsed = parseArgs({ args: rest, allowPositionals: true, strict: true, options: { decisions: { type: 'string' }, shell: { type: 'string' }, evidence: { type: 'string' } } });
+  } catch (error) { return diagnosticsResult([{ code: 'usage', pointer: '', message: String(error.message).split(/\r?\n/)[0] + '; usage: ' + USAGE }]); }
+  const { values, positionals } = parsed;
+  const allowed = { context: [], select: ['decisions', 'shell'], check: ['evidence'] }[action];
+  if (!allowed || positionals.length !== 1 || Object.keys(values).some(key => !allowed.includes(key))) {
+    return diagnosticsResult([{ code: 'usage', pointer: '', message: 'usage: ' + USAGE }]);
+  }
+  const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
+  const configuration = deps.taskConfiguration(deps.root, taskPath);
+  if (action === 'check') {
+    if (!values.evidence) return diagnosticsResult([{ code: 'usage.evidence', pointer: '', message: '--evidence <file> is required' }]);
+    return checkEvidence(taskPath, values.evidence, deps, { configuration });
+  }
+  if (!configuration.configured) {
+    const output = action === 'context'
+      ? { kind: 'kordrun-verification-context', configured: false, configuration: NOT_RECORDED, guidance: GUIDANCE }
+      : { kind: 'kordrun-verification-selection', configured: false, configuration: NOT_RECORDED, guidance: GUIDANCE };
+    return { output, exitCode: 0 };
+  }
+  if (configuration.state === 'changed-unresolved') return changedUnresolved(configuration);
+  if (action === 'context') return { output: contextOutput(configuration), exitCode: 0 };
+  return select(configuration, deps, values);
+}

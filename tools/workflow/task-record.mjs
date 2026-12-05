@@ -332,6 +332,19 @@ function resolutionEvidence(task, record) {
   return { sequence: record.sequence, recorded_at: record.recorded_at, event: record.event, resolution: value.resolution, warnings: value.warnings };
 }
 export function readTaskRecords(root, taskPath, { tasksRoot } = {}) { return readRecords(taskDirectory(root, taskPath, tasksRoot)); }
+/**
+ * Latest open items after a verified read (the same rules as the status view): items, whether the latest
+ * delivery reconciled them (old delivery records without open_items do not), and the record they come from.
+ */
+export function openItems(root, taskPath, { tasksRoot } = {}) {
+  const records = readTaskRecords(root, taskPath, { tasksRoot });
+  const state = stateFor(records);
+  let source = 'none', sequence = null;
+  for (const record of records) {
+    if (record.event.type === 'checkpoint' || record.event.type === 'delivery') { source = record.event.type; sequence = record.sequence; }
+  }
+  return { items: [...state.open_items], reconciled: state.reconciled, source, sequence };
+}
 export function readFollowUp(root, taskPath, followUpId, { tasksRoot } = {}) {
   const state = stateFor(readTaskRecords(root, taskPath, { tasksRoot }));
   const round = state.follow_ups.find(item => item.id === followUpId);

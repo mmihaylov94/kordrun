@@ -103,9 +103,11 @@ raw file and with no absolute path. Read it before delegating.
 
 - `enforced`: remote, default_branch, protected_branches, new_task_base, branch_prefixes, tasks_root,
   scratch_dir. The runtime applies these.
-- `guidance`: commands (IDs, argv, cwd; never executed), verification rules, required CI checks,
-  manual acceptance, docs, concurrency, delivery mode. Follow them on top of project instructions; they
-  never relax a shared gate, and the runtime neither enforces nor executes them.
+- `guidance`: commands (IDs, argv, cwd; never executed by the runtime), verification rules, required CI
+  checks, manual acceptance, docs, concurrency, delivery mode. Follow them on top of project
+  instructions; they never relax a shared gate. Commands, verification rules, manual acceptance and
+  docs are consumed by `verify`, required CI checks by `ci-readiness` and the remote and branch values
+  by `delivery-context` (below); concurrency and delivery mode remain guidance.
 - `profiles`: each configured model, effort or max_turns that differs from the installed agent
   definition, marked "not applied; installed value used". Dispatch with the installed profile. Record
   requested_* only for values the dispatch actually sent, and never claim a listed value was applied.
@@ -114,6 +116,32 @@ raw file and with no absolute path. Read it before delegating.
 - `unmigrated`: what the configuration does not yet control (see docs/CONFIG_LOADER.md, Not delivered).
 - `notes`: for example a platform that differs from the latest record (reported, not recorded) and
   "launch arguments not recorded; --base/reuse consistency not verifiable" for adopted tasks.
+
+### Configured verification, delivery and CI
+
+For a configured task run `runtime verify context <task-dir>` first (`configured: false` means project
+guidance applies unchanged). The coordinator writes a decisions file (each rule, manual_acceptance entry
+and conditional docs entry decided once with a concrete reason; `additional_commands` may add command
+IDs, never remove any). The single check runner calls `verify select <task-dir> --decisions <file>
+--shell powershell|posix` and runs each printed line unchanged, one per shell-tool call, in order,
+never in parallel. Prompts and results name only IDs and the shell; rendered lines, absolute paths and
+the repository root are never copied into the audit (`verify check` rejects them). The runner saves an
+immutable `evidence/NNN-verification.json`; `verify check <task-dir> --evidence <file>` prints its
+status (`current` or `stale`), verdict (`passed`, `failed`, `incomplete` or `review-only`) and
+`evidence_sha256`, which the result quotes. Only `current` with `passed` clears the local gate. A
+`review-only` verdict (no command ran) is accepted only with every applicable review-only rule
+reviewed and is never "verification passed". Results are runner-reported; nothing proves the commands
+ran. Capture `gh` output and manifests through the Bash tool or PowerShell 7. Commit configuration
+changes first so verification runs on committed configuration.
+
+Delivery uses `delivery-context <task-dir>` (configured values from the latest verified resolution,
+otherwise `origin`, the task's default branch, `feat/` and `bug/`). `ok: false` stops delivery and lists
+`problems[]` (wrong branch, a default, protected or remote-HEAD branch, a missing remote, a URL that
+does not name the configured slug); URLs are never printed. CI uses `ci-readiness <task-dir> --input
+<bundle>` over saved observations and reports `ready`, `pending`, `unverified` or `blocked` (a PR
+that is not open is blocked). For all three commands exit 3 is a precondition (run `resume`, fetch the
+head) and exit 2 invalid input. Readiness covers the whole PR, including earlier tasks' open items,
+and never merges.
 
 ## Audit and scheduling
 

@@ -90,7 +90,7 @@ Applies to `tasks.root`, `tasks.scratch_dir`, command and platform `cwd`, `docs[
 
 Commands run through the permission-checked agent shell tool; a helper may only select and render them. Exact renderings for argv `["./gradlew.bat", ":composeApp:checkSharedSources"]` with cwd `apps/mobile` (`<W>` is the absolute worktree root):
 
-- PowerShell: `Set-Location -LiteralPath '<W>\apps\mobile' -ErrorAction Stop; & './gradlew.bat' ':composeApp:checkSharedSources'`
+- PowerShell: `Set-Location -LiteralPath '<W>\apps\mobile' -ErrorAction Stop; $global:LASTEXITCODE = $null; & './gradlew.bat' ':composeApp:checkSharedSources'; $kordrunOk = $?; if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE } elseif ($kordrunOk) { exit 0 } else { exit 1 }` (contract section 7 as amended by U-1: the exit status is preserved)
 - POSIX shell (Linux argv0): `cd -- '<W>/apps/mobile' && './gradlew' ':composeApp:checkSharedSources'`
 
 | ID | Layers | Input | Outcome | Must contain | Status |
@@ -99,7 +99,7 @@ Commands run through the permission-checked agent shell tool; a helper may only 
 | C-01a | P | command whose only variant is `{cwd}` and which has no base `argv` | error | load-time error naming the command and the OS: resolved form has no `argv` | executed (scratch: schema accepts); loader documented |
 | C-02 | P | command with only `platforms.windows`, loaded on Linux; both examples, which have only `windows` and `linux` variants or base forms, resolved for both OSs | error; valid | the first is a load-time error naming command and OS; both examples have a resolved `argv` for Windows and Linux | executed (scratch: schema accepts the first; examples checked for both OSs); loader documented |
 | C-03 | P | load on an OS other than Windows or Linux (for example macOS), including commands that have a base form | error | one diagnostic naming the OS; v1 supports `windows` and `linux` only; no fallback to the base form | documented (needs step 5 loader) |
-| C-05 | P | PowerShell rendering of the argv above; element `it's` | valid | exact string above; `&` always present; `'it''s'` | documented (needs step 5 loader) |
+| C-05 | P | PowerShell rendering of the argv above; element `it's` | valid | exact string above, including the exit-status suffix; `&` always present; `'it''s'`; a native exit status, a failing cmdlet (1) and a stale `LASTEXITCODE` are reported correctly | executed (`tests/command-render.test.mjs`, `tests/shell-probe.test.mjs`) |
 | C-06 | P | POSIX rendering; element `it's`; Git Bash on Windows | valid | exact string above; `'it'\''s'`; under Git Bash on Windows `<abs cwd>` is the native path with every `\` replaced by `/` and the drive letter kept (`C:/work/repo/apps/mobile`), never rendered with backslashes, and `cd` succeeds | documented (needs step 5 loader) |
 | C-07 | P | elements `app.dayflow.task.* extra`, `$HOME`, `$(x)`, `` `x` ``, `$env:X`, `;`, `&&`, leading `-` | valid | each arrives as one literal argument in both shells; no glob or variable expansion | documented (needs step 5 loader) |
 | C-07b | P | element `x'; echo hi; '` | valid | PowerShell `'x''; echo hi; '''`; POSIX `'x'\''; echo hi; '\'''`; receiver gets the original text; nothing is printed or run | documented (needs step 5 loader) |
@@ -350,14 +350,31 @@ Limitation: the loader's task-layer diagnostics at start are normally pre-empted
 
 Limitation: the F001 cleanup-failure tests (`tests/config-runtime.test.mjs`) use simulated faults. Real Windows file-lock behaviour of the temporary worktree cleanup is untested.
 
+### Coverage by the verification, delivery and CI-readiness tests
+
+These tests (titles carry the case IDs) cover the configured test, commit and CI skills. This records coverage only and claims no CI result. Shell probes run only for the shells present on the host; under `GITHUB_ACTIONS` an expected shell that is missing fails the test.
+
+| Cases | Covered by |
+| --- | --- |
+| C-05, C-06, C-07, C-07b, C-13, C-17 (rendering), AT-07 | `tests/command-render.test.mjs`: golden PowerShell and POSIX strings, Git Bash `C:/` cwd, UNC roots, `pwsh` on Linux, quoting and injection, render errors. The Windows argument rules stay in the loader (C-08 to C-11, C-14) |
+| C-06, C-07, C-07b, C-13, C-15 (analog), C-17, AT-08 | `tests/shell-probe.test.mjs`: Windows PowerShell 5.1, PowerShell 7, Git Bash and bash with a harmless fixture: literal arguments, cwd characters, exit status 0 and 7, nonexistent cwd, missing target, `.ps1`, a `.cmd` stand-in for `./gradlew.bat`, a leading `/` argument, a stale `LASTEXITCODE` |
+| AT-12 (new modules), L-06, G-03, V-06, T-09, C-11 (selection), C-12 (selection) | `tests/verification.test.mjs`: `verify context`, `select` and `check` on configured, unconfigured, historical and adopted tasks; staleness, platform and content-delta reuse; leak scan; no `child_process` in the new modules; installed artifact contents. G-03: verify and delivery-context leave `.claude/settings.json` and the working tree byte-identical. V-06: a rule without commands is review-only and never a passed check. T-09: the selection unions additional commands after rule commands and deduplicates them (the `task.extra_verification` input itself has no project-level setter yet). C-11: `extra_args` is accepted only for `extra_args` commands, one element each. C-12: `exclusive_group` members are listed in the selection, and evidence must follow selection order |
+| Delivery context (U-2, M9, M10) | `tests/delivery-context.test.mjs`: configured and bootstrap remote, branch refusal, prefixes, slug and URL forms, push-URL checks, earlier tasks' open items, exit 3 preconditions |
+| Q-01 to Q-11, AT-10 | `tests/ci-readiness.test.mjs`: decision table on bootstrap and configured tasks (Q-03a and Q-03b are named subtests), required set from rulesets and legacy protection, drift, exclusions, head rechecks, PR state, verification evidence, manual acceptance and carried gates, unreadable sets, no-CI established only from readable evidence |
+
+Deviations and notes:
+
+- **C-05** and the section 6 PowerShell string follow the amended contract form (U-1).
+- **Exit codes** 0/1/2/3 are part of the tested interface (contract section 15).
+
 Named deferrals (not covered, not delivered):
 
 | Cases | Deferred to |
 | --- | --- |
-| C-05, C-06, C-07 and C-07b (real shell), C-13 (shell part), C-15, G-03 (rendering) | shell rendering and real-shell probes (AT-07, AT-08); the loader renders nothing |
+| C-15 with the real `./gradlew.bat` | Dayflow activation; the probes use a stand-in target. Hosted probe results belong to the pull request |
 | C-12 serialization, V-07 equality, T-07 `requested_*`, A-04 `requested_*` and `observed_*`, A-07 for the remaining consumers | remaining consumer migration |
 | T-08 task-end text | launcher migration |
 | A-03 | machine-local inputs (none are passed; `effective.machine` is null) |
 | M-01 to M-04 "old names read after rename" | the `DAYFLOW_*` rename (not done) |
-| Q-01 to Q-11 | CI readiness evaluator (AT-10) |
+| YAML workflow discovery, `integration_id` binding (Q cases use a coordinator-supplied inventory) | not planned in this slice |
 | E-01 to E-10 | Dayflow migration; needs the Dayflow repository |

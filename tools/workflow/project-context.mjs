@@ -314,8 +314,6 @@ export const UNMIGRATED = Object.freeze([
   'user-instruction overrides (delivery mode, profiles, caps, extra_verification) are not recorded',
   'the legacy start-task CLI (tools/workflow/start-task.mjs) ignores configuration',
   'validator profiles (tools/workflow/validate.mjs) ignore configuration',
-  'CI readiness (ci.required_checks) is not evaluated',
-  'configured commands are neither executed nor shell-rendered',
 ]);
 
 /**

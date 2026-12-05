@@ -119,8 +119,9 @@ The runtime passes the consuming repository's root (never the plugin directory) 
 - Each configured task keeps `launch_arguments` and `configuration` in `task.json` and immutable `config-resolution` records (evidence: `resolution` plus `warnings`; `applied_overrides` holds launch-argument entries only). Details: [audit protocol](../plugin/docs/AUDIT.md).
 - `resume` re-resolves on every call and appends only for a changed project file or shared label. A historical task adopts configuration at its first resume in a configured repository.
 - `start` and `resume` print a summary of enforced settings, guidance, profile values that are not applied and the unmigrated list ([protocol](../plugin/docs/WORKFLOW.md)).
+- `verify context|select|check`, `delivery-context` and `ci-readiness` load the configuration for a configured task; a bootstrap task uses the bootstrap policy (`verify context` reports `configured: false`). An invalid, uncommitted or changed-unresolved file, a wrong branch (`delivery-context` reports it as a problem instead) or a task that has not adopted configuration is a precondition: exit 3 with `kordrun-precondition` JSON, never a bootstrap fallback. `verify select` renders each selected command (resolved argv, absolute native cwd, `powershell` or `posix`) for the agent's own shell tool; the runtime never executes it. Details: [contract sections 7 and 15](WORKFLOW_CONFIG_CONTRACT.md#15-implementation-decisions), [workflow guide](../plugin/docs/WORKFLOW.md).
 - The hook never runs the loader; for a configured task it reads `configured_*` from the latest verified record.
-- Coverage: `tests/config-runtime.test.mjs` (RT-01 to RT-25) and [validation cases section 18](workflow-config/VALIDATION_CASES.md).
+- Coverage: `tests/config-runtime.test.mjs` (RT-01 to RT-25), `tests/command-render.test.mjs`, `tests/shell-probe.test.mjs`, `tests/verification.test.mjs`, `tests/delivery-context.test.mjs`, `tests/ci-readiness.test.mjs` and [validation cases section 18](workflow-config/VALIDATION_CASES.md).
 
 ## Known limitations
 
@@ -136,13 +137,12 @@ The runtime passes the consuming repository's root (never the plugin directory) 
 
 ## Not delivered
 
-- Other consumers: the legacy `start-task.mjs` CLI, validator profiles (`validate.mjs`), the test and CI skills, and execution of configured commands.
+- Other consumers: the legacy `start-task.mjs` CLI and validator profiles (`validate.mjs`). Configured commands are rendered for the agent's shell tool and never executed by the runtime.
 - Applying configured model, effort or `max_turns` to dispatches. Differing values are listed as "not applied; installed value used".
 - Recording user-instruction overrides (delivery mode, profiles, caps, `extra_verification`). Only launch-argument overrides are recorded. A resolution failure prints its diagnostics and is not recorded.
 - Machine-local inputs: none are passed (A-03 is a named deferral), and the file location and format and the collector and Claude-executable defaults are undefined.
 - The `.dayflow/agent-audit` binding/event store, and the `report --all` and `--saved` output under `.dayflow/`.
-- Shell rendering of commands (PowerShell, POSIX); this loader only selects argv.
-- CI-readiness evaluation (`ci.required_checks`, validation cases Q-01 to Q-11).
+- YAML-based workflow discovery (the coordinator supplies the workflow inventory), `integration_id` binding for required checks, and persistence of user-instruction overrides such as `additional_commands`.
 - Renaming `dayflow-*` names and `DAYFLOW_*` variables.
 - An active Dayflow `kordrun.config.json` and Dayflow resolution-equality checks (E-01 to E-10).
 - Hosted Linux and Windows CI results for this change, which belong to the pull request.
