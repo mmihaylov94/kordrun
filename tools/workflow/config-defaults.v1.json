@@ -1,0 +1,40 @@
+{
+  "defaults_version": 1,
+  "schema_version": 1,
+  "values": {
+    "repository": {
+      "remote": "origin",
+      "protected_branches": []
+    },
+    "tasks": {
+      "branch_prefixes": {
+        "feature": "feat/",
+        "bug": "bug/"
+      }
+    },
+    "agents": {
+      "profiles": {
+        "planner": { "model": "opus", "effort": "high", "max_turns": 30 },
+        "plan-critic": { "model": "opus", "effort": "xhigh", "max_turns": 25 },
+        "implementer": { "model": "opus", "effort": "high", "max_turns": 80 },
+        "test-writer": { "model": "sonnet", "effort": "high", "max_turns": 60 },
+        "code-reviewer": { "model": "opus", "effort": "xhigh", "max_turns": 40 },
+        "docs-updater": { "model": "sonnet", "effort": "medium", "max_turns": 30 },
+        "bug-investigator": { "model": "opus", "effort": "xhigh", "max_turns": 50 }
+      }
+    },
+    "concurrency": {
+      "max_active_agents": 3,
+      "max_implementers": 2
+    }
+  },
+  "limits": {
+    "concurrency": {
+      "max_active_agents": 3,
+      "max_implementers": 2
+    }
+  },
+  "task": {
+    "delivery_mode": "pull-request"
+  }
+}

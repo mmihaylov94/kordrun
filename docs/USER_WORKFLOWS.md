@@ -51,7 +51,9 @@ merge automatically. Default tool permissions still apply.
 ## Bootstrap limits
 
 - Fixed defaults: `origin`, its advertised default branch, `docs/tasks/`, `feat/` and `bug/`.
-- No config loader yet. New tasks refuse `kordrun.config.json` rather than silently ignoring policy.
+- The configuration loader exists in `tools/workflow/` ([CONFIG_LOADER.md](CONFIG_LOADER.md)) but the
+  bootstrap does not call it, and it is not part of the installed plugin artifact. New tasks refuse
+  `kordrun.config.json` rather than silently ignoring policy.
 - `.kordrun/` and legacy-compatible `.dayflow/` scratch entries are added only to Git's local exclude
   file when needed. No workflow copies or active configuration are added to the consuming repository.
 - Repository-specific tools and manual acceptance come from its instructions, not inferred defaults.

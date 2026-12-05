@@ -1,8 +1,8 @@
-> Historical design-validation results refer to the Dayflow source revision. Current extraction checks are recorded in [the extraction task](../tasks/2026-12-05-kordrun-extraction/verification.md). No loader is implemented.
+> Historical design-validation results refer to the Dayflow source revision. Current extraction checks are recorded in [the extraction task](../tasks/2026-12-05-kordrun-extraction/verification.md). The loader slice is implemented; section 18 maps these cases to committed tests and named deferrals. The status column of the existing rows is historical and is not rewritten.
 
 # Validation cases for the workflow configuration contract (version 1)
 
-Status: design validation only. The [contract](../WORKFLOW_CONFIG_CONTRACT.md), schema and examples are designed, not implemented; no loader exists. This file records what was checked now and is the oracle for the step 5 loader. Nothing here changes runtime behavior.
+Status: design validation, plus the loader coverage mapping in section 18. The [contract](../WORKFLOW_CONFIG_CONTRACT.md), schema and examples are designed; the loader is implemented ([CONFIG_LOADER.md](../CONFIG_LOADER.md)) but consumers are not migrated. Rows in sections 2-17 keep their original status text. This file records what was checked now and is the oracle for the step 5 loader. Nothing here changes runtime behavior.
 
 Sources: the final plan, the user's decision that task overrides narrow only, and the brief's instruction to validate the design and examples and identify implementation acceptance tests without adding production code or artificial tests.
 
@@ -287,3 +287,48 @@ The step 5 loader's own committed tests are written from the rows above and repl
 | AT-13 | Path semantics on real file systems: symlink and junction escape, case sensitivity, Windows reserved names, `:` and trailing-dot forms | P-08, P-10 | Linux and Windows CI |
 | AT-14 | Drift guard committed with the loader: the real loader validates both examples, the schema field set equals the contract catalogue, and the Dayflow example's cited sources are checked (replaces scratch V-01, V-02, H-04 and E-xx) | H, E | Linux and Windows CI |
 | AT-15 | Migration one consumer at a time (launcher, task recorder, fingerprint root, validator profiles, test and CI skills): before and after behavior equal on the same inputs; the project file is activated only once consumed | step 5 (b), (c) | Linux and Windows CI |
+
+## 18. Coverage by the committed loader tests
+
+The sentence at the start of section 17 ("None exist now") is historical. The loader slice now has committed tests: `tests/config-loader.test.mjs` (loader), `tests/config-json.test.mjs` (parser) and `tests/config-contract.test.mjs` (drift, static and pin guards). Table-driven cases use a recording fake git; integration cases use isolated real git repositories. Test titles carry the case IDs below. This section records coverage only; it does not rewrite rows above and does not claim a CI result.
+
+| Cases | Covered by |
+| --- | --- |
+| V-01 to V-06, V-08 to V-11, O-03 | loader tests V-01/V-07, V-02/V-09, V-03/V-11, V-04, V-05/V-06, V-10, O-03, plus the shipped-defaults drift tests |
+| V-07 (loader values) | `V-01 / V-07` loads and resolves the Dayflow example; equality with Dayflow's launcher constants stays deferred to consumer migration |
+| S-01 to S-06, S-09 | table-driven rows S-01a onward; S-07, S-08, S-10, S-11 named tests |
+| R-01 to R-05 | version tests R-01 and R-05 and the version rows; D-05 sole-diagnostic tests |
+| P-01 to P-06 | table rows P-01a onward; P-07, P-08, P-09, P-10, P-12 named tests (the P-10 file-symlink test and the F-4 symlink-loop test skip where creating symlinks needs privileges; the junction escape and case-mismatch tests run) |
+| C-01, C-01a, C-02, C-03, C-08, C-09, C-10, C-11, C-12, C-14, C-17 | named loader tests; C-07 and C-07b: the load part only |
+| C-16, G-03 (load part) | `C-16` no execution; `G-03` no repository mutation |
+| M-01 to M-04, O-01, O-02, O-04, P-11 | machine-local tests, including null and non-string values, duplicate entries and canary non-leak |
+| T-01 to T-11, L-01, L-02, L-04 (API part) | task-layer tests, including the golden messages |
+| X-01 to X-07, D-01 | cross-field tests; `D-01 golden` and `X-07 golden` compare exact messages |
+| K-01 to K-04, G-01, G-02 | table rows and credential tests |
+| A-01 to A-06 (in-memory) | resolution tests; `sourceHash` vectors |
+| D-02 to D-07 | parser and loader tests |
+| H-04 | `config-contract.test.mjs`: schema field set equals the contract catalogue, in both directions, with a mutation self-check |
+| H-03 | the schema keyword allowlist test; the loader fails closed on an unsupported keyword |
+| H-01, H-02, H-06, V-01, V-02 (re-covered) | parse and load of both examples; byte-identity of both examples against provenance |
+| H-05 | **Superseded.** "Nothing under `tools/` references the schema" no longer holds: the loader intentionally reads `docs/workflow-config/project-config.v1.schema.json`. A committed test asserts that no active `kordrun.config.json` exists in this repository. |
+| H-07 to H-09, H-10 to H-13 | design-hygiene checks already executed; not repeated, except as noted above |
+
+Deviations from the oracle text:
+
+- **D-05** fix text is `create kordrun.config.json at the repository root`, because the loader has no project-file name option.
+- **P-10** uses two codes: `path.outside-repository` for links, junctions and entries that cannot be resolved to a real path, and `path.case-mismatch` ("differs only by case") for case-only mismatches. The oracle's single wording "resolves outside the repository" does not fit a case-only mismatch.
+- **D-01 and T-04** follow the section 8 format; contract example (i) is normalised the same way.
+- **K-03**: a credential-shaped value in a task override is redacted in the output but produces no warning.
+- **T-10** "use five agents" uses the example (c) and X-07 cap text (`lower the request, or change the shared defaults through review`); the "reviewed change to shared defaults" wording is on `task.unknown-field`.
+
+Named deferrals (not covered, not delivered):
+
+| Cases | Deferred to |
+| --- | --- |
+| C-05, C-06, C-07 and C-07b (real shell), C-13 (shell part), C-15, G-03 (rendering) | shell rendering and real-shell probes (AT-07, AT-08); the loader renders nothing |
+| C-12 serialization, V-07 equality, T-07 `requested_*`, A-04 `requested_*` and `observed_*`, A-07 per-migration | consumer migration |
+| T-08 task-end text, L-03 | launcher migration |
+| L-04 record and resume part, L-05, L-06, A-01/A-03/A-05/A-06 record writing | resume and `config-resolution` audit records (not written by the loader) |
+| M-01 to M-04 "old names read after rename" | the `DAYFLOW_*` rename (not done) |
+| Q-01 to Q-11 | CI readiness evaluator (AT-10) |
+| E-01 to E-10 | Dayflow migration; needs the Dayflow repository |

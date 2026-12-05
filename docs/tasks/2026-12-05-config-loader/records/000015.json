@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sequence": 15,
+  "recorded_at": "2026-12-05T12:22:43.139Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Dispatch D008 and D009 in parallel and run the full check.",
+    "open_items": [
+      "Full npm run check on frozen snapshot",
+      "Independent code review D008",
+      "Documentation draft D009",
+      "Plugin digest invariance check",
+      "Apply docs, final diff inspection",
+      "Commit, push, draft PR, CI on both OSes, ready"
+    ],
+    "summary": "Writers joined (D004-D007). Non-audit writes frozen at fingerprint 55e1926f3ebcf27f887482455182528cb5177f38e3c0836a482bff9c67e1461f (evidence/001-content.json). Stable verification wave: coordinator is the sole check runner (npm run check), independent code reviewer D008, read-only docs drafter D009."
+  },
+  "evidence": null
+}

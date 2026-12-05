@@ -9,9 +9,10 @@ without explicit user authorization.
 The package must keep `private: true`. No install lifecycle scripts or implicit setup are allowed.
 
 Step 4 preserved the extracted implementation. The owner brought forward a minimal user-level
-workflow bootstrap; see docs/USER_WORKFLOWS.md. Complete the configuration contract in step 5
-and the remaining plugin/service acceptance in later steps. Do not describe
-inactive templates, a proposed loader or untested platform support as operational.
+workflow bootstrap; see docs/USER_WORKFLOWS.md. The step 5 configuration loader slice exists in
+tools/workflow/config-*.mjs (docs/CONFIG_LOADER.md); consumer migration and the remaining
+plugin/service acceptance belong to later work. Do not describe inactive templates, unmigrated
+consumers or untested platform support as operational.
 
 The definitions under templates/dayflow/.claude are inactive source material. Do not invoke them as
 Kordrun workflows or apply their Android-specific instructions to this repository. Active portable
@@ -33,5 +34,6 @@ Update this file and CLAUDE.md consistently, and keep README setup aligned with 
 
 For explicitly invoked full Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
 conversation. Follow the installed protocol, role reuse, independent gates and audit recorder.
-The bootstrap intentionally refuses active kordrun.config.json until the loader exists. Do not
+The loader exists, but no launcher, bootstrap, recorder, skill or CI check consumes it, so the bootstrap
+still refuses an active kordrun.config.json. Do not
 activate the imported Dayflow templates or install/update collector services as a workflow side effect.

@@ -30,6 +30,8 @@ test('private archive installs offline without activating hooks or including aud
   for (const required of ['scripts/pack.mjs', 'scripts/plugin-package.mjs', 'plugin/.claude-plugin/plugin.json', 'tests/plugin.test.mjs', 'tests/package.test.mjs', '.github/workflows/workflow-tools.yml']) assert.ok(files.includes(required), required);
   assert.ok(files.includes('templates/dayflow/.claude/skills/dayflow-task/SKILL.md'));
   assert.ok(files.includes('docs/workflow-config/project-config.v1.schema.json'));
+  for (const required of ['tools/workflow/config-loader.mjs', 'tools/workflow/config-json.mjs', 'tools/workflow/config-schema.mjs', 'tools/workflow/config-defaults.v1.json',
+    'tests/config-fixtures.mjs', 'tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs']) assert.ok(files.includes(required), required);
   for (const name of files) {
     assert.ok(!/(^|\/)(?:node_modules|dist|\.git|\.dayflow|\.kordrun)(?:\/|$)/.test(name), name);
     assert.ok(!name.startsWith('docs/tasks/'), name);
@@ -55,4 +57,42 @@ test('private archive installs offline without activating hooks or including aud
   assert.ok(existsSync(join(artifact.destination, 'skills/task/SKILL.md')));
   assert.ok(existsSync(join(artifact.destination, 'tools/workflow/plugin-runtime.mjs')));
   assert.equal(existsSync(join(install, '.claude')), false);
+
+  // Configuration loader (AC-16): the installed copy ships its modules, defaults and schema, and an offline import
+  // validates a fixture configuration in a temporary git repository (isolated git configuration).
+  for (const name of ['config-loader.mjs', 'config-json.mjs', 'config-schema.mjs', 'config-defaults.v1.json']) assert.ok(existsSync(join(installed, 'tools/workflow', name)), name);
+  assert.ok(existsSync(join(installed, 'docs/workflow-config/project-config.v1.schema.json')));
+  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) assert.equal(pkg[field], undefined, field);
+  const gitConfig = join(temp, 'empty.gitconfig');
+  writeFileSync(gitConfig, '');
+  const gitEnv = { ...env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+  const repo = join(temp, 'config smoke repo');
+  mkdirSync(join(repo, '.dayflow'), { recursive: true });
+  const init = spawnSync('git', ['init', '-q'], { cwd: repo, env: gitEnv, encoding: 'utf8', timeout: 30000 });
+  assert.equal(init.status, 0, init.stderr);
+  writeFileSync(join(repo, '.gitignore'), '/.dayflow/\n');
+  const configFile = join(repo, 'kordrun.config.json');
+  const smoke = join(temp, 'config-smoke.mjs');
+  writeFileSync(smoke, [
+    "import { pathToFileURL } from 'node:url';",
+    'const [loaderPath, repository] = process.argv.slice(2);',
+    'const { loadConfig, platformFromNode } = await import(pathToFileURL(loaderPath).href);',
+    'const result = loadConfig({ repositoryRoot: repository, platform: platformFromNode(process.platform) });',
+    'console.log(JSON.stringify({ ok: result.ok, project: result.config?.project?.id ?? null, label: result.resolution?.shared_defaults?.label ?? null, base: result.config?.tasks?.new_task?.base ?? null, messages: result.diagnostics.map(d => d.message) }));'
+  ].join('\n'));
+  const smokeRun = () => {
+    const out = spawnSync(process.execPath, [smoke, join(installed, 'tools/workflow/config-loader.mjs'), repo], { cwd: install, env: gitEnv, encoding: 'utf8', timeout: 30000 });
+    assert.equal(out.status, 0, out.stderr);
+    return JSON.parse(out.stdout);
+  };
+  const valid = { schema_version: 1, project: { id: 'smoke', name: 'Smoke' }, repository: { host: 'github', slug: 'owner/smoke', default_branch: 'main' }, tasks: { root: 'docs/tasks', scratch_dir: '.dayflow' } };
+  writeFileSync(configFile, JSON.stringify(valid, null, 2) + '\n');
+  assert.deepEqual(smokeRun(), { ok: true, project: 'smoke', label: 'shared:' + pkg.version, base: 'origin/main', messages: [] });
+  writeFileSync(configFile, JSON.stringify({ ...valid, repository: { ...valid.repository, hostt: 'x' } }, null, 2) + '\n');
+  const invalid = smokeRun();
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.project, null);
+  assert.deepEqual(invalid.messages.length, 1);
+  assert.match(invalid.messages[0], /^kordrun\.config\.json:\/repository\/hostt: unknown key 'hostt'/);
+  assert.equal(existsSync(join(install, 'kordrun.config.json')), false);
 });
