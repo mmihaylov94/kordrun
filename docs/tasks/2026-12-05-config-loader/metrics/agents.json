@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-05T13:08:00.322Z",
+  "generated_at": "2026-12-05T14:41:26.447Z",
   "is_provisional": true,
   "scope": {
     "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -10,33 +10,33 @@
     "mode": "local_capture"
   },
   "coverage": {
-    "bound_sessions": 1,
-    "event_records": 624,
+    "bound_sessions": 2,
+    "event_records": 899,
     "unbound_event_records_excluded": 0,
     "identical_event_records_discarded": 0,
     "preserved_sessions": 0
   },
   "summary": {
-    "agent_rows": 14,
-    "unidentified_lifecycle_rows": 8,
-    "coordinator_rows": 1,
-    "other_rows": 3,
-    "api_request_count": 575,
+    "agent_rows": 25,
+    "unidentified_lifecycle_rows": 13,
+    "coordinator_rows": 2,
+    "other_rows": 6,
+    "api_request_count": 821,
     "tokens": {
-      "input_tokens": 235555,
-      "output_tokens": 935593,
-      "cache_read_tokens": 79743474,
-      "cache_creation_tokens": 5058694
+      "input_tokens": 243718,
+      "output_tokens": 1165552,
+      "cache_read_tokens": 107499407,
+      "cache_creation_tokens": 5876044
     },
     "token_field_coverage": {
-      "input_tokens": 575,
-      "output_tokens": 575,
-      "cache_read_tokens": 575,
-      "cache_creation_tokens": 575
+      "input_tokens": 821,
+      "output_tokens": 821,
+      "cache_read_tokens": 821,
+      "cache_creation_tokens": 821
     },
-    "total_tokens": 85973316,
-    "observed_event_span_ms": 6519288,
-    "api_duration_ms": 7959815,
+    "total_tokens": 114784721,
+    "observed_event_span_ms": 12122297,
+    "api_duration_ms": 10275711,
     "duplicate_requests_discarded": 0,
     "conflicting_request_duplicates": 0,
     "requests_without_identity": 0
@@ -49,6 +49,753 @@
     "Stopped means a lifecycle/result event was observed, not that review or task acceptance passed."
   ],
   "agents": [
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "a068b30394cdc549c",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [
+        "kordrun:docs-updater"
+      ],
+      "configured_models": [
+        "sonnet"
+      ],
+      "configured_efforts": [
+        "medium"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-sonnet-5-5"
+      ],
+      "observed_request_efforts": [
+        "medium"
+      ],
+      "stop_hook_effort_settings": [
+        "medium"
+      ],
+      "status": "stopped",
+      "activations": 1,
+      "completed_activations": 1,
+      "first_observed_at": "2026-12-05T14:22:47.496Z",
+      "last_observed_at": "2026-12-05T14:23:20.390Z",
+      "observed_span_ms": 32894,
+      "active_duration_ms": 32894,
+      "observed_closed_interval_ms": 32894,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 6,
+      "api_duration_ms": 31610,
+      "tokens": {
+        "input_tokens": 12,
+        "output_tokens": 4970,
+        "cache_read_tokens": 117382,
+        "cache_creation_tokens": 37670
+      },
+      "token_field_coverage": {
+        "input_tokens": 6,
+        "output_tokens": 6,
+        "cache_read_tokens": 6,
+        "cache_creation_tokens": 6
+      },
+      "total_tokens": 160034,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "a19051d500203cad0",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:plan-critic"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "xhigh"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "xhigh"
+      ],
+      "stop_hook_effort_settings": [
+        "xhigh"
+      ],
+      "status": "stopped",
+      "activations": 2,
+      "completed_activations": 1,
+      "first_observed_at": "2026-12-05T14:05:08.604Z",
+      "last_observed_at": "2026-12-05T14:12:01.458Z",
+      "observed_span_ms": 412854,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": 412854,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 26,
+      "api_duration_ms": 387704,
+      "tokens": {
+        "input_tokens": 54,
+        "output_tokens": 36713,
+        "cache_read_tokens": 1631514,
+        "cache_creation_tokens": 104222
+      },
+      "token_field_coverage": {
+        "input_tokens": 26,
+        "output_tokens": 26,
+        "cache_read_tokens": 26,
+        "cache_creation_tokens": 26
+      },
+      "total_tokens": 1772503,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "a4e799a23b5bbd471",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T14:01:04.200Z",
+      "last_observed_at": "2026-12-05T14:01:04.200Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "a63106f3d0bad9b7d",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:implementer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 1,
+      "completed_activations": 1,
+      "first_observed_at": "2026-12-05T14:18:08.639Z",
+      "last_observed_at": "2026-12-05T14:20:48.144Z",
+      "observed_span_ms": 159505,
+      "active_duration_ms": 159488,
+      "observed_closed_interval_ms": 159488,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 16,
+      "api_duration_ms": 125517,
+      "tokens": {
+        "input_tokens": 32,
+        "output_tokens": 12355,
+        "cache_read_tokens": 671471,
+        "cache_creation_tokens": 59285
+      },
+      "token_field_coverage": {
+        "input_tokens": 16,
+        "output_tokens": 16,
+        "cache_read_tokens": 16,
+        "cache_creation_tokens": 16
+      },
+      "total_tokens": 743143,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "a644d7d8b280c6339",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:planner"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 1,
+      "completed_activations": 1,
+      "first_observed_at": "2026-12-05T14:00:36.257Z",
+      "last_observed_at": "2026-12-05T14:04:06.722Z",
+      "observed_span_ms": 210465,
+      "active_duration_ms": 210465,
+      "observed_closed_interval_ms": 210465,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 17,
+      "api_duration_ms": 190580,
+      "tokens": {
+        "input_tokens": 34,
+        "output_tokens": 17258,
+        "cache_read_tokens": 624413,
+        "cache_creation_tokens": 53594
+      },
+      "token_field_coverage": {
+        "input_tokens": 17,
+        "output_tokens": 17,
+        "cache_read_tokens": 17,
+        "cache_creation_tokens": 17
+      },
+      "total_tokens": 695299,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "a71bd012bb60a1ad1",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T14:38:54.940Z",
+      "last_observed_at": "2026-12-05T14:38:54.940Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "a804c381d0d10d6d2",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T14:23:49.696Z",
+      "last_observed_at": "2026-12-05T14:23:49.696Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "abb954493cf878443",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T14:23:00.189Z",
+      "last_observed_at": "2026-12-05T14:23:00.189Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "ad0ce3eb9c41b2aee",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:code-reviewer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "xhigh"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "xhigh"
+      ],
+      "stop_hook_effort_settings": [
+        "xhigh"
+      ],
+      "status": "stopped",
+      "activations": 2,
+      "completed_activations": 2,
+      "first_observed_at": "2026-12-05T14:22:45.839Z",
+      "last_observed_at": "2026-12-05T14:36:36.985Z",
+      "observed_span_ms": 831146,
+      "active_duration_ms": 461387,
+      "observed_closed_interval_ms": 461387,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 43,
+      "api_duration_ms": 449962,
+      "tokens": {
+        "input_tokens": 88,
+        "output_tokens": 40869,
+        "cache_read_tokens": 2988429,
+        "cache_creation_tokens": 217349
+      },
+      "token_field_coverage": {
+        "input_tokens": 43,
+        "output_tokens": 43,
+        "cache_read_tokens": 43,
+        "cache_creation_tokens": 43
+      },
+      "total_tokens": 3246735,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": "af1e74fa9819d476a",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:test-writer"
+      ],
+      "configured_models": [
+        "sonnet"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-sonnet-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 2,
+      "completed_activations": 2,
+      "first_observed_at": "2026-12-05T14:13:46.941Z",
+      "last_observed_at": "2026-12-05T14:22:08.870Z",
+      "observed_span_ms": 501929,
+      "active_duration_ms": 241379,
+      "observed_closed_interval_ms": 241379,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 22,
+      "api_duration_ms": 183526,
+      "tokens": {
+        "input_tokens": 46,
+        "output_tokens": 28364,
+        "cache_read_tokens": 1437202,
+        "cache_creation_tokens": 101352
+      },
+      "token_field_coverage": {
+        "input_tokens": 22,
+        "output_tokens": 22,
+        "cache_read_tokens": 22,
+        "cache_creation_tokens": 22
+      },
+      "total_tokens": 1566964,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": null,
+      "scope": "coordinator",
+      "query_source": "sdk",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T13:57:51.634Z",
+      "last_observed_at": "2026-12-05T14:41:00.870Z",
+      "observed_span_ms": 2589236,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 99,
+      "api_duration_ms": 844497,
+      "tokens": {
+        "input_tokens": 222,
+        "output_tokens": 81879,
+        "cache_read_tokens": 17747525,
+        "cache_creation_tokens": 231823
+      },
+      "token_field_coverage": {
+        "input_tokens": 99,
+        "output_tokens": 99,
+        "cache_read_tokens": 99,
+        "cache_creation_tokens": 99
+      },
+      "total_tokens": 18061449,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "coordinator",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": null,
+      "scope": "unattributed",
+      "query_source": "generate_session_title",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-haiku-5-5"
+      ],
+      "observed_request_efforts": [
+        "medium"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T13:57:39.333Z",
+      "last_observed_at": "2026-12-05T13:57:40.191Z",
+      "observed_span_ms": 858,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 2,
+      "api_duration_ms": 3125,
+      "tokens": {
+        "input_tokens": 5533,
+        "output_tokens": 44,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "token_field_coverage": {
+        "input_tokens": 2,
+        "output_tokens": 2,
+        "cache_read_tokens": 2,
+        "cache_creation_tokens": 2
+      },
+      "total_tokens": 5577,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [
+        "No agent ID or recognized coordinator source; usage is not assigned by timing."
+      ],
+      "observation_kind": "unattributed",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+      "agent_id": null,
+      "scope": "unattributed",
+      "query_source": "prompt_suggestion",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T14:01:03.830Z",
+      "last_observed_at": "2026-12-05T14:38:54.665Z",
+      "observed_span_ms": 2270835,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 4,
+      "api_duration_ms": 11638,
+      "tokens": {
+        "input_tokens": 2024,
+        "output_tokens": 59,
+        "cache_read_tokens": 819084,
+        "cache_creation_tokens": 748
+      },
+      "token_field_coverage": {
+        "input_tokens": 4,
+        "output_tokens": 4,
+        "cache_read_tokens": 4,
+        "cache_creation_tokens": 4
+      },
+      "total_tokens": 821915,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [
+        "No agent ID or recognized coordinator source; usage is not assigned by timing."
+      ],
+      "observation_kind": "unattributed",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
       "session_id": "9d907218-8ee6-49fa-b588-01d242ea2d56",
@@ -100,8 +847,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -163,8 +910,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -217,8 +964,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -280,8 +1027,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -334,8 +1081,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -388,8 +1135,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -442,8 +1189,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -496,8 +1243,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -561,8 +1308,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -624,8 +1371,62 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "9d907218-8ee6-49fa-b588-01d242ea2d56",
+      "agent_id": "ab6de7636426330fd",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T13:13:48.496Z",
+      "last_observed_at": "2026-12-05T13:13:48.496Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -687,8 +1488,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -741,8 +1542,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -806,8 +1607,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -860,8 +1661,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -913,8 +1714,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "compaction",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -938,36 +1739,91 @@
       "activations": 0,
       "completed_activations": 0,
       "first_observed_at": "2026-12-05T11:19:03.754Z",
-      "last_observed_at": "2026-12-05T13:07:37.861Z",
-      "observed_span_ms": 6514107,
+      "last_observed_at": "2026-12-05T13:10:44.661Z",
+      "observed_span_ms": 6700907,
       "active_duration_ms": null,
       "observed_closed_interval_ms": null,
       "reported_completed_calls": 0,
       "reported_run_duration_ms": null,
       "reported_tool_count": null,
-      "api_request_count": 95,
-      "api_duration_ms": 1299357,
+      "api_request_count": 105,
+      "api_duration_ms": 1384041,
       "tokens": {
-        "input_tokens": 226,
-        "output_tokens": 144056,
-        "cache_read_tokens": 20002665,
-        "cache_creation_tokens": 456956
+        "input_tokens": 248,
+        "output_tokens": 151431,
+        "cache_read_tokens": 21561007,
+        "cache_creation_tokens": 465913
       },
       "token_field_coverage": {
-        "input_tokens": 95,
-        "output_tokens": 95,
-        "cache_read_tokens": 95,
-        "cache_creation_tokens": 95
+        "input_tokens": 105,
+        "output_tokens": 105,
+        "cache_read_tokens": 105,
+        "cache_creation_tokens": 105
       },
-      "total_tokens": 20603903,
+      "total_tokens": 22178599,
       "duplicate_requests_discarded": 0,
       "conflicting_request_duplicates": 0,
       "requests_without_identity": 0,
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "coordinator",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-loader",
+      "session_id": "9d907218-8ee6-49fa-b588-01d242ea2d56",
+      "agent_id": null,
+      "scope": "unattributed",
+      "query_source": "away_summary",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T13:13:47.986Z",
+      "last_observed_at": "2026-12-05T13:13:47.986Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 1,
+      "api_duration_ms": 3053,
+      "tokens": {
+        "input_tokens": 96,
+        "output_tokens": 73,
+        "cache_read_tokens": 160571,
+        "cache_creation_tokens": 2350
+      },
+      "token_field_coverage": {
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "cache_read_tokens": 1,
+        "cache_creation_tokens": 1
+      },
+      "total_tokens": 163090,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [
+        "No agent ID or recognized coordinator source; usage is not assigned by timing."
+      ],
+      "observation_kind": "unattributed",
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -1021,8 +1877,8 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-loader",
@@ -1076,17 +1932,288 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-05T13:08:00.322Z",
-      "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0"
+      "source_generated_at": "2026-12-05T14:41:26.447Z",
+      "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc"
     }
   ],
-  "report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0",
+  "report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc",
   "provenance": {
     "sessions": [
       {
+        "session_id": "077cfc3c-c0c1-4930-918d-584dd49f4a04",
+        "source_generated_at": "2026-12-05T14:41:26.447Z",
+        "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc",
+        "source_event_ids": [
+          "0037d05b-4237-4d05-b41e-65d84404436c",
+          "0053fc42-31e1-4149-9c47-ea5665013fcd",
+          "02d0b9ca-dd15-44c2-b21a-e3cd08802c21",
+          "04cbed16-e1f4-4469-8a1f-2fcc05bbb06d",
+          "058b30da-f066-45ca-a270-be7d28c50660",
+          "0707aef8-721a-43d4-b79c-395178395aa5",
+          "0795fa7c-06bc-4311-be9b-277fd9bcc13e",
+          "07d19096-75b3-4907-a5a9-6dac5ae1d3d6",
+          "08a46cf3-2b24-411d-a409-1d28670e2eb4",
+          "0a1dc3a7-cb17-4050-b236-df96f846db11",
+          "0de2e9b7-42f3-4642-94ff-269b15648ade",
+          "110b3f66-bc60-47ac-a1e2-01ccec003848",
+          "1328f80d-23cc-426a-86fb-75780ba5b874",
+          "147ddc55-6ae6-4c81-a3aa-a88328677466",
+          "14967d04-10dc-4d74-9f0d-8459e86f3b79",
+          "152d469c-bfff-47d5-b00b-a86af6d043cb",
+          "183c1e9f-c605-49cd-884e-e2680ac104e3",
+          "18b7a3a0-deaa-4e9b-a85a-0c7249f80845",
+          "1a6681d6-6a8d-4ab8-9842-15a90b7b93e3",
+          "1a676bed-f8e4-4b7f-b75b-c7efae5ae658",
+          "1ab49b68-6e75-459e-bf15-2b925512156e",
+          "1df5da46-c7b6-4c2f-b5dc-ab84406a0dd1",
+          "1f12956d-8681-44ac-b911-a7d8544dcaec",
+          "1f9e0568-d75f-4e25-836d-d5b1c146ac96",
+          "208231bb-aec2-4d9f-affb-f12c109778be",
+          "2172f67d-f61e-4fe7-94a9-d944c58a260b",
+          "22627c9d-54ec-42cf-a286-c76ba1861d57",
+          "2489db88-ff1e-4aec-b172-e15a29243cdb",
+          "278bb20c-afae-4ceb-b563-b5f8a40d6171",
+          "27c792f1-681c-4358-af22-7a52fe3848ee",
+          "27ee1a63-24ff-4c96-ab11-6f66b7d58db6",
+          "2e5ea03e-f41b-4d50-b3a5-15c0930ebc5a",
+          "2e73f2ad-a0e3-4737-a102-ea2b949c894e",
+          "3141f466-8400-448c-ab70-5143af6e4264",
+          "315f21e7-c6cb-43db-b6f9-44858ccbb079",
+          "32567666-1856-4a42-adea-122bd81bfabd",
+          "328b4342-b2ce-413f-9542-05c5f2df738c",
+          "32cb1185-cb2e-4adc-a0ce-4ad1a2963b7b",
+          "35a092ca-ba31-44d4-bb73-82cbc21ee6cd",
+          "360a6710-e467-4f29-85fd-63333463dfc5",
+          "368b4a73-aee6-4d55-9c55-1bf4d04216f6",
+          "37a9727b-8647-40b2-a922-d0e256d95441",
+          "38474287-543a-4558-962b-300e06182d7a",
+          "385cd72d-258b-4821-b258-f2bd6b40fd01",
+          "3864eb64-e5ca-493e-899d-8da2d74417c2",
+          "397a09b1-8afa-4d44-b7d3-9b8166267486",
+          "3a14dde1-0f5e-4556-98ec-ec44509b9721",
+          "3ae96923-c2d8-40fd-ad95-32e5adaefaf7",
+          "3b137c39-0101-4f6d-afdf-e2a9ddd06145",
+          "3e753279-f985-400e-af83-410918448450",
+          "40b3e377-ae47-406c-87e8-96ac1b37ad47",
+          "41977ffd-6abd-4566-aa28-e2462071420f",
+          "41be4346-b98f-4c20-a3c6-023b7c162f68",
+          "423f6e6e-d019-45f5-b352-fe1d198df6df",
+          "433f4656-d4ab-43cf-9060-407edf0f917b",
+          "44496857-8bd3-4f5f-8206-94affb60abfb",
+          "44642966-8bb8-4b19-be04-d57aed6a83be",
+          "455f4296-5cfc-4951-a4eb-c2d65106ebca",
+          "4561e144-4795-4a55-8aee-4fe405af4633",
+          "45a38fc6-f9ba-4486-b55a-bc936a5445b7",
+          "464fa0aa-1bd4-4505-8ee8-df3492bb5e45",
+          "495e4e1f-6756-474d-8b8c-1877b7c25c45",
+          "49aac946-6ab6-47fd-8ea9-76ba7602f544",
+          "4a669fd5-6c5f-4aba-acad-f28f8b87347b",
+          "4b8db234-22e0-4662-b5cd-bbcff944179b",
+          "4daaecb5-1232-419a-bb69-62eb1f3f0fd9",
+          "4f23cf01-f203-4338-8e26-e5f3db251552",
+          "50293e0a-6290-4af7-aa69-5ecdf63275db",
+          "50716eb7-1a90-482e-b04a-a98e6ed1d10b",
+          "50aab288-8733-4dbf-9db6-267e1407f8cd",
+          "52517925-f1ea-4f5d-a04d-3581fe0abca9",
+          "540a54a0-4c17-4e6b-bc05-aad8367dce9f",
+          "54ca8584-cf5a-4e2c-940b-fac8f17acf7b",
+          "55211723-5a72-445a-987c-0344e584f126",
+          "55e86f32-4c99-4b65-92f6-3888dcf96d3e",
+          "56964df9-8615-4a1b-a5c8-67be2a5ba2f7",
+          "57dd56b0-5fe7-4e28-b8c1-dbcaeceedce4",
+          "58563c09-8ba0-49a2-b21c-92610aaaf222",
+          "595613b4-24b6-4f9a-905f-0f6668f1512d",
+          "595dd1ef-ed2b-4b10-a464-175908d77d70",
+          "5b5cd469-22e6-4908-a357-bde26dfaf860",
+          "5bb252a8-8260-4a78-87fb-946b6c336e9c",
+          "5c4bc464-1bd2-4f69-8b63-752c4ab71dc8",
+          "5c5a7ab6-7786-4b72-9ffc-7a9e26b145ed",
+          "5c829734-1f23-4686-8b8b-a7b47465e9e2",
+          "5d171acc-f8e1-4110-a991-2b040ebf23f6",
+          "5d78913b-8a44-40dc-bcd0-94e7ff0c2e1f",
+          "5dba8468-fa46-4d77-8183-bd16f5871dc5",
+          "5e748763-2b04-4033-974d-e57324d8702d",
+          "5e7a861e-9c76-491f-85f5-ae4459b8ed2d",
+          "5f0152f9-5ca2-4b27-9d94-10fb94b1f0d0",
+          "5f06ae04-62dd-4940-ba26-157fb0f8a94c",
+          "5ff37c80-c5a6-4f76-9609-c1d81c71f8aa",
+          "6047a7ab-1f53-4751-a70f-c3be7a64229c",
+          "607c53a1-3d50-4052-a8fa-860bd5e8272a",
+          "60a04e87-0e3a-49a8-945f-aa509eff64e1",
+          "61bbc436-bf53-447d-ae73-7cf736451473",
+          "622f2167-dbab-4e3e-a790-4868b4c2bdec",
+          "6390a650-ff1e-4c44-bd17-e9e94810e897",
+          "663649e2-744d-4db6-ad4d-e4e70aaaea25",
+          "66906843-bfff-4475-bf13-ad8ae8507103",
+          "66e114b3-5d22-4289-9beb-0201a818ec2f",
+          "697d38f3-46a7-4df5-9c2e-e86200428773",
+          "6a23a200-89ad-4096-8d64-50cdc5dd7572",
+          "6a32640b-76e4-4409-a8ad-b328d1ce2b3e",
+          "6b2b7955-c57a-4558-bd99-97003ebd0c50",
+          "6c766464-a48e-4258-94cf-5479ddde2c4c",
+          "6d8891ec-ca3a-4d3a-8eff-ed418f9246ed",
+          "6e050bf9-3e57-44e2-bb98-35df69bb458b",
+          "6ebba273-7df0-4f16-a071-a24262047d94",
+          "6ec54ea7-3ea5-4331-a053-0ae834061421",
+          "6eca7597-460c-437a-be48-645f2dcf039e",
+          "71800178-5c7d-40a6-a549-b5ba7f7d5d33",
+          "71cb80b8-c97f-4dcb-8e89-d2b99baba39d",
+          "7317e6cb-e262-4c1b-b2d3-652d6ab95e90",
+          "75115318-d089-4d06-90aa-5374c5a658dc",
+          "752bc6c6-2ec7-418b-9481-d589bbc5b05e",
+          "75445972-1eae-4034-ac46-ae58922babfa",
+          "76dcdda3-1dd9-4615-8c30-54bba25cfb0d",
+          "778e911d-639f-40c9-88ae-b0850dd68fd3",
+          "77c26c15-da99-42e6-8fe2-55d35b93bc78",
+          "7ba17ace-fdec-41e2-9478-c60259ed4ea0",
+          "7bfa47c6-8271-4f53-a23e-c53d86f0b794",
+          "7d4702ca-a554-443c-9952-8a18abf49799",
+          "7da3b7c8-3b55-4d37-ae11-2cb1825a4d17",
+          "7e5fceec-8487-4857-b02c-939756065336",
+          "7f41391f-5b20-49a2-9540-ef6d830681f4",
+          "8000df62-e81d-418b-94de-bdb95b02bcf3",
+          "81b96f4d-ca26-45dd-ad3e-68442eb31076",
+          "81d8a547-465e-4e2e-9856-621c45d63fd0",
+          "857abd0c-ab8f-4d7b-aa13-31677a10d342",
+          "858eaaf8-cf3a-409a-9b44-f58157017cdb",
+          "85f30f06-dcd4-44fa-840d-e981933ca5b0",
+          "866dd7b1-3f58-4ce7-9798-1bd2a10d5c00",
+          "8a3ad581-7900-48f3-872e-74b531db89ed",
+          "8be8139b-71ab-47f8-9607-c114d8694a6e",
+          "8ca5ad4b-cebd-4743-892a-1ae76266dfdd",
+          "8cee2585-5034-4e70-9771-fec74e32b487",
+          "920263d6-ea5e-4473-9279-23276c82a1a2",
+          "93b4cd1c-bb4b-4f52-aa25-eeec49039a9c",
+          "94126744-007b-488c-9112-cc9a857a12c6",
+          "954d8e88-3f98-4903-a39b-268e48a5c313",
+          "9623159d-1e7a-497b-ae49-59051b27dec4",
+          "96aa7e19-119d-440a-b407-dbbcc62e32f5",
+          "9853caec-5629-4a17-a1ca-d5a7f3d790a8",
+          "98ab6cd3-d652-4779-afea-4f8e869a23f4",
+          "9a3aa82c-8325-43c9-9aff-1a83ee077214",
+          "9a9d1469-74db-43ca-8e77-d70a9be7ec14",
+          "9ba059de-4b8e-4c4f-bf21-a1f8875c17b8",
+          "9d1f4c10-fb08-4d59-981b-0f32f1daad7d",
+          "9e63ffc7-1d7e-4145-a686-9b68270eb854",
+          "9e73df4a-229c-42f4-a261-850352aeae0a",
+          "9ed268ff-ba3c-4e0e-a370-ad4a6c60850e",
+          "9fb9e939-ee32-4b0e-9ddb-fc4db65d44d0",
+          "9ffc12f5-359f-4613-bef3-c372b5d2da3e",
+          "a09cbcc0-92f7-492b-a99d-accfcd7e33d2",
+          "a1a65e1f-5880-4cd2-835b-284d41541329",
+          "a2a5283b-d407-463c-8725-21a647048bdc",
+          "a2d4149a-529d-435d-b74b-e020db219f3f",
+          "a2fc2e71-a8ad-4e07-af34-96a7e4cc9765",
+          "a357bc21-8230-4876-9a40-4fe4583a8df9",
+          "a4e6a37a-557e-4adb-b77e-df5d24274e46",
+          "a5b48819-7e37-4110-a923-5ed3e6bdec4a",
+          "a5e54fc8-a4af-401e-ba80-2a6b5a23b452",
+          "a657dbe7-a70e-4f9f-8628-4fdabab67ae2",
+          "a6c71963-71e4-427f-8d85-1cfff403e178",
+          "a80b72f3-3f23-4bea-b3c4-7f05508bd2c6",
+          "a920a1e2-35e1-4762-a198-8ee51750a48f",
+          "a944fd04-c7ec-415f-ad58-8ef2cde64884",
+          "a9cbeb70-3d83-4001-bad8-0ebc58d63937",
+          "ab4e73b7-8fbc-41de-a237-dedb325af7d5",
+          "ab6725fa-af7d-437b-8072-86ffdb181285",
+          "abd355de-4e9f-48f8-9001-19f22ea97d6e",
+          "ac6a7ef9-3b62-4aea-9959-52166e709726",
+          "ac85d7ef-1dab-4adb-92dd-33b911e4ae66",
+          "acf16c25-13a7-45e5-8582-9be62261ff67",
+          "aefa3df8-3a16-422a-a3b0-44af639c10d1",
+          "b1111a77-73c8-412a-8ee5-bc356d7471eb",
+          "b1238733-d675-49fd-ba8a-585e19d2daae",
+          "b160481f-8eb6-4857-b0f2-8e083db584a2",
+          "b1616fef-1c2b-4691-9f49-c90596f45bf0",
+          "b187671c-e227-4016-8541-a970cdf09b94",
+          "b232f824-7f9c-4d7c-94b9-3a37639acb0f",
+          "b2673857-2dbb-492c-9dd3-cfce9564e79a",
+          "b3c1fd9f-fdd5-4ccb-968f-45f2c8600c03",
+          "b4f5b3e4-6aee-4119-91ad-7cc0c1c12938",
+          "b59bb27a-78ad-4e3b-99ce-8579f82caa70",
+          "b8dc2eeb-e5fb-4002-9223-6fc16dc869d3",
+          "b9046b6c-199f-4e9c-8b16-a112175cc98b",
+          "b9212ab7-9395-4f30-b83b-9d5af2b0ba0b",
+          "ba087541-e04d-4c4e-9fcc-42ef572a2db2",
+          "ba5e42ee-0bfa-486a-b471-cf8fd90d6004",
+          "bb74101f-563a-4643-a6dc-c4e1b8a3a940",
+          "be372ec8-ace8-4d07-9753-a45f367a15d1",
+          "bea481aa-5835-40c7-9a09-7727ce1d5cd7",
+          "bf0043e4-7876-48f0-8711-5517b104fe9e",
+          "bf801450-be6a-4f4d-8143-9cff04c16636",
+          "c1cbc8b6-006a-4e03-bf8b-c3b56ca41700",
+          "c248eed6-7073-46bc-a525-4bf78de9fdc4",
+          "c317c62b-882b-433b-a0c3-2ff35f88a552",
+          "c70dfd45-2761-47a3-91f2-a9f1ffcdc82b",
+          "c96324e1-72d9-44c1-8dd3-9a731d265005",
+          "cabaf93a-6762-443f-a51a-899f5749d3d3",
+          "cc77ec6c-9d2e-4e79-a874-9e2eb094a513",
+          "cd41985a-a0fd-47f0-95f7-6f363a7f0faf",
+          "cd47e845-e2e3-4de1-884b-a696f6ee2bce",
+          "cd655cb9-ffa6-4ae9-9d37-cd56a97ee0e8",
+          "ce7bc65b-f85e-4fa0-ba92-c903c54e5fbb",
+          "cf241773-8610-4f45-ab29-0154d6c2cf94",
+          "cfaf7736-b74d-46d6-91d7-1cb24813f6a0",
+          "d1539bf8-1bdf-4480-a499-a4b08b22c14f",
+          "d1f3f2de-2a3e-4ea0-9225-807b3b5f654c",
+          "d2a20b66-7ced-4f29-9a27-7c3f2330bed1",
+          "d455ed7e-50f2-4474-950f-ed1ba4fe9ee4",
+          "d47bb2eb-7475-49e4-8eea-d00b32b0cd35",
+          "d533bb18-a567-47bf-ac68-12aa14624b14",
+          "d6aa30e4-7385-4024-a582-7e6cea6f44fa",
+          "d72d8399-fed2-4190-8129-f719b325661f",
+          "d7a3b3f8-fc45-4424-9b6b-86031868af34",
+          "d7f6dbd6-1710-4c0f-bc77-889e9d1ecc80",
+          "d8414023-7367-4e79-a188-30dded1dfb28",
+          "da1a3f37-fd0c-46f2-a2ba-6e378e8192ed",
+          "daa7b6fe-02cf-4f24-83c3-708b16159f7b",
+          "dac5ab9f-cc6b-4292-b2f8-ae59e67e2690",
+          "daf90090-037a-4941-9ca2-958a54335138",
+          "dc60c502-a8a0-49c7-9f15-0e455319cec3",
+          "de230387-f328-4456-b1c6-60b21b21b8b5",
+          "de75f05d-cd6b-4497-a83c-d5261e1b4c01",
+          "dee13f19-1075-49dc-ba4c-8da42fa878a1",
+          "e031ddf1-9462-41b8-af5c-83f3dfecc15b",
+          "e192f2bd-f004-48de-9173-f7699178ad2a",
+          "e1a802bd-428c-4480-ae54-a806eec1134b",
+          "e1d00eb4-745b-47c2-8322-85d07b4562d8",
+          "e2758858-8ceb-4929-bdeb-a6401761ad6b",
+          "e4241bac-5017-485f-a8f8-99abd3cf8c85",
+          "e462a275-4a20-485b-ac19-7de2e45146b0",
+          "e5841add-a655-4d75-a6e8-277fc68675d9",
+          "e622bed8-518e-4e94-8ceb-45903f4e614f",
+          "e6a8192b-986a-4722-85c5-dbc7257aa0d7",
+          "e96d07fe-0c16-4181-9b47-396411e97192",
+          "ea5299a8-dc60-4e59-a98d-216b3225ea2e",
+          "ed81cd1d-8c12-4c3e-a1cb-21c05074dce4",
+          "ed96358e-460f-4792-9886-393eac5eb243",
+          "ed96aaa6-97e5-4396-96aa-177120605780",
+          "f12984f4-c262-411a-bb51-f61b7e1c3149",
+          "f16db5fa-c672-4333-9806-61fa40f0301f",
+          "f20274e0-8d66-466f-bcf2-52d671765504",
+          "f390198a-1609-4ba7-a014-d0271273b287",
+          "f514baaa-e94a-48a5-97f9-a1d31d5f501f",
+          "f65544c3-4d5d-4dea-9338-7a8be30312ca",
+          "f67f1ae1-f608-4b99-8df4-d7d2e01f6492",
+          "f6ebf607-bf9b-44c7-93be-b77394de37dd",
+          "f6edad33-b19c-4635-9998-a55b2fef3922",
+          "f7fa3686-5aad-4403-9d05-301f93f50b1b",
+          "f812849e-8c94-41a7-aa40-156f010397d2",
+          "f873f97c-ffb8-40a9-8df9-f528f23247d9",
+          "fbec6ef3-f0ed-4085-82b3-93405aa7bcbd",
+          "fc01a1c3-c2b9-4065-8e0c-054fecd3a864",
+          "fc20cb47-cd0d-46c3-812d-3a2a777ccd53",
+          "fdc99ebe-c083-4ad1-8f9d-8d14c3b75644",
+          "ff178020-fd80-49ef-8189-ee1d827c8c4e",
+          "ff7c425c-2a31-4cb3-bf26-a0743f60bcc9"
+        ],
+        "first_observed_at": "2026-12-05T13:57:39.333Z",
+        "last_observed_at": "2026-12-05T14:41:00.870Z"
+      },
+      {
         "session_id": "9d907218-8ee6-49fa-b588-01d242ea2d56",
-        "source_generated_at": "2026-12-05T13:08:00.322Z",
-        "source_report_id": "7c71c75b-ee0f-4e4c-a6c9-aee4f34c74e0",
+        "source_generated_at": "2026-12-05T14:41:26.447Z",
+        "source_report_id": "56e4cb09-84e7-47c8-b37d-a461e8054cfc",
         "source_event_ids": [
           "0011553b-429e-414b-be08-ff8244e658ae",
           "00d2a937-a78d-4c59-8525-c135f9fa2780",
@@ -1095,6 +2222,7 @@
           "01d55e1d-bc34-48ef-9b61-d7c49b8137ee",
           "020b1c82-8faf-4598-bc54-277212270385",
           "0274d868-a5b7-4cb9-b6cb-a1b48e123483",
+          "03452f5e-2c51-403b-a145-9b240982cfc6",
           "034ab0af-440d-43f9-b860-0677356026bc",
           "0386bdab-40bd-4e61-80b8-2503514a615a",
           "04d98103-e3ed-4d89-8b3f-75b3bee71059",
@@ -1103,6 +2231,7 @@
           "05f535b1-bdec-4fae-bf3b-b0c9acccfbbf",
           "069ec1e4-bd47-4022-93b7-e313c2b59076",
           "06cc7178-9782-4687-bc16-26a76d93dc9f",
+          "06e876f1-c3f6-4524-a8c3-f59f8d42fd07",
           "070310cb-8108-4c26-9daf-4a1bcc46ca22",
           "07d0ff92-dc88-4237-8fae-f6c3c475622d",
           "0858316b-5104-46a4-89a7-1a4264d6cffa",
@@ -1140,6 +2269,7 @@
           "17a76089-8a78-47e1-af05-b29864c0c1dd",
           "191a5cf3-20e2-49a7-848b-d1146e143714",
           "19847d15-e84e-4b7e-b66c-45841c5cbee8",
+          "1989ec3c-eea2-4741-8a9c-5363b5ca4a6f",
           "19e2b55a-8e79-47a0-a8bc-7a0a0c670555",
           "19f2dea7-1aeb-474d-b8b4-b16494edfb48",
           "1a2868a7-d223-47c8-b16e-33418f40d546",
@@ -1307,6 +2437,7 @@
           "61d3284b-13e2-4d83-ad04-f762fcc19100",
           "621cdefd-9a14-4f0e-af14-62bb7e286842",
           "625a421d-a2ed-4c44-b611-3ada09d189dd",
+          "62e6dbe3-f8bb-42f2-b1e5-e30667290ac5",
           "62f84d6f-7794-4123-b96d-164d2c7c5d50",
           "63223cc3-61e5-4fda-912a-a4cc14c62478",
           "6344bae1-63fb-4ce8-8647-b117bcceb799",
@@ -1318,6 +2449,7 @@
           "6517acbd-c8d8-460b-b462-b1de35367d86",
           "652f8111-9813-48e1-8a9e-d1470891f8a9",
           "6580722c-29e8-4a3e-a9b1-79825a0bb3e7",
+          "6580ae69-5a2b-4487-bbe3-a263fd40daae",
           "661e8bf8-d85e-4eb6-8830-b2ae064ef6bf",
           "66adfda1-3954-4bec-981b-9535933885ce",
           "66b0867b-c35e-4b30-bb4f-0d1d9f7b2828",
@@ -1339,6 +2471,7 @@
           "6f59b70c-9f74-41d1-a8aa-89bc8a8ab4b4",
           "6ff5e24e-b365-4e64-aeab-4201940d343f",
           "6ff6356c-2235-43ce-beff-0be17c079901",
+          "7000dbc9-1eee-4582-bbeb-f98a27ca780b",
           "703f90be-86fa-4f15-a423-9513d26c57c5",
           "70bb3ac6-35ad-416d-9329-600f7e7559b3",
           "71f34233-bcd1-473d-8edd-694be38c4f48",
@@ -1378,6 +2511,7 @@
           "7fece30c-420f-4a3b-922b-82d4bdbd61c3",
           "8053e608-7d3c-4d3a-85de-4aff4bd69cfb",
           "80fbb686-38de-4e62-a9d5-38ef32624b58",
+          "8188f0ba-c202-4e7e-912f-9f6980dce7d6",
           "818f8173-cac3-4e99-98bd-3a8980a9d5bd",
           "82fdd981-2bf6-4837-8749-28f77def803d",
           "83ccf9a8-07a9-4093-9a0e-0bc0150478ff",
@@ -1504,6 +2638,7 @@
           "b4d2b03e-bda7-4d96-9090-6a34521c627a",
           "b4fb4aae-80b8-483b-b2cb-791ebd30713b",
           "b528e388-2536-44ba-a709-9d45e3930fe6",
+          "b56ff3f6-f5cb-4a3f-af1f-8fca41d392d6",
           "b5e446ef-3f85-4ceb-b2a8-570ea0e488bc",
           "b64e5651-c894-44c8-9584-eea81674da74",
           "b6d62085-2076-4852-a913-0f4aa4c9b21c",
@@ -1593,7 +2728,9 @@
           "cf7e948f-a76b-4550-a0cb-062e7fe872f2",
           "cfb5dfa7-33fc-4a64-914d-fc14c34a7f4d",
           "d163573d-6404-40b9-9c89-bef377f9c099",
+          "d1b29c59-d7f7-461c-ab8c-66bc98304d66",
           "d1c3e34b-37c5-47d2-8019-643239c4ab8b",
+          "d1cc8865-f57e-477d-96a4-180f2c189579",
           "d211c0f0-6d4d-4951-b081-fef75b11bb18",
           "d28cdfaa-417c-47a1-ba54-a9ced1e2fe1b",
           "d29fd05d-fcf6-4000-b7c1-9f274bcf29c6",
@@ -1629,6 +2766,7 @@
           "dee99c16-cc90-4bec-9634-66d52243c4ea",
           "df219cd6-9b71-4fc1-8e83-7ae8ba3db10e",
           "df471847-e8db-41d1-a3d1-7ef994f42580",
+          "df85975a-0619-443d-969a-28ca51916078",
           "df94a567-2661-437f-8f97-c802a0740ae8",
           "dfb7c3f0-342d-4fd9-9842-b6842e85396f",
           "dfce1b39-3238-440c-aa54-91e4f58193f3",
@@ -1643,12 +2781,14 @@
           "e4f29c31-0f17-4083-b459-3f43b807454e",
           "e4f8b78d-c363-46be-b027-55abf3493edf",
           "e50dbef1-7a28-4571-a2b6-15e2ccf1047f",
+          "e6191dea-4104-448d-85ee-d91a210d113b",
           "e651f0db-3800-43f5-a86a-708b94951d3b",
           "e6fbd5b4-b5e0-4a8f-8ae8-e5e82bdfe107",
           "e7d99af9-9186-471c-be8e-9e6bb7b66eff",
           "e880d50d-4d63-4e20-a8f6-06da529ef3ed",
           "e8b37e28-0f19-4a2c-86b9-b6d515b5cc0c",
           "e8ee0774-295a-4bc6-88ad-f3cd86f30ff2",
+          "e90ad479-c93a-4ac8-96c5-38ccd151ed81",
           "e976b941-3af2-44bd-a922-defbd7269032",
           "e9981b6c-8d21-48a9-8b06-c20865b7d6d4",
           "e9e3132e-1fe1-4086-b6f2-fa0f90e3d642",
@@ -1714,7 +2854,7 @@
           "fff0f0e7-bc14-4a8a-8b78-80db3efce326"
         ],
         "first_observed_at": "2026-12-05T11:18:58.573Z",
-        "last_observed_at": "2026-12-05T13:07:37.861Z"
+        "last_observed_at": "2026-12-05T14:27:48.020Z"
       }
     ],
     "preserved_session_ids": []

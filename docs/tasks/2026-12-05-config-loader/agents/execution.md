@@ -63,5 +63,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-05T14:35:11.495Z | dispatch | D026 / W-reviewer | resume / kordrun:code-reviewer / runtime ad0ce3eb9c41b2aee [records/000056.json](../records/000056.json) · [agents/026-reviewer-followup-rereview-prompt.md](../agents/026-reviewer-followup-rereview-prompt.md) |
 | 2026-12-05T14:37:06.168Z | result | D026 | completed [records/000057.json](../records/000057.json) · [agents/026-reviewer-followup-rereview-result.md](../agents/026-reviewer-followup-rereview-result.md) |
 | 2026-12-05T14:37:20.100Z | delivery | — | local-complete [records/000058.json](../records/000058.json) · [evidence/019-local-verification-4.md](../evidence/019-local-verification-4.md) |
+| 2026-12-05T14:42:06.561Z | delivery | — | published [records/000059.json](../records/000059.json) · [evidence/020-ci-4b7fde2.md](../evidence/020-ci-4b7fde2.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
