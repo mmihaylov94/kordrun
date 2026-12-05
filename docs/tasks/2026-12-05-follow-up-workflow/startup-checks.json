@@ -1,0 +1,30 @@
+{
+  "scope": "Read-only skill-entry tests; not an end-to-end feature run",
+  "artifact": "0cee2423a0226f4d7a8a022950d23efec036a5ac2cc58b81bfd2fe44eb4e313c",
+  "cases": [
+    {
+      "case": "routed",
+      "exit": 0,
+      "passed": true,
+      "skill_calls": [
+        {
+          "name": "Skill",
+          "input": {
+            "skill": "kordrun:follow-up",
+            "args": "docs/tasks/2026-12-05-config-loader\nFollowUpSentinelA: address the reviewed issue on the recorded branch.\nFollowUpSentinelB: preserve the original audit and reuse available agents."
+          }
+        }
+      ],
+      "result": "ENTRY_OK\ndocs/tasks/2026-12-05-config-loader\nFollowUpSentinelA: address the reviewed issue on the recorded branch.\nFollowUpSentinelB: preserve the original audit and reuse available agents.\n\nThe `kordrun:follow-up` skill loaded once, with all three lines of your request passed as its arguments. I stopped there, as this test requires. No workflow steps were run, no project files were inspected, nothing was delegated, and nothing was written, committed or published.",
+      "error": null
+    },
+    {
+      "case": "direct",
+      "exit": 0,
+      "passed": true,
+      "skill_calls": [],
+      "result": "ENTRY_OK\ndocs/tasks/2026-12-05-config-loader\nFollowUpSentinelA: address the reviewed issue on the recorded branch.\nFollowUpSentinelB: preserve the original audit and reuse available agents.\n\nThe `kordrun:follow-up` skill was already loaded by the slash command, so I didn't load it a second time. As the test required, I stopped there: no workflow steps were run, nothing in the project was inspected, and no files, commands or commits were made.",
+      "error": null
+    }
+  ]
+}

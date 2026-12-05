@@ -3,7 +3,7 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: user-level task/bug workflow bootstrap implemented.** The configuration contract is designed;
+**Status: user-level task/bug/follow-up workflow bootstrap implemented.** The configuration contract is designed;
 its loader, full consumer migration and collector installation/update packaging remain unimplemented.
 The selected project configuration filename is `kordrun.config.json`; no tool consumes it yet.
 
@@ -24,15 +24,18 @@ npm install --ignore-scripts --offline --no-audit --no-fund /absolute/path/to/ko
 ```
 
 The npm archive is a development snapshot. npm installation alone copies files without activation.
-Use the explicit [user-level workflow installation](docs/USER_WORKFLOWS.md) to enable `/kordrun:task`
-and `/kordrun:bug` across local projects. It does not install services or replace the Dayflow collector.
+Use the explicit [user-level workflow installation](docs/USER_WORKFLOWS.md) to enable `/kordrun:task`,
+`/kordrun:bug` and `/kordrun:follow-up` across local projects. It does not install services or replace the Dayflow collector.
 `private: true` prevents npm publication. The source repository is public; package distribution
 remains local, with no npm publication or hosted package release.
 
 ## Claude workflows
 
 Run `npm run plugin:install`, then start a fresh Claude conversation in the project and invoke
-`/kordrun:task <request>` or `/kordrun:bug <report>`. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
+`/kordrun:task <request>` or `/kordrun:bug <report>`. Paste the command and the full multiline request
+as one message; Claude can load the explicitly requested skill without a separate command step. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
+For review corrections, use `/kordrun:follow-up docs/tasks/<task-id>` with the full prompt in the
+original conversation. It reuses available agents and appends a numbered audit round.
 The bootstrap uses `origin`, its default branch and `docs/tasks/`; it refuses active configuration
 until the loader is implemented. No global permission changes or npm publication are needed.
 

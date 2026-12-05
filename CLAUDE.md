@@ -5,7 +5,11 @@ Read [AGENTS.md](AGENTS.md) for shared instructions and [README.md](README.md) f
 The imported Dayflow agents, skills and hooks under `templates/dayflow/.claude/` are inactive.
 The portable user-level plugin lives in plugin/; install it explicitly as described in
 [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md), then use `/kordrun:task` or `/kordrun:bug` in a fresh
-conversation. The config loader is not implemented. Do not activate the old templates or replace
+conversation. The command and full multiline prompt can be pasted together; do not ask for a
+separate invocation when the user has already requested the workflow. See AGENTS.md for entry rules.
+For bounded corrections, use `/kordrun:follow-up` with the full prompt in the original conversation;
+reuse actual agents when available and append a numbered audit round. A new-session fallback records
+reconstructed context and replacements honestly. The config loader is not implemented. Do not activate the old templates or replace
 the working Dayflow collector. Follow the installed protocol and preserve project-local task audits.
 
 The source repository is public. npm publication remains disabled by `private: true`; local

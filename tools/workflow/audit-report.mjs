@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readEvents, readBindings } from './agent-audit.mjs';
 import { defaultDataDir, openStore, pathKey } from './audit-store.mjs';
+import { readFollowUp } from './task-record.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'];
 const finiteCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -247,7 +248,7 @@ function csvCell(value) {
 }
 
 export function toCsv(report) {
-  const columns = ['report_id', 'source_generated_at', 'source_report_id', 'task_path', 'session_id', 'agent_id', 'scope', 'query_source', 'agent_types',
+  const columns = ['report_id', 'follow_up_id', 'measurement', 'source_generated_at', 'source_report_id', 'task_path', 'session_id', 'agent_id', 'scope', 'query_source', 'agent_types',
     'configured_models', 'configured_efforts', 'requested_models', 'requested_efforts', 'observed_models',
     'observed_request_efforts', 'stop_hook_effort_settings', 'status', 'activations', 'completed_activations',
     'first_observed_at', 'last_observed_at', 'observed_span_ms', 'active_duration_ms', 'observed_closed_interval_ms',
@@ -255,7 +256,7 @@ export function toCsv(report) {
     'api_duration_ms', ...TOKEN_FIELDS, 'total_tokens', ...TOKEN_FIELDS.map(field => field + '_covered_requests'),
     'duplicate_requests_discarded', 'conflicting_request_duplicates', 'requests_without_identity', 'coverage', 'warnings', 'observation_kind'];
   const rows = report.agents.map(row => {
-    const flat = { ...row, report_id: report.report_id, ...row.tokens, observation_kind: observationKind(row) };
+    const flat = { ...row, report_id: report.report_id, follow_up_id: report.scope.follow_up?.id ?? null, measurement: report.scope.follow_up?.measurement ?? 'cumulative_observations', ...row.tokens, observation_kind: observationKind(row) };
     for (const field of TOKEN_FIELDS) flat[field + '_covered_requests'] = row.token_field_coverage[field];
     return columns.map(column => csvCell(flat[column])).join(',');
   });
@@ -278,6 +279,10 @@ export function toMarkdown(report) {
     '| Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |',
     '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |',
   ];
+  if (report.scope.follow_up) {
+    const round = report.scope.follow_up;
+    lines.splice(4, 0, 'Follow-up: ' + md(round.id) + '. Window [' + round.start_inclusive + ', ' + round.end_exclusive + '). Recorded elapsed: ' + round.recorded_elapsed_ms + ' ms. **Observed window only; not exact round attribution or active time.**', '');
+  }
   for (const row of ordinary) {
     lines.push('| ' + [row.task_path + ' / ' + (row.agent_types.join(', ') || row.scope),
       row.observed_models.join(', ') || null, row.observed_request_efforts.join(', ') || null,
@@ -462,7 +467,28 @@ export function collectSources(root, { dataDir } = {}) {
   return { events, bindings, excluded };
 }
 
-export function exportReport(root, taskPath, { all = false, now, dataDir } = {}) {
+// This is an observed window, not inferred task/agent ownership. Binding remains mandatory.
+export function followUpWindow(events, round, now = new Date()) {
+  const start = millis(round.start.recorded_at), end = millis(round.finish?.recorded_at ?? new Date(now).toISOString());
+  if (start === null || end === null || end < start) throw new Error('Follow-up recording clock is inconsistent; no interval can be reported.');
+  const sessions = new Set([round.start, ...round.continuations].map(record => record.event.session_id));
+  let missingTimestamps = 0;
+  const selected = events.filter(event => {
+    if (!sessions.has(event.session_id)) return false;
+    const time = millis(event.timestamp);
+    if (time === null) { missingTimestamps++; return false; }
+    return time >= start && time < end;
+  });
+  return { events: selected, sessions, metadata: {
+    id: round.id, measurement: 'observed_time_window_not_exact_round_attribution',
+    start_inclusive: iso(start), end_exclusive: iso(end), closed: Boolean(round.finish),
+    recorded_elapsed_ms: end - start, missing_timestamp_events_excluded: missingTimestamps,
+    session_ids: [...sessions],
+  } };
+}
+
+export function exportReport(root, taskPath, { all = false, now, dataDir, followUp } = {}) {
+  if (followUp && all) throw new Error('Follow-up export needs one task, not --all.');
   if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
   if (!all) {
     if (!safeTask(taskPath)) throw new Error('Use a repository-relative docs/tasks/<task-id> path.');
@@ -473,7 +499,14 @@ export function exportReport(root, taskPath, { all = false, now, dataDir } = {})
     }
     JSON.parse(readFileSync(taskFile, 'utf8'));
   }
-  const { events, bindings, excluded } = collectSources(root, { dataDir });
+  const sources = collectSources(root, { dataDir });
+  let { events, bindings } = sources;
+  const { excluded } = sources;
+  const window = followUp ? followUpWindow(events, readFollowUp(root, taskPath, followUp), now) : null;
+  if (window) {
+    events = window.events;
+    bindings = bindings.filter(binding => binding.task_path === taskPath && window.sessions.has(binding.session_id));
+  }
   let report = aggregate(events, bindings, { taskPath: all ? undefined : taskPath, now });
   const foreign = excluded.foreign_root_sessions.filter(sessionId =>
     all || bindings.some(binding => binding.session_id === sessionId && binding.task_path === taskPath));
@@ -484,10 +517,11 @@ export function exportReport(root, taskPath, { all = false, now, dataDir } = {})
     delete report.report_id;
     report.report_id = createHash('sha256').update(JSON.stringify(report)).digest('hex').slice(0, 20);
   }
-  const output = directoryWithin(root, all ? '.dayflow/agent-audit/reports' : taskPath + '/metrics', true);
+  const output = directoryWithin(root, all ? '.dayflow/agent-audit/reports' : taskPath + (followUp ? '/follow-ups/' + followUp : '') + '/metrics', true);
   if (!all) {
     const priorFile = join(output, 'agents.json');
     const previous = existsSync(priorFile) ? readSnapshot(priorFile) : null;
+    if (previous && (previous.scope?.follow_up?.id ?? null) !== (followUp ?? null)) throw new Error('Existing snapshot belongs to a different follow-up scope.');
     if (previous) aggregateSaved([{ taskPath, report: previous }], { now: report.generated_at });
     const local = localSessions(events, bindings, taskPath, report);
     if (previous && !local.size) return { report: previous, output, preserved: true };
@@ -496,6 +530,11 @@ export function exportReport(root, taskPath, { all = false, now, dataDir } = {})
       throw new Error('Existing snapshot has observations without session provenance; refusing to replace it.');
     }
     report = snapshotWithHistory(report, previous, local);
+  }
+  if (window) {
+    report.scope.follow_up = window.metadata;
+    report.notes.push('Follow-up ' + followUp + ': observed requests in the recorded window for explicitly bound parent sessions. This is not exact per-round attribution or active work time.');
+    report.notes.push('Entry requests, boundary-crossing calls, clock differences and delayed/missing telemetry limit this window. Late observations use their event timestamp; missing timestamps are excluded. Cumulative task totals remain authoritative observed totals.');
   }
   atomicWrite(output, 'agents.json', JSON.stringify(report, null, 2) + '\n');
   atomicWrite(output, 'agents.csv', toCsv(report));
@@ -644,13 +683,13 @@ export function exportSaved(root, { now } = {}) {
 
 export function main(argv = process.argv.slice(2), root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    all: { type: 'boolean' }, saved: { type: 'boolean' }, help: { type: 'boolean' },
+    all: { type: 'boolean' }, saved: { type: 'boolean' }, 'follow-up': { type: 'string' }, help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('node tools/workflow/audit-report.mjs docs/tasks/<task-id> | --all | --saved');
+    console.log('node tools/workflow/audit-report.mjs docs/tasks/<task-id> [--follow-up F001] | --all | --saved');
     return;
   }
-  if ((values.all && values.saved) || ((values.all || values.saved) ? positionals.length !== 0 : positionals.length !== 1)) {
+  if ((values['follow-up'] && (values.all || values.saved)) || (values.all && values.saved) || ((values.all || values.saved) ? positionals.length !== 0 : positionals.length !== 1)) {
     throw new Error('Supply one task directory, --all or --saved. See --help.');
   }
   // User store: DAYFLOW_AUDIT_HOME, else the default location; under the test guard only an explicit override.
@@ -658,7 +697,7 @@ export function main(argv = process.argv.slice(2), root = resolve(dirname(fileUR
   const dataDir = env.DAYFLOW_AUDIT_HOME ? (isAbsolute(env.DAYFLOW_AUDIT_HOME) ? env.DAYFLOW_AUDIT_HOME : undefined)
     : env.DAYFLOW_REQUIRE_OVERRIDES === '1' ? undefined : defaultDataDir({ env });
   const { report, output, preserved } = values.saved ? exportSaved(root)
-    : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir });
+    : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'] });
   if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');
   console.log('Audit snapshot: ' + output + '\nObserved API requests: ' + report.summary.api_request_count +
     '\nCapture: provisional; inspect coverage and warnings.');

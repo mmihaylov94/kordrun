@@ -154,3 +154,64 @@ a run invalidates the relevant evidence. Failed or missing checks cannot be reus
 
 At delivery, consult this evidence once. Do not repeat a successful suite just because a new stage
 started or prose was corrected. Every newly published head still requires its applicable remote CI.
+
+## Numbered follow-ups
+
+Feature and bug tasks share this additive event type. Updated recorders read old records unchanged;
+older recorders do not understand follow-up events. Keep all records in the parent's records/ directory.
+The original task.json, prompts, outcomes and worker identities are not reset.
+
+After runtime resume and bind, save the exact new user message at follow-ups/F001/prompt.md and record:
+
+```json
+{
+  "type": "follow-up", "action": "start", "follow_up_id": "F001",
+  "session_id": "<actual parent session>", "context_mode": "continued",
+  "prompt_path": "follow-ups/F001/prompt.md"
+}
+```
+
+IDs start at F001 and increase sequentially. continued means retained/resumed original conversation;
+reconstructed means context was rebuilt from evidence. This does not certify cache hits or actual
+agent reuse. Dispatch records still require each known runtime ID; missing IDs cannot claim reuse.
+Use replacement with an explicit reason when the original worker cannot resume. Profiles are requested
+settings unless telemetry observes them. No overlapping rounds or transitions with active workers.
+
+For an interrupted open round use action continue with the same fields, current actual session and
+another immutable prompt file (e.g. resume-002.md). Do not overwrite its start, finish it retroactively,
+or invent an extra round. Reconcile unresolved dispatches from evidence before continuing.
+
+Finish after workers join, with closure evidence containing dispositions, checks/review/doc outcomes,
+remaining gates, repair count and what was actually delivered:
+
+```json
+{
+  "type": "follow-up", "action": "finish", "follow_up_id": "F001",
+  "outcome": "completed", "evidence_path": "follow-ups/F001/closure.md"
+}
+```
+
+Other outcomes: blocked, cancelled. Finishing a round does not confer readiness/merge permission.
+Delivery still needs its own evidence. Start clears stale delivery status even when no agent is needed.
+A merged task cannot start another round; create a new linked task/branch. Dispatch IDs remain globally
+unique within the parent. Every exact initial/resumed prompt and actual result is immutable and hashed;
+link plans, questions/actual answers, decisions and changed evidence without repeating background.
+
+Export the parent's cumulative report and the follow-up window separately:
+
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" report docs/tasks/<task-id>
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" report docs/tasks/<task-id> --follow-up F001
+
+The second writes JSON/CSV/Markdown under follow-ups/F001/metrics/. It selects telemetry with an
+observed event timestamp in [recorded start, recorded finish), for explicitly bound sessions recorded
+by start/continue. An open round uses the export time as its upper bound. Missing timestamps are
+excluded and counted. Requests arriving late can appear on re-export using their original event time.
+These are provisional observed-window tokens/durations, not exact request-to-follow-up attribution.
+The entry request and calls crossing boundaries may be excluded or straddle phases; unrelated work
+in the same session/window cannot be distinguished. Timing never assigns agent identity or task binding.
+Recorded elapsed time includes waiting and is separate from active time/API time. Unknown fields stay
+unavailable. The cumulative report includes all captured parent task observations. Do not sum successive
+cumulative reports or present window totals as exact savings. Raw events remain unchanged.
+
+An export must not overwrite an immutable referenced snapshot. Save versioned evidence when needed;
+refreshing a mutable report preserves absent sessions and refuses incomplete overlapping capture.
