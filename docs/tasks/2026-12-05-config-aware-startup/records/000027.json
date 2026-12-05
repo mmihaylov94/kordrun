@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 27,
+  "recorded_at": "2026-12-05T16:48:53.004Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "repair",
+    "next_action": "Resume I1, I2 and T1 for repair round 1.",
+    "open_items": [
+      "Repair round 1: I1 code fixes, I2 BOM fix, T1 tests",
+      "Targeted re-review by the same reviewer with actual test results",
+      "Re-run affected checks on the new snapshot",
+      "Docs apply",
+      "Commit, push, PR, CI"
+    ],
+    "summary": "Full npm run check passed on 7eacc0eb (726/730, 4 Windows skips; evidence/003). Review: 1 major, 9 minor, no blockers; dispositions D-04, deviations D-05. Docs draft ready (agents/011)."
+  },
+  "evidence": null
+}

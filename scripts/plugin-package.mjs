@@ -8,7 +8,10 @@ import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 
 const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
-const runtimeFiles = ['start-task.mjs', 'task-record.mjs', 'fingerprint.mjs', 'agent-audit.mjs', 'audit-report.mjs', 'audit-store.mjs', 'plugin-runtime.mjs'];
+const runtimeFiles = ['start-task.mjs', 'task-record.mjs', 'fingerprint.mjs', 'agent-audit.mjs', 'audit-report.mjs', 'audit-store.mjs', 'plugin-runtime.mjs',
+  'config-loader.mjs', 'config-schema.mjs', 'config-json.mjs', 'project-context.mjs'];
+// Loader assets, read through the loader's relative URLs; the artifact keeps the source layout.
+const assetFiles = ['tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json'];
 const hash = data => createHash('sha256').update(data).digest('hex');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 function walk(root, prefix = '') {
@@ -42,7 +45,16 @@ export function buildPlugin({ root = sourceRoot, output = join(root, 'dist', 'cl
     if (!/^(?:\.claude-plugin\/plugin\.json|README\.md|(?:agents|skills|hooks|docs)\/[a-zA-Z0-9_./-]+\.(?:md|json))$/.test(name)) throw new Error('Unlisted plugin content: ' + name);
     contents.set(name, regularText(join(root, 'plugin', name)));
   }
-  for (const name of runtimeFiles) contents.set('tools/workflow/' + name, regularText(join(root, 'tools/workflow', name)));
+  const add = (name, text) => {
+    if (contents.has(name)) throw new Error('Plugin artifact path collision: ' + name);
+    contents.set(name, text);
+  };
+  for (const name of runtimeFiles) add('tools/workflow/' + name, regularText(join(root, 'tools/workflow', name)));
+  for (const name of assetFiles) add(name, regularText(join(root, name)));
+  // Version metadata only: the loader reads `version` for its shared:<version> label. Every module is .mjs.
+  const sourcePackage = JSON.parse(regularText(join(root, 'package.json')));
+  if (typeof sourcePackage.version !== 'string') throw new Error('Source package.json has no version.');
+  add('package.json', JSON.stringify({ name: 'kordrun', version: sourcePackage.version, private: true }, null, 2) + '\n');
   const digest = hash([...contents].sort(([a],[b]) => a.localeCompare(b, 'en')).map(([name, text]) => name + '\0' + text + '\0').join(''));
   const manifest = JSON.parse(contents.get('.claude-plugin/plugin.json'));
   manifest.version += '.' + digest.slice(0, 12);

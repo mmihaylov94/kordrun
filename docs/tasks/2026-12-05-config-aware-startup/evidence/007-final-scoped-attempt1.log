@@ -1,0 +1,271 @@
+# Final scoped route — 2026-12-05T17:13:51Z
+cwd: <repository root>
+node: v26.13.1 npm: 11.20.0 git version 2.45.1.windows.1
+fingerprint before: e75296b1cc74d4126c0ba883d5e8b041c9cc054e02d4e31eb64a69cecb01e115
+## npm run validate
+
+> kordrun@0.1.0-dev.0 validate
+> node tools/workflow/validate.mjs
+
+Workflow definitions and required files are valid.
+exit: 0
+## node --test (workflow, plugin, config-runtime, config-contract)
+✔ AC-1 the static scanner understands the shapes it must scan (self-check) (65.0659ms)
+✔ AC-1 no process.platform, process.cwd, process.env (outside the default adapter), homedir or other process access (7.9168ms)
+✔ AC-1 the default adapter is built at one place and sets GIT_OPTIONAL_LOCKS and GIT_TERMINAL_PROMPT (1.7373ms)
+✔ AC-1 child_process is imported only by config-loader.mjs and used only inside createGitAdapter (3.839ms)
+✔ AC-1 the configuration modules import nothing from audit-store, agent-audit, collector, start-task, plugin-runtime or each other beyond config-* (3.2342ms)
+✔ AC-1 the exported interface is exactly the settled one (1.8673ms)
+✔ AC-4 the committed schema uses only supported keywords, containers and annotations (2.9281ms)
+✔ AC-4 the allowlist fails closed: nothing outside the documented keyword set is supported (0.5074ms)
+✔ AC-20(a) restoring the two original strings reproduces the extracted schema byte for byte (only title and root $comment changed) (24.5993ms)
+✔ AC-20(a) the root title and $comment no longer say "not implemented" and were actually changed (27.1293ms)
+✔ AC-20(a) the pinned strings equal the base commit when it is available (512.8601ms)
+✔ AC-20(b) both examples are byte-identical to the extraction (LF-normalised sha256 equals provenance) (1.8664ms)
+✔ AC-21 / H-04 the schema field set equals the contract section 3 catalogue (in both directions) (5.4813ms)
+✔ AC-21 members of array-of-object rows and platform variants appear in the contract type column (3.7657ms)
+✔ AC-21 the guard really detects drift in both directions (12.8384ms)
+✔ AC-16 / AC-18 package.json ships the defaults, runs the new tests and stays private without lifecycle scripts or dependencies (1.3626ms)
+✔ AC-17 no active kordrun.config.json exists in the Kordrun repository (1.3879ms)
+✔ AC-17 / D-a the plugin artifact ships the loader, defaults, schema and version metadata but no configuration or task audits (1321.7016ms)
+✔ RT-01 configured feature start honours the configuration and leaves verified, hashed evidence (26688.0411ms)
+✔ RT-02 bug start uses the configured bug prefix; a bug/ branch is refused from the validation worktree (15431.7751ms)
+▶ RT-03 explicit branch reuse: local, remote-only and fast-forward
+  ✔ existing local branch (9365.2069ms)
+  ✔ remote-only branch is created tracking the configured remote (9519.2627ms)
+  ✔ a local branch behind its remote is fast-forwarded (12104.8253ms)
+✔ RT-03 explicit branch reuse: local, remote-only and fast-forward (30993.3347ms)
+▶ RT-03 refusals: --base with a reused branch, divergence and an occupied worktree change nothing
+  ✔ --base with a reused branch (4721.4022ms)
+  ✔ diverged local and remote branches (4515.9664ms)
+  ✔ a branch checked out in another worktree (4870.8928ms)
+✔ RT-03 refusals: --base with a reused branch, divergence and an occupied worktree change nothing (14109.6394ms)
+✔ RT-04 protected, default and remote-qualified branches are refused without mutation (10842.2413ms)
+▶ RT-05 invalid configuration prints the loader diagnostics from prepare and start and changes nothing
+  ✔ syntax error (3032.269ms)
+  ✔ schema error (7403.3935ms)
+  ✔ scratch directory not ignored (8209.3532ms)
+✔ RT-05 invalid configuration prints the loader diagnostics from prepare and start and changes nothing (18646.952ms)
+✔ RT-05 a scratch directory that is a link leaving the repository is refused before anything is written (4997.0456ms)
+▶ RT-06 an untracked or modified configuration file is refused (commit or restore)
+  ✔ untracked (2288.3813ms)
+  ✔ modified in the working tree (4964.0272ms)
+  ✔ staged but not committed (4371.2584ms)
+✔ RT-06 an untracked or modified configuration file is refused (commit or restore) (11624.7531ms)
+▶ RT-07 presence mismatch is refused before any worktree is created
+  ✔ the base removes the configuration (6013.244ms)
+  ✔ the base adds the configuration to an unconfigured checkout (7947.7341ms)
+✔ RT-07 presence mismatch is refused before any worktree is created (13961.5888ms)
+✔ RT-07 a compatible content difference is accepted and the evidence hashes the target blob (8913.9482ms)
+▶ RT-07 a target configuration that is invalid or moves the task root or a prefix is refused from the worktree
+  ✔ invalid target (8074.6135ms)
+  ✔ tasks.root moved (10931.8674ms)
+  ✔ bug prefix changed (10942.8835ms)
+✔ RT-07 a target configuration that is invalid or moves the task root or a prefix is refused from the worktree (29950.3855ms)
+✔ RT-08 a post-checkout hook that dirties the tree: prune fallback, no task files, exact manual recovery (new branch) (6377.2161ms)
+▶ RT-08 recovery commands depend on the branch mode
+  ✖ existing remote branch: git branch -d only (9814.55ms)
+  ✔ existing local branch fast-forwarded after switching: conditional update-ref restores the old commit (11275.984ms)
+  ✔ branch already checked out: fast-forward is reported, no rewind command is offered (10769.1778ms)
+✖ RT-08 recovery commands depend on the branch mode (31860.6767ms)
+▶ RT-09 an incomplete task directory is never treated as initialized
+  ✔ a partial directory without task.json blocks a new start (3797.5206ms)
+  ✔ a configured task.json without a config-resolution record is refused on resume (8728.2429ms)
+  ✔ a configured task directory without task.json gives the incomplete-initialization text, no ENOENT and no absolute path (7958.7692ms)
+  ✔ a bootstrap task directory without task.json gives the same text (3678.6407ms)
+✔ RT-09 an incomplete task directory is never treated as initialized (24164.1711ms)
+✔ RT-10 an unchanged resume appends nothing and leaves every file byte-identical (10668.9556ms)
+✔ RT-10 tampered resolution evidence is detected on resume (12322.5359ms)
+✔ RT-11 a committed valid configuration change appends a record; an uncommitted edit is refused (10304.7175ms)
+▶ RT-12 invalid or removed configuration stops resume and appends nothing
+  ✔ invalid committed configuration (12545.8683ms)
+  ✔ configuration removed by a commit never resumes unconfigured (6941.4553ms)
+  ✔ configuration file deleted from the working tree (8714.439ms)
+✔ RT-12 invalid or removed configuration stops resume and appends nothing (28202.8284ms)
+▶ RT-13 fixed identity: prefix, protected branch and project.id changes stop resume
+  ✔ bug prefix changed under a bug task (7813.0517ms)
+  ✔ the task branch becomes protected (4681.9752ms)
+  ✔ project.id changed (4602.2553ms)
+  ✔ an inconsistent launch_arguments edit (4379.9497ms)
+  ✔ a consistent task.json edit is a hard stop (B1) (4344.2766ms)
+✔ RT-13 fixed identity: prefix, protected branch and project.id changes stop resume (25822.7787ms)
+✔ RT-14 moving tasks.root with existing records gives the documented diagnostic (4563.0063ms)
+✔ RT-15 follow-up in a custom task root: resume, bind and recording work; record and bind wait for resume after a change (15162.3052ms)
+✔ RT-16 launch arguments are recorded raw and verified through applied_overrides (7805.4708ms)
+✔ RT-17 redaction: no absolute path, home path, canary store value or credential reaches the audit files or output (5462.7146ms)
+✔ RT-18 a bootstrap task in an unconfigured repository resumes unchanged and reports "configuration not recorded" (2253.069ms)
+✔ RT-18 a historical task adopts configuration at resume; the earlier period stays unrecorded and the old view is preserved (3204.5343ms)
+✔ RT-18 adoption keeps old records readable, numbers evidence by ordinal and reports missing launch arguments (3476.2829ms)
+✔ RT-18 a historical docs/tasks task is refused with the tasks.root diagnostic when the configured root differs (2870.0845ms)
+✔ RT-19 custom task root: hook capture, report, follow-up report and fingerprint exclusions (14719.8604ms)
+✔ RT-19 commands that read the project configuration stop on an invalid configuration (7019.2446ms)
+✔ RT-19 the default fingerprint exclusion and its hash bytes are unchanged in an unconfigured repository (1330.6758ms)
+✔ RT-20 the artifact import and asset closure stays inside the artifact (164.9371ms)
+✔ RT-20 the installed, relocated artifact runs the full configured flow from an unrelated repository (10737.912ms)
+✔ RT-20 the installed artifact refuses an invalid configuration (3636.8748ms)
+▶ RT-22 resume rejects --base and --branch and refuses a different branch
+  ✔ configured task (4038.6834ms)
+  ✔ bootstrap task (2914.5937ms)
+✔ RT-22 resume rejects --base and --branch and refuses a different branch (6953.8504ms)
+✔ RT-23 a resume append during an active dispatch leaves the worker state; the later result is accepted (6482.9558ms)
+✔ RT-23 a resume append after a published delivery leaves the delivery state unchanged (6263.9888ms)
+✔ RT-23 record --input rejects configuration evidence (4505.1196ms)
+✔ RT-24 configured profiles that differ from the installed agents are listed as not applied; the hook records them from the evidence (6110.6878ms)
+✔ RT-25 changedSources is limited to the project file and the shared label (1082.0361ms)
+✔ RT-25 summary flags platform drift and is built from the safe resolution (1084.9845ms)
+✔ M1(i) a post-checkout hook that exits 1 during the real switch gives the "stopped after switching" output (3277.932ms)
+✔ M1(ii) a post-checkout hook that fails inside the validation worktree: refused, checkout untouched, worktree removed (3286.0131ms)
+✔ the detached-origin recovery line names the detached commit and a git switch --detach command (3575.5442ms)
+✔ m3 a missing or malformed report argument is an argument error, not the tasks.root diagnostic (6187.5429ms)
+▶ m4 an adopted task whose trailing config-resolution record was deleted never resumes as unconfigured
+  ✔ trailing record deleted, configuration still committed (3701.1901ms)
+  ✔ trailing record deleted and the configuration also removed (3579.4439ms)
+  ✔ trailing record unreadable (3531.4076ms)
+  ✔ the only record of an adopted legacy task deleted (3793.7259ms)
+✔ m4 an adopted task whose trailing config-resolution record was deleted never resumes as unconfigured (14606.8112ms)
+✖ n1 a post-checkout hook that exits 1 on the real switch of a remote-only branch prints both recovery commands (4502.437ms)
+✔ prune scope: a refused start removes only its own temporary worktree entry, not an unrelated prunable one (2949.4929ms)
+✔ prune scope: a successful start also leaves an unrelated prunable worktree entry alone (3746.7684ms)
+✔ artifact is deterministic, includes portable components and has no audit/service payload (1596.9005ms)
+✔ artifact identity ignores checkout CRLF differences and installer refuses foreign folders (3030.8162ms)
+✔ installed launcher works in a different repository with no copied workflows and trunk default (24798.7877ms)
+✔ bug branches, named branch reuse, protected branches, dirty trees and unsupported config are enforced (12193.9606ms)
+✔ global hooks leave unbound and legacy sessions untouched, capture bound profiles and project-local records (7098.4463ms)
+✔ existing collector store registers exact worktree/session and rejects cross-project binding (10671.1745ms)
+✔ symlinked workflow directories are refused before writing (2336.655ms)
+✔ legacy project hooks prevent mixed workflow capture without altering their settings (2686.2518ms)
+✔ follow-up preserves parent evidence, sequences rounds and reuses actual worker identity (5021.3296ms)
+✔ follow-up recovery records reconstructed context and prevents false cross-session reuse (2184.6856ms)
+✔ follow-up windows use explicit sessions and event timestamps, never arrival-time or identity guesses (1.1367ms)
+✔ follow-up export is isolated from cumulative totals, retains late requests and refuses missing raw history (2273.6867ms)
+✔ launch specification starts a fresh interactive session without bypass or resume flags (12.1525ms)
+✔ new task preserves the exact prompt and binds its branch and fresh session to the selected base (5938.6066ms)
+✔ an explicit feature base is pinned without moving main or adding an upstream (5658.3965ms)
+✔ dirty working tree is preserved and blocks task startup (6746.9666ms)
+✔ dirty index is preserved and blocks task startup (3948.9804ms)
+✔ untracked files also block startup (3274.6226ms)
+✔ invalid slug, empty prompt and unsafe base fail before Git mutation (2253.8431ms)
+✔ existing task branch is not reused or overwritten (2010.8963ms)
+✔ a base missing workflow files is refused before switching branches (2291.1692ms)
+✔ a task record present only on the chosen base is not overwritten (3562.2638ms)
+✔ missing Claude fails before creating a branch (2241.1705ms)
+✔ interrupted Claude launch preserves the new branch and task for recovery (2099.6965ms)
+✔ CLI refuses ambiguous or unknown arguments before changing a repository (2.9954ms)
+✔ CLI --prompt-file reads an external file exactly and --no-launch never calls Claude (4609.2684ms)
+✔ fingerprint detects edits, additions and deletions but ignores audit and ignored output (1957.388ms)
+✔ staging and committing the same edited, added and deleted content preserves its fingerprint (1836.4163ms)
+✔ tooling validator detects writable reviewer tools and permission expansion (2063.3659ms)
+✔ named existing local branch retains its history and records existing-local mode (3230.8986ms)
+✔ named local branch ahead of origin keeps the unpushed commit (4773.3329ms)
+✔ named local branch behind origin is fast-forwarded without a merge commit (7562.2788ms)
+✔ diverged local and origin branches fail without moving either branch or current checkout (6024.6317ms)
+✔ remote-only named branch becomes a local tracking branch at the same commit (3802.5317ms)
+✔ a missing named branch is created from the selected base without tracking main (2140.727ms)
+✔ explicit base conflicts with an existing local or remote-only branch before switching (2713.1161ms)
+✔ default bug task creates bug branch and launches the investigation workflow (1392.7688ms)
+✔ existing bug branch is reused, while bug tasks refuse other branch prefixes (1894.5494ms)
+✔ protected main, master and advertised origin default branches are never selected (2435.5328ms)
+✔ invalid branch names and workflow choices fail without side effects (1291.7942ms)
+✔ a branch occupied by another worktree and its unfinished files remain untouched (1810.1589ms)
+✔ selected branch lacking bug workflow is refused before moving from the current checkout (1421.9897ms)
+✔ existing task record on a named branch is never overwritten (1648.7699ms)
+✔ default branch name colliding with origin is not silently reused (2051.2234ms)
+✔ CLI --branch and --workflow bug select the existing branch and preserve the prompt (2774.5464ms)
+✔ validator enforces the intended model and effort profiles for all seven roles (1024.6648ms)
+✔ missing execution protocol blocks startup before changing branch or creating a task (1680.7902ms)
+✔ [efficiency] audit recording timestamps itself and preserves linked dispatch/resume evidence immutably (1648.2837ms)
+✔ [efficiency] audit rejects invented timestamps, duplicate calls and invalid resume/result linkage (1589.694ms)
+✔ [efficiency] audit refuses silent legacy overwrite and can rebuild missing views after explicit adoption (3159.97ms)
+✔ [efficiency] audit detects modified and missing evidence instead of presenting it as the original report (3339.2922ms)
+✔ [efficiency] audit reference and output paths cannot escape or overwrite non-file targets (2396.7238ms)
+✔ [efficiency] local completion remains distinct from observed remote delivery and requires evidence (2468.7043ms)
+✔ [efficiency] manifests identify actual changed paths without exempting executable instructions (3055.9311ms)
+✔ [efficiency] manifest validation rejects tampering, duplicate paths and unsupported versions (1145.3403ms)
+﹣ [efficiency] manifests detect executable-mode changes where the filesystem supports them (0.3835ms) # Windows filesystem executable bits do not model Unix modes
+﹣ [efficiency] manifests retain symlink target/type and detect target changes without following them (826.7682ms) # Creating a file symlink is unavailable for this Windows account
+✔ [efficiency] manifest CLI keeps default hash output and distinguishes changed from invalid evidence (2342.2029ms)
+✔ [efficiency] record CLI writes structured input and render recovery without creating a second event (2282.0033ms)
+✔ [efficiency] generated audit views and record files cannot become self-invalidating evidence (4082.3029ms)
+✔ [efficiency] portable evidence survives checkout line endings but detects substantive edits and BOM changes (2994.5266ms)
+✔ [efficiency] evidence rejects invalid UTF-8 and unrecognized hash modes (2241.1949ms)
+✔ [efficiency] Windows aliases of generated evidence are rejected before records or views change (1707.6325ms)
+✔ [closure] new delivery requires explicit valid remaining items and does not append on rejection (2491.8177ms)
+✔ [closure] publication reconciles open items without rewriting earlier evidence (1982.6636ms)
+✔ [closure] legacy delivery keeps unreconciled items visible without changing stored history (3810.0886ms)
+✔ [closure] reconciliation never bypasses worker joins or matching-head readiness (1980.2444ms)
+ℹ tests 171
+ℹ suites 0
+ℹ pass 166
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 493670.2876
+
+✖ failing tests:
+
+test at tests\config-runtime.test.mjs:463:11
+✖ existing remote branch: git branch -d only (9814.55ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(!result.out.includes('update-ref'))
+  
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:470:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:463:11)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\config-runtime.test.mjs:1348:1
+✖ n1 a post-checkout hook that exits 1 on the real switch of a remote-only branch prints both recovery commands (4502.437ms)
+  AssertionError [ERR_ASSERTION]: git switch -q trunk: hook refused the switch
+  
+  
+  1 !== 0
+  
+      at gitRaw (file:///<repository root>/tests/runtime-fixtures.mjs:67:12)
+      at Object.git (file:///<repository root>/tests/runtime-fixtures.mjs:87:23)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1369:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+exit: 1
+## npm run test:package
+
+> kordrun@0.1.0-dev.0 test:package
+> node --test tests/package.test.mjs
+
+✔ private archive installs offline without activating hooks or including audit data (5465.2105ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5579.2808
+exit: 0
+fingerprint after: e75296b1cc74d4126c0ba883d5e8b041c9cc054e02d4e31eb64a69cecb01e115
+finished: 2026-12-05T17:22:19Z

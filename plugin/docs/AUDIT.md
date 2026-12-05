@@ -7,9 +7,10 @@ launch agents, approve work, run checks, query GitHub, clear context or change p
 
 ## One record per transition
 
-Save a UTF-8 JSON input under ignored .dayflow/ and invoke:
+Save a UTF-8 JSON input under the ignored scratch directory reported by runtime prepare and invoke
+(<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a configured repository):
 
-    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" record docs/tasks/<task-id> --input .dayflow/record.json
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" record <task-dir> --input <scratch_dir>/record.json
 
 Use dispatch before an actual call/resume, result when it returns, checkpoint at a phase/wave
 transition or interruption, and delivery when its evidence exists. No extra checkpoint is needed
@@ -110,15 +111,44 @@ another commit just to record the preceding commit's CI. A published snapshot mu
 rather than leave an obsolete “push the closure commit” next action. Local-only work ends with
 local-complete and its actual verification evidence.
 
+### Configuration resolution (written only by the runtime)
+
+Runtime start, and resume when configuration changed or is adopted, append this event. It is never
+coordinator input: `record --input` rejects it with "Configuration evidence is written only by the
+runtime."
+
+    {
+      "type": "config-resolution", "phase": "resume", "project_id": "<id>", "task_id": "<id>",
+      "changed_sources": ["kordrun.config.json", "shared"], "note": null,
+      "resolution_path": "config/001-resolution.json"
+    }
+
+phase is start or resume. changed_sources is empty at start and adoption, and otherwise names only the
+project file and the shared-defaults label. resolution_path is `config/NNN-resolution.json`, with NNN
+the record's ordinal among config-resolution records. The evidence file holds the loader's safe
+resolution plus warnings; it never holds the raw configuration, an absolute path or a machine-local
+value. Credential-shaped strings are replaced by `<redacted>` by the loader's resolution redaction
+(docs/CONFIG_LOADER.md, Redaction). It is hashed like other evidence. Reading a task
+verifies each file's hash and identity. The event changes no worker, follow-up or delivery state and
+is valid during an active dispatch or after delivery. The generated status gains a `Configuration:`
+line only when such records exist.
+
+A failed resolution writes no record; its diagnostics are printed only. New runtime tasks also carry
+`launch_arguments` ({slug, workflow, branch, base}; raw values or null) and, when configured,
+`configuration` ({mode, file, project_id}) in task.json, which is written last. For a configured task it is
+immutable: resume, bind and record stop if it changes. Tasks
+without these records are reported as "configuration not recorded"; nothing is backfilled.
+
 ## Generated views and recovery
 
 The helper generates agents/execution.md and status.md from the immutable records. Do not edit these
 views directly. Rebuild them without appending another event:
 
-    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" record docs/tasks/<task-id> --render
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" record <task-dir> --render
 
-On first use with handwritten views—including a new task's launcher-created status—explicitly pass
---adopt-legacy. Existing material is
+On first use with handwritten views—including an unconfigured bootstrap task's launcher-created
+status—explicitly pass --adopt-legacy. Configured tasks start with generated views, and a historical
+task adopting configuration at resume is backed up automatically. Existing material is
 preserved under records/legacy/ and linked from the generated view. Adoption does not turn estimates
 into observations or reconstruct earlier dispatches. Keep the legacy history available.
 
@@ -138,12 +168,14 @@ Capture a manifest once for the stable verification wave, saving the JSON as UTF
 
 After a change, compare that saved manifest with the current checkout:
 
-    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" fingerprint --compare docs/tasks/<task-id>/evidence/001-content.json
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" fingerprint --compare <task-dir>/evidence/001-content.json
 
 The comparison reports added, removed and changed paths. Exit 0 means unchanged content, 1 means
 changed content and 2 means invalid/unreadable comparison evidence. The default fingerprint command
 still prints the original hash. Manifests include the same tracked/nonignored files, link targets and
-executable modes, excluding task audit records. Keep executable fixtures out of that exclusion.
+executable modes, excluding task audit records (docs/tasks/, or exactly tasks.root in a configured
+repository). Manifests made with different exclusions are not comparable. Keep executable fixtures
+out of that exclusion.
 
 The comparison does not decide which tests apply. Preserve the original command, scope, environment,
 outcome and before/after hashes. For a reviewed unrelated prose delta, record the manifest comparison,
@@ -199,8 +231,8 @@ link plans, questions/actual answers, decisions and changed evidence without rep
 
 Export the parent's cumulative report and the follow-up window separately:
 
-    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" report docs/tasks/<task-id>
-    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" report docs/tasks/<task-id> --follow-up F001
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" report <task-dir>
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" report <task-dir> --follow-up F001
 
 The second writes JSON/CSV/Markdown under follow-ups/F001/metrics/. It selects telemetry with an
 observed event timestamp in [recorded start, recorded finish), for explicitly bound sessions recorded

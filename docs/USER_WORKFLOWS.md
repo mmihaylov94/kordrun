@@ -58,7 +58,8 @@ steps. A fresh-session fallback reconstructs context and records replacement age
 The shorter flow uses a coordinator plan, relevant tests and independent review, plus unchanged
 commit/current-head CI gates. It does not routinely repeat the planner/critic cycle.
 
-The follow-up is appended under `docs/tasks/<task-id>/follow-ups/F001/`; parent worker records remain
+The follow-up is appended under `<task-dir>/follow-ups/F001/` (`docs/tasks/<task-id>`, or
+`<tasks.root>/<task-id>` when the project configures it); parent worker records remain
 continuous. Cumulative metrics stay at the parent; optional round metrics are explicitly provisional
 observed windows, not exact per-round attribution. See [follow-up protocol](../plugin/docs/FOLLOW_UP.md).
 The task path can be omitted only when the current session identifies exactly one task. Merged work
@@ -73,7 +74,7 @@ Other supported forms:
 ```
 
 The skill reads the current project's instructions and the installed shared protocol. It prepares
-ignored scratch paths, starts a new branch unless one is explicitly supplied, and binds the actual
+the ignored scratch directory (the configured one, or `.kordrun/`), starts a new branch unless one is explicitly supplied, and binds the actual
 Claude session before delegation. A skill cannot erase conversation history; new unrelated tasks need a fresh conversation or /clear.
 An existing record resumes its recorded workflow and branch. Unrelated work is never stashed/reset.
 
@@ -81,21 +82,45 @@ An explicit full workflow invocation authorizes its verified branch commit, push
 request narrows delivery. All applicable current-head CI and manual gates govern readiness. Never
 merge automatically. Default tool permissions still apply.
 
-## Bootstrap limits
+## Configured and unconfigured projects
 
-- Fixed defaults: `origin`, its advertised default branch, `docs/tasks/`, `feat/` and `bug/`.
-- The configuration loader exists in `tools/workflow/` ([CONFIG_LOADER.md](CONFIG_LOADER.md)) but the
-  bootstrap does not call it, and it is not part of the installed plugin artifact. New tasks refuse
-  `kordrun.config.json` rather than silently ignoring policy.
-- `.kordrun/` and legacy-compatible `.dayflow/` scratch entries are added only to Git's local exclude
-  file when needed. No workflow copies or active configuration are added to the consuming repository.
+- Without `kordrun.config.json`: fixed defaults `origin`, its advertised default branch, `docs/tasks/`,
+  `feat/` and `bug/`. Existing tasks resume unchanged and report "configuration not recorded".
+- With a valid `kordrun.config.json` at the repository root, `prepare`, `start`, `resume`, `bind`,
+  `record`, `report` and `fingerprint` use it ([CONFIG_LOADER.md](CONFIG_LOADER.md); the loader is in
+  the installed artifact). Enforced: `repository.remote`, `default_branch`, `protected_branches`,
+  `tasks.new_task.base`, `tasks.branch_prefixes`, `tasks.root` (tasks live at `<tasks.root>/<task-id>`;
+  fingerprint excludes exactly that) and `tasks.scratch_dir`. An invalid file stops the command with
+  diagnostics; there is no fallback to bootstrap defaults. `prepare`, `start`, `resume` and
+  `bind`, and `record` for a configured task, also require the file to be committed and unmodified;
+  the read-only `report` and `fingerprint` do not.
+- `start` validates the configuration of the selected base/branch in a temporary detached worktree
+  outside the repository before switching (a full checkout that runs the repository's post-checkout
+  hook and filters; a failure there refuses start with nothing checked out). It also refuses a base
+  that adds or removes the file, or whose enforced settings or `project.id` differ from the checkout's,
+  even if its file is valid. A failure after the real switch writes no task files, rewinds nothing and
+  prints the exact state and manual commands.
+- Each configured task keeps raw launch arguments and immutable `config-resolution` records. `resume`
+  re-resolves on every call and appends only when the project file or shared label changed; it stops on
+  invalid or missing configuration, uncommitted file edits, identity conflicts, an edited `task.json`
+  and an unsupported root move. A historical task adopts configuration at its first resume in a
+  configured repository, with no backfill.
+- Not enforced or not migrated: commands, verification rules, required CI checks, manual acceptance,
+  docs, concurrency and delivery mode are guidance only and never executed; configured model, effort
+  and `max_turns` are listed as not applied; user-instruction overrides, machine-local inputs, the
+  `.dayflow/agent-audit` store and `DAYFLOW_*` names, the legacy start-task CLI, validator profiles, CI
+  readiness, shell rendering and any active Dayflow configuration remain unmigrated.
+- A configured `scratch_dir` must already be ignored. Run `prepare` before `start`: it adds the
+  `.kordrun/` fallback (unconfigured repositories) and the `.dayflow/` store to Git's local exclude
+  file, and a prompt saved in `.kordrun/` earlier makes `start` report a dirty tree. No workflow copies
+  or active configuration are added to the consuming repository.
 - Repository-specific tools and manual acceptance come from its instructions, not inferred defaults.
 - The full plugin/configuration migration and Dayflow pilot remain future roadmap acceptance.
 
 ## Audit and telemetry
 
 Prompts, actual answers, plans, decisions, exact worker handoffs/results and verification stay under
-the consuming repository's `docs/tasks/<id>/`. Use the installed recorder; its evidence hash checks remain intact, with additive numbered follow-up events. New task metadata records the installed plugin version/hash; a direct source invocation
+the consuming repository's task directory (`docs/tasks/<id>/`, or `<tasks.root>/<id>/`). Use the installed recorder; its evidence hash checks remain intact, with additive numbered follow-up and `config-resolution` events. New task metadata records the installed plugin version/hash; a direct source invocation
 has no installed-artifact proof. Source provenance does not prove which runtime model was selected.
 
 Global hooks write nothing for unbound or legacy Dayflow sessions. Binding opts one actual session

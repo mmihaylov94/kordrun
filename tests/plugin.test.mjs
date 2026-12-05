@@ -43,6 +43,9 @@ test('artifact is deterministic, includes portable components and has no audit/s
   assert.equal(a.digest,b.digest);const meta=verifyPlugin(a.destination);
   for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','skills/follow-up/SKILL.md','docs/FOLLOW_UP.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs']) assert.ok(meta.files[name]);
   for(const name of Object.keys(meta.files)) assert.doesNotMatch(name,/(?:docs\/tasks|collector|\.env|settings\.local|\.git\/)/);
+  for(const name of ['tools/workflow/config-loader.mjs','tools/workflow/config-schema.mjs','tools/workflow/config-json.mjs','tools/workflow/project-context.mjs','tools/workflow/config-defaults.v1.json','docs/workflow-config/project-config.v1.schema.json','package.json']) assert.ok(meta.files[name],name+' ships with the loader');
+  assert.equal(Object.keys(meta.files).some(name=>/kordrun\.config\.json$/.test(name)),false);
+  assert.deepEqual(JSON.parse(readFileSync(join(a.destination,'package.json'),'utf8')),{name:'kordrun',version:JSON.parse(readFileSync(join(source,'package.json'),'utf8')).version,private:true});
   const home=join(dir,'Claude home');mkdirSync(home);writeFileSync(join(home,'settings.json'),'{"foreign":true}');
   const installed=installPlugin(a.destination,home);assert.equal(installed.unchanged,false);
   assert.equal(installPlugin(a.destination,home).unchanged,true);
@@ -53,9 +56,13 @@ test('artifact is deterministic, includes portable components and has no audit/s
 test('artifact identity ignores checkout CRLF differences and installer refuses foreign folders',t=>{
  const dir=fixture(t),copy=join(dir,'source');mkdirSync(copy);cpSync(join(source,'plugin'),join(copy,'plugin'),{recursive:true});
  mkdirSync(join(copy,'tools/workflow'),{recursive:true});
- for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs']) {
-  writeFileSync(join(copy,'tools/workflow',name),readFileSync(join(source,'tools/workflow',name),'utf8').replace(/\r?\n/g,'\r\n'));
+ const crlf=file=>readFileSync(join(source,file),'utf8').replace(/\r?\n/g,'\r\n');
+ for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','config-defaults.v1.json']) {
+  writeFileSync(join(copy,'tools/workflow',name),crlf('tools/workflow/'+name));
  }
+ mkdirSync(join(copy,'docs/workflow-config'),{recursive:true});
+ writeFileSync(join(copy,'docs/workflow-config/project-config.v1.schema.json'),crlf('docs/workflow-config/project-config.v1.schema.json'));
+ writeFileSync(join(copy,'package.json'),crlf('package.json'));
  assert.equal(buildPlugin({root:copy,output:join(dir,'copy')}).digest,buildPlugin({output:join(dir,'original')}).digest);
  const home=join(dir,'home');mkdirSync(join(home,'skills/kordrun'),{recursive:true});writeFileSync(join(home,'skills/kordrun/keep.md'),'keep');
  const artifact=buildPlugin({output:join(dir,'other')});assert.throws(()=>installPlugin(artifact.destination,home));
@@ -69,6 +76,8 @@ test('installed launcher works in a different repository with no copied workflow
  writeFileSync(join(root,'.kordrun/prompt.md'),'Build a small feature.');
  result=cli(runtime,root,['start','example','--prompt-file','.kordrun/prompt.md']);assert.equal(result.status,0,result.stderr);
  const started=JSON.parse(result.stdout),task=JSON.parse(readFileSync(join(root,started.taskPath,'task.json')));
+ assert.equal(Object.hasOwn(started,'root'),false,'runtime start output no longer prints the absolute root');
+ assert.deepEqual(task.launch_arguments,{slug:'example',workflow:null,branch:null,base:null});assert.equal(Object.hasOwn(task,'configuration'),false);
  assert.equal(task.default_branch,'trunk');assert.equal(task.base_ref,'origin/trunk');assert.match(task.branch,/^feat\//);
  assert.equal(task.runtime,'kordrun-bootstrap-v1');assert.equal(task.runtime_artifact.source_hash,artifact.digest);assert.equal(existsSync(join(install.target,'docs/tasks')),false);
  assert.equal(existsSync(join(root,'.claude')),false);
@@ -91,13 +100,13 @@ test('bug branches, named branch reuse, protected branches, dirty trees and unsu
  const dir=fixture(t),root=repository(dir);
  assert.throws(()=>startPortable({cwd:root,slug:'wrong',prompt:'x',workflow:'bug',branch:'feat/wrong'}),/bug\//);
  assert.throws(()=>startPortable({cwd:root,slug:'protected',prompt:'x',branch:'trunk'}),/default branch/);
- writeFileSync(join(root,'kordrun.config.json'),'{}');assert.throws(()=>startPortable({cwd:root,slug:'config',prompt:'x'}),/not supported/);
+ writeFileSync(join(root,'kordrun.config.json'),'{}');assert.throws(()=>startPortable({cwd:root,slug:'config',prompt:'x'}),/commit or restore kordrun\.config\.json/);
  rmSync(join(root,'kordrun.config.json'));
  writeFileSync(join(root,'unrelated.txt'),'keep');assert.throws(()=>startPortable({cwd:root,slug:'dirty',prompt:'x'}),/not clean/);
  rmSync(join(root,'unrelated.txt'));
  git(root,'switch','-c','feat/config');writeFileSync(join(root,'kordrun.config.json'),'{}');git(root,'add','kordrun.config.json');git(root,'commit','-m','Future config');git(root,'switch','trunk');
- assert.throws(()=>startPortable({cwd:root,slug:'other-base',prompt:'x',base:'feat/config'}),/Selected base requires unsupported/);
- assert.equal(git(root,'branch','--show-current'),'trunk');
+ assert.throws(()=>startPortable({cwd:root,slug:'other-base',prompt:'x',base:'feat/config'}),/adds kordrun\.config\.json[\s\S]*start from a checkout of that commit/);
+ assert.equal(git(root,'branch','--show-current'),'trunk');assert.equal(git(root,'status','--porcelain'),'');assert.equal(git(root,'worktree','list','--porcelain').split('\n').filter(line=>line.startsWith('worktree ')).length,1);
  git(root,'switch','-c','bug/existing');
  const started=startPortable({cwd:root,slug:'reuse',prompt:'bug',workflow:'bug',branch:'bug/existing'});
  assert.equal(started.branchMode,'existing-local');assert.equal(started.branch,'bug/existing');

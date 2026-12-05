@@ -203,10 +203,17 @@ function records(root, category) {
 export function readEvents(root) { return records(root, 'events'); }
 export function readBindings(root) { return records(root, 'bindings'); }
 
-export function bindTask(root, taskPath, sessionId) {
+// A task binding names one lowercase task directory directly under the tasks root (default docs/tasks).
+const safeRoot = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\\:\0-\x1f]/.test(value) &&
+  value.split('/').every(part => part && part !== '.' && part !== '..' && !/[. ]$/.test(part));
+export function bindTask(root, taskPath, sessionId, { tasksRoot } = {}) {
+  const base = tasksRoot ?? 'docs/tasks';
+  if (!safeRoot(base)) throw new Error('Unsafe tasks root.');
   if (!identifier(sessionId)) throw new Error('Provide the actual Claude session ID.');
   const normalized = typeof taskPath === 'string' ? taskPath.replaceAll('\\', '/') : '';
-  if (!/^docs\/tasks\/[a-z0-9][a-z0-9-]*$/.test(normalized)) throw new Error('Use docs/tasks/<task-id> inside this checkout.');
+  if (!normalized.startsWith(base + '/') || !/^[a-z0-9][a-z0-9-]*$/.test(normalized.slice(base.length + 1))) {
+    throw new Error('Use ' + base + '/<task-id> inside this checkout.');
+  }
   const taskDir = directory(root, normalized, false);
   if (!taskDir) throw new Error('Task record does not exist.');
   const task = readJson(join(taskDir, 'task.json'));

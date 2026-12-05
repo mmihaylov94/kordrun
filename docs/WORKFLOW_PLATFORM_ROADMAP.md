@@ -1,7 +1,7 @@
 # Workflow platform roadmap
 
 Updated: 2026-12-05.
-Status: steps 1 and 2 closed for progression. The remaining support limitations have explicit follow-up gates below; they are not reported as fixed or verified. Step 3: contract designed; the loader slice of step 5 is implemented, but no workflow tool consumes the configuration yet. Step 4 complete: the public `mmihaylov94/kordrun` repository contains the verified extraction and local package; main protection is active. Owner-authorized bootstrap now makes task/bug workflows installable at user level; see [USER_WORKFLOWS.md](USER_WORKFLOWS.md). Next: migrate consumers to the step 5 configuration loader and finish the remaining generalization. The project config name is `kordrun.config.json`. npm publication is not planned.
+Status: steps 1 and 2 closed for progression. The remaining support limitations have explicit follow-up gates below; they are not reported as fixed or verified. Step 3: contract designed; the loader slice of step 5 is implemented, and plugin task startup and resume now consume it. Step 4 complete: the public `mmihaylov94/kordrun` repository contains the verified extraction and local package; main protection is active. Owner-authorized bootstrap now makes task/bug workflows installable at user level; see [USER_WORKFLOWS.md](USER_WORKFLOWS.md). Next: migrate the remaining consumers to the step 5 configuration loader and finish the generalization. The project config name is `kordrun.config.json`. npm publication is not planned.
 
 This roadmap covers the development workflows, their distribution across projects, and centralized audit logging. It does not change the Dayflow app's release scope. The current foundation is merged through [PR #9](https://github.com/mmihaylov94/dayflow/pull/9): feature and bug workflows, role-specific agents, token capture, coordinator attribution, and the task audit recorder.
 
@@ -29,7 +29,7 @@ Items below retain their original order; progress is noted inline. Preserve the 
 
    Separate common workflow rules from project-specific settings: project identity, repository, default branch, task-record location, build/test commands, documentation paths, required CI checks, manual acceptance requirements, model profiles and concurrency limits. Define precedence between shared defaults, project settings and explicit task instructions.
 
-   *Design recorded 2026-12-05.* The [configuration contract](WORKFLOW_CONFIG_CONTRACT.md), its schema, inactive examples and validation cases are the design. The step 5 loader slice now implements it ([CONFIG_LOADER.md](CONFIG_LOADER.md)), but no launcher, recorder, validator, skill or CI check reads a project configuration file yet, and no active project file exists. Consumer migration belongs to step 5. Task audit: [2026-12-05-reusable-config-contract](https://github.com/mmihaylov94/dayflow/tree/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/).
+   *Design recorded 2026-12-05.* The [configuration contract](WORKFLOW_CONFIG_CONTRACT.md), its schema, inactive examples and validation cases are the design. The step 5 loader slice now implements it ([CONFIG_LOADER.md](CONFIG_LOADER.md)), and the plugin runtime's task startup and resume read a committed project file. No validator, test or CI skill or CI check does, and no active project file exists in this repository or Dayflow. Remaining consumer migration belongs to step 5. Task audit: [2026-12-05-reusable-config-contract](https://github.com/mmihaylov94/dayflow/tree/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/).
 
 4. **Create the dedicated repository. — Completed 2026-12-05**
 
@@ -39,7 +39,11 @@ Items below retain their original order; progress is noted inline. Preserve the 
 
    Remove Dayflow-specific names, paths, environment variables, service names and assumptions from the shared code. Move Kotlin/Gradle/Android requirements into the Dayflow configuration. Support different build systems through explicit project commands. Keep Claude as the first supported agent runtime; other providers can follow later.
 
-   *Progress (loader slice).* Delivered: strict JSON parsing, schema validation, merge of shared defaults, project file, explicit machine-local inputs and task overrides, cross-field rules, safe resolution metadata and a command-selection helper, with committed tests intended for Linux and Windows CI. Not delivered: launcher, task recorder, fingerprint root, validator profiles and test/CI skill migration; an active Dayflow `kordrun.config.json`; `config-resolution` audit records and raw launch-argument recording; the machine-local file format; shell rendering; the `dayflow-*` and `DAYFLOW_*` rename; Dayflow resolution-equality checks (validation cases E-01 to E-10).
+   *Progress (loader slice).* Delivered: strict JSON parsing, schema validation, merge of shared defaults, project file, explicit machine-local inputs and task overrides, cross-field rules, safe resolution metadata and a command-selection helper, with committed tests intended for Linux and Windows CI.
+
+   *Progress (startup and resume slice).* Delivered in the plugin runtime: configured remote, default and protected branches, new-task base, branch prefixes, task root and scratch directory for `start`; validation of the target base/branch configuration in a temporary worktree, with a refusal when its enforced settings differ from the checkout; immutable `config-resolution` records and raw launch arguments in `task.json`; re-resolution on every resume, with historical-task adoption; custom task root in bind, record, report, hook capture and the fingerprint exclusion; the loader, defaults and schema in the installed plugin artifact; and a coordinator summary of enforced settings, guidance and values that are not applied ([CONFIG_LOADER.md](CONFIG_LOADER.md)). Tests: `tests/config-runtime.test.mjs`; hosted CI results belong to the pull request.
+
+   *Not delivered.* Validator profiles, the test/CI skills and the legacy start-task CLI; execution and shell rendering of configured commands; CI readiness; applying configured model, effort or `max_turns` to dispatches; recording user-instruction overrides; machine-local inputs and file format (A-03 deferred); the `.dayflow/agent-audit` store and the `dayflow-*` and `DAYFLOW_*` rename; an active Dayflow `kordrun.config.json` and its resolution-equality checks (E-01 to E-10).
 
 6. **Package the Claude workflows.**
 
@@ -107,4 +111,4 @@ The configuration design in step 3 must keep machine-local installation/settings
 - [Task audit recording and verification reuse](WORKFLOW_AUDIT_RECORDS.md)
 - [Agent execution and token audit](AGENT_AUDIT.md)
 - [Latest workflow improvement audit](https://github.com/mmihaylov94/dayflow/blob/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-04-workflow-audit-efficiency/verification.md)
-- [Workflow project configuration contract](WORKFLOW_CONFIG_CONTRACT.md) and [configuration loader](CONFIG_LOADER.md) (loader implemented; consumers not migrated)
+- [Workflow project configuration contract](WORKFLOW_CONFIG_CONTRACT.md) and [configuration loader](CONFIG_LOADER.md) (loader implemented; consumed by task startup and resume only)

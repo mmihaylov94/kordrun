@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sequence": 9,
+  "recorded_at": "2026-12-05T15:37:11.088Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "implement",
+    "next_action": "Dispatch I1, I2 and T1 in parallel against the frozen interfaces in plan §6.",
+    "open_items": [
+      "Implement I1 (runtime/start/project-context)",
+      "Implement I2 (recorder/report/bind/fingerprint/packaging)",
+      "Write tests T1",
+      "Stable verification wave: checks, independent review, docs draft",
+      "Docs apply",
+      "Commit, push, PR, CI"
+    ],
+    "summary": "Plan revision 2 accepted (plan.md). User answered C1/C2; all critique findings accepted (decisions.md D-02)."
+  },
+  "evidence": null
+}

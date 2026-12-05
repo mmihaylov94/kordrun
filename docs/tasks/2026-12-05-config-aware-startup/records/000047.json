@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "sequence": 47,
+  "recorded_at": "2026-12-05T17:22:43.926Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D022",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "ac6b821b5b5864ede",
+    "profile": {
+      "model": "sonnet",
+      "effort": "high"
+    },
+    "phase": "repair",
+    "group": "G12",
+    "dependencies": [
+      "D021"
+    ],
+    "ownership": [
+      "tests/config-runtime.test.mjs"
+    ],
+    "snapshot": "WRITING (test-only fix on e75296b1)",
+    "prompt_path": "agents/022-test-writer-round2-run-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/022-test-writer-round2-run-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "dc2d49a74d5b0d2b2b7ceeb26a585949c33d53c58e0395369485993c815512e5"
+  }
+}

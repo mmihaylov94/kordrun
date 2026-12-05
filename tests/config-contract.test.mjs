@@ -442,7 +442,7 @@ test('AC-16 / AC-18 package.json ships the defaults, runs the new tests and stay
   assert.ok(pkg.files.includes('tools/workflow/config-defaults.v1.json'));
   assert.ok(pkg.files.includes('tools/workflow/*.mjs') && pkg.files.includes('docs/workflow-config/'));
   const tests = pkg.scripts.test.split(/\s+/);
-  for (const file of ['tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs', 'tests/package.test.mjs', 'tests/plugin.test.mjs']) assert.ok(tests.includes(file), file);
+  for (const file of ['tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs', 'tests/config-runtime.test.mjs', 'tests/package.test.mjs', 'tests/plugin.test.mjs']) assert.ok(tests.includes(file), file);
   assert.match(pkg.scripts.check, /npm run validate/);
   assert.match(pkg.scripts.check, /npm test/);
   assert.ok(existsSync(join(REPO, 'tools/workflow/config-defaults.v1.json')));
@@ -454,10 +454,17 @@ test('AC-17 no active kordrun.config.json exists in the Kordrun repository', () 
   assert.ok(!readdirSync(join(REPO, 'plugin')).includes('kordrun.config.json'));
 });
 
-test('AC-17 / D-a the plugin artifact still has no loader module, defaults or schema', t => {
+test('AC-17 / D-a the plugin artifact ships the loader, defaults, schema and version metadata but no configuration or task audits', t => {
   const dir = tempDir(t, 'kordrun-config-plugin-');
   const built = buildPlugin({ output: join(dir, 'artifact') });
   const names = Object.keys(verifyPlugin(built.destination).files);
   assert.ok(names.length > 5);
-  for (const name of names) assert.doesNotMatch(name, /config-(?:loader|json|schema|defaults)|kordrun\.config|project-config/, name);
+  for (const name of ['tools/workflow/config-loader.mjs', 'tools/workflow/config-schema.mjs', 'tools/workflow/config-json.mjs', 'tools/workflow/project-context.mjs',
+    'tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json', 'package.json']) assert.ok(names.includes(name), name + ' is in the artifact');
+  for (const name of names) {
+    assert.doesNotMatch(name, /(?:^|\/)kordrun\.config\.json$/, name);
+    assert.doesNotMatch(name, /(?:^|\/)docs\/tasks(?:\/|$)/, name);
+  }
+  const metadata = JSON.parse(readFileSync(join(built.destination, 'package.json'), 'utf8'));
+  assert.deepEqual(metadata, { name: 'kordrun', version: JSON.parse(read('package.json')).version, private: true });
 });

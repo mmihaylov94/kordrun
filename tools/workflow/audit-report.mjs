@@ -20,7 +20,23 @@ const sumDuration = values => {
 const text = value => typeof value === 'string' && value.length ? value : null;
 const millis = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
 const unique = values => [...new Set(values.filter(value => value !== null && value !== undefined))].sort();
-const safeTask = value => typeof value === 'string' && /^docs\/tasks\/[a-z0-9][a-z0-9-]*$/.test(value);
+const DEFAULT_TASKS_ROOT = 'docs/tasks';
+// Generic safe relative path for saved bindings/snapshots: any root, last segment a lowercase task directory.
+const safeRelative = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\\:\0-\x1f]/.test(value) &&
+  value.split('/').every(part => part && part !== '.' && part !== '..' && !/[. ]$/.test(part));
+const safeTask = value => safeRelative(value) && value.includes('/') && /^[a-z0-9][a-z0-9-]*$/.test(value.slice(value.lastIndexOf('/') + 1));
+function tasksRootOf(tasksRoot) {
+  const base = tasksRoot ?? DEFAULT_TASKS_ROOT;
+  if (!safeRelative(base)) throw new Error('Unsafe tasks root.');
+  return base;
+}
+// A requested task must sit directly under the configured tasks root.
+function requireTask(taskPath, tasksRoot) {
+  const base = tasksRootOf(tasksRoot);
+  if (!safeTask(taskPath) || taskPath.slice(0, taskPath.lastIndexOf('/')) !== base) {
+    throw new Error('Use a repository-relative ' + base + '/<task-id> path.');
+  }
+}
 const iso = value => new Date(value).toISOString();
 const sumKnown = values => {
   const known = values.map(finiteCount).filter(value => value !== null);
@@ -154,8 +170,8 @@ function rowFor(taskPath, sessionId, agentId, scope, querySource, events) {
 const isCoordinatorSource = source => source === 'sdk' || source === 'repl_main_thread' || source?.startsWith('repl_main_thread:') === true;
 
 /** Pure aggregation. Binding is explicit; never infer task or agent ownership by time. */
-export function aggregate(events, bindings, { taskPath, now = new Date() } = {}) {
-  if (taskPath !== undefined && !safeTask(taskPath)) throw new Error('Use a repository-relative docs/tasks/<task-id> path.');
+export function aggregate(events, bindings, { taskPath, now = new Date(), tasksRoot } = {}) {
+  if (taskPath !== undefined) requireTask(taskPath, tasksRoot);
   const generatedAt = new Date(now).toISOString();
   const bySession = new Map();
   for (const binding of bindings) {
@@ -487,11 +503,11 @@ export function followUpWindow(events, round, now = new Date()) {
   } };
 }
 
-export function exportReport(root, taskPath, { all = false, now, dataDir, followUp } = {}) {
+export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot } = {}) {
   if (followUp && all) throw new Error('Follow-up export needs one task, not --all.');
   if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
   if (!all) {
-    if (!safeTask(taskPath)) throw new Error('Use a repository-relative docs/tasks/<task-id> path.');
+    requireTask(taskPath, tasksRoot);
     const taskDirectory = directoryWithin(root, taskPath);
     const taskFile = join(taskDirectory, 'task.json');
     if (!existsSync(taskFile) || !lstatSync(taskFile).isFile() || lstatSync(taskFile).isSymbolicLink()) {
@@ -502,12 +518,12 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
   const sources = collectSources(root, { dataDir });
   let { events, bindings } = sources;
   const { excluded } = sources;
-  const window = followUp ? followUpWindow(events, readFollowUp(root, taskPath, followUp), now) : null;
+  const window = followUp ? followUpWindow(events, readFollowUp(root, taskPath, followUp, { tasksRoot }), now) : null;
   if (window) {
     events = window.events;
     bindings = bindings.filter(binding => binding.task_path === taskPath && window.sessions.has(binding.session_id));
   }
-  let report = aggregate(events, bindings, { taskPath: all ? undefined : taskPath, now });
+  let report = aggregate(events, bindings, { taskPath: all ? undefined : taskPath, now, tasksRoot });
   const foreign = excluded.foreign_root_sessions.filter(sessionId =>
     all || bindings.some(binding => binding.session_id === sessionId && binding.task_path === taskPath));
   if (foreign.length) {
@@ -654,11 +670,12 @@ export function aggregateSaved(snapshots, { now = new Date() } = {}) {
   return result;
 }
 
-export function exportSaved(root, { now } = {}) {
-  const tasksDirectory = directoryWithin(root, 'docs/tasks');
+export function exportSaved(root, { now, tasksRoot } = {}) {
+  const base = tasksRootOf(tasksRoot);
+  const tasksDirectory = directoryWithin(root, base);
   const snapshots = [];
   for (const entry of readdirSync(tasksDirectory, { withFileTypes: true })) {
-    const taskPath = 'docs/tasks/' + entry.name;
+    const taskPath = base + '/' + entry.name;
     if (!safeTask(taskPath)) continue;
     if (entry.isSymbolicLink()) throw new Error('Saved task directories must not be links.');
     if (!entry.isDirectory()) continue;
@@ -681,7 +698,7 @@ export function exportSaved(root, { now } = {}) {
   return { report, output };
 }
 
-export function main(argv = process.argv.slice(2), root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')) {
+export function main(argv = process.argv.slice(2), root = resolve(dirname(fileURLToPath(import.meta.url)), '../..'), { tasksRoot } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     all: { type: 'boolean' }, saved: { type: 'boolean' }, 'follow-up': { type: 'string' }, help: { type: 'boolean' },
   } });
@@ -696,8 +713,8 @@ export function main(argv = process.argv.slice(2), root = resolve(dirname(fileUR
   const env = process.env;
   const dataDir = env.DAYFLOW_AUDIT_HOME ? (isAbsolute(env.DAYFLOW_AUDIT_HOME) ? env.DAYFLOW_AUDIT_HOME : undefined)
     : env.DAYFLOW_REQUIRE_OVERRIDES === '1' ? undefined : defaultDataDir({ env });
-  const { report, output, preserved } = values.saved ? exportSaved(root)
-    : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'] });
+  const { report, output, preserved } = values.saved ? exportSaved(root, { tasksRoot })
+    : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'], tasksRoot });
   if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');
   console.log('Audit snapshot: ' + output + '\nObserved API requests: ' + report.summary.api_request_count +
     '\nCapture: provisional; inspect coverage and warnings.');

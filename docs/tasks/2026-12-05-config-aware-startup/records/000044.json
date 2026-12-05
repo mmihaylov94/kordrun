@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "sequence": 44,
+  "recorded_at": "2026-12-05T17:13:46.400Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Coordinator runs the final scoped route while the reviewer checks the round-2 delta and the docs.",
+    "open_items": [
+      "Final scoped checks on e75296b1 (validate, workflow, plugin, config-runtime, config-contract, package)",
+      "Targeted reviewer look at round-2 code and the doc diff",
+      "Final diff inspection",
+      "Commit, push, PR, CI"
+    ],
+    "summary": "Repair round 2 and docs apply joined. Final snapshot e75296b1 (evidence/006-content.json). Delta from 59ae8ea2: docs, plugin docs/skills, config-runtime tests, plugin-runtime.mjs, project-context.mjs."
+  },
+  "evidence": null
+}
