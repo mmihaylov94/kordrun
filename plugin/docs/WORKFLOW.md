@@ -1,9 +1,16 @@
 # Shared execution protocol
 
-This bootstrap uses origin, its advertised default branch, docs/tasks/, feat/ and bug/ prefixes.
-It does not read kordrun.config.json. If that file exists, new tasks fail with a clear message;
-complete configuration consumer integration before using configurable paths or policy. Existing bootstrap tasks
-can resume with their recorded settings. Project guidance determines checks and manual acceptance.
+Without a kordrun.config.json this bootstrap uses origin, its advertised default branch, docs/tasks/,
+feat/ and bug/ prefixes, and reports "configuration not recorded". A valid kordrun.config.json at the
+repository root is resolved by the runtime for prepare, start, resume, bind, record, report and
+fingerprint. It enforces the remote, default and protected branches, new-task base, branch prefixes,
+tasks.root and tasks.scratch_dir, and each task records immutable config-resolution evidence. An
+invalid file stops any of those commands with its diagnostics; there is never a fallback to bootstrap
+defaults. prepare, start, resume and bind, and record for a configured task, also require the file to be
+committed and unmodified (record for a bootstrap task that has not adopted configuration does not load it);
+the read-only report and fingerprint do not. Other settings are guidance only (see Configuration
+summary). Existing bootstrap tasks resume with their recorded settings. Project guidance determines
+checks and manual acceptance.
 
 ## Entry and recovery
 
@@ -20,7 +27,8 @@ command or ask the user to paste text already supplied. A command without any re
 task needs a question for the missing scope, not a second invocation. Never invoke this skill again
 or launch a nested Claude process to bootstrap it.
 
-A leading docs/tasks/<task-id> selects an existing task. Any remaining text, including subsequent
+A leading <task-dir> (docs/tasks/<task-id>, or <tasks.root>/<task-id> in a configured repository)
+selects an existing task. Any remaining text, including subsequent
 lines, is follow-up scope for that task. Validate its branch/workflow with runtime resume, save the
 exact new user message in the next numbered follow-up folder and use FOLLOW_UP.md for bounded
 new instructions (read that file directly; do not recursively invoke another skill). A bare task path
@@ -39,24 +47,77 @@ current request, project instructions or audit. No global memory/permission sett
 
 Resolve <plugin-root> from the invoking skill's substituted CLAUDE_PLUGIN_ROOT. Run packaged tools
 by absolute path from the consuming project, never a project-relative tools/workflow path.
-Use runtime prepare to ensure the two scratch paths are locally Git-ignored. This only appends
-owned entries to Git's local exclude file; it does not change committed project configuration.
-Save the exact prompt in .kordrun/prompt.md. Invoke runtime start <slug> --prompt-file <file>
+Run runtime prepare before saving the prompt or starting. It prints {configured, scratch_dir,
+store_dir}; save the exact prompt and any recorder input under the reported scratch_dir. A configured
+scratch_dir must already be Git-ignored (the loader checks it), so prepare creates it and writes no
+exclude. Without configuration the fallback is .kordrun/, which prepare adds, with the .dayflow/
+binding store, to Git's local exclude file; a prompt saved there before prepare makes start report a
+dirty tree. It never changes committed project configuration.
+Invoke runtime start <slug> --prompt-file <file>
 --workflow feature|bug, forwarding explicit --branch/--base safely as separate arguments.
 No --branch means a new branch. Existing named branches are reused with fetch/fast-forward only.
 No stash, reset, forced switch, default-branch work or inferred branch reuse. Concurrent work uses
 a separate worktree. A conflicting occupied branch is a blocker.
 
+In a configured repository start takes the remote, default and protected branches, new-task base and
+prefixes from the configuration. It refuses a base/branch that adds or removes kordrun.config.json,
+and one whose enforced settings or project.id differ from the checkout's, even when the file would
+otherwise validate; start from a checkout of that commit instead. Otherwise the target configuration
+is validated in a temporary detached worktree outside the repository (a full checkout that runs the
+repository's post-checkout hook and filters). Only while its path is still a real directory inside
+this run's temporary parent is it removed, with `git worktree remove --force`; a link or outside path
+is never removed through. If that removal fails, only this run's own worktree directory and its single
+administrative entry are removed, after ownership is verified; there is no `git worktree prune` and
+no repository-wide sweep. Its path is scrubbed from all output, task records
+and evidence, with one exception. If anything of ours remains or cannot be checked, start fails before
+the switch (exit non-zero, nothing checked out, no task files, no records). The output keeps the
+original validation outcome and prints the exact paths with narrowly scoped recovery commands; for a
+link it says to remove only the link itself first. A hook or filter failure at that step refuses
+start with nothing checked out. A failure after the real
+switch writes no task files, rewinds nothing and prints the "stopped after switching" output with the
+exact state and manual commands. task.json is written last, so a directory without it, or a
+configured one without a config-resolution record, is incomplete and never treated as initialized.
+
 For an existing task use runtime resume <task-dir> --workflow feature|bug. It verifies the recorded
-branch, workflow, runtime and audit integrity. Resume the next unfinished phase, not a new task.
+branch, workflow, runtime and audit integrity; --base and --branch are rejected. Resume the next
+unfinished phase, not a new task.
+
+Resume re-resolves configuration every time, including on follow-up entry. Unchanged: nothing is
+appended. A committed change to the project file or the shared-defaults label appends a
+config-resolution record naming the changed sources. It stops on invalid or missing configuration, an
+uncommitted edit of kordrun.config.json, a changed project.id, a fixed branch/base/workflow conflict
+("start a new task"), an edited task.json ("task.json is immutable; restore it from git") and a task
+outside tasks.root. A configured task never resumes unconfigured. A historical task in a repository
+that later adds configuration adopts it at that resume; the earlier period stays "configuration not
+recorded", with no backfill. bind and record stop with "configuration changed since the last
+resolution; run runtime resume <task> first" until resume has appended.
 Bind the actual substituted Claude session with runtime bind <task-dir> --session <actual-id>
 before delegation. Never invent a session ID. This opts only that session into lifecycle capture.
 Registration uses an existing compatible collector store when available; no receiver/service is
 installed or started. Missing telemetry remains unavailable. Runtime report exports observed data.
 
+### Configuration summary
+
+start and resume print a `configuration` member built from the resolved effective settings, never the
+raw file and with no absolute path. Read it before delegating.
+
+- `enforced`: remote, default_branch, protected_branches, new_task_base, branch_prefixes, tasks_root,
+  scratch_dir. The runtime applies these.
+- `guidance`: commands (IDs, argv, cwd; never executed), verification rules, required CI checks,
+  manual acceptance, docs, concurrency, delivery mode. Follow them on top of project instructions; they
+  never relax a shared gate, and the runtime neither enforces nor executes them.
+- `profiles`: each configured model, effort or max_turns that differs from the installed agent
+  definition, marked "not applied; installed value used". Dispatch with the installed profile. Record
+  requested_* only for values the dispatch actually sent, and never claim a listed value was applied.
+  For a configured task the hook records configured_* from the latest verified config-resolution record,
+  or null when it cannot be read; observed_* is unchanged.
+- `unmigrated`: what the configuration does not yet control (see docs/CONFIG_LOADER.md, Not delivered).
+- `notes`: for example a platform that differs from the latest record (reported, not recorded) and
+  "launch arguments not recorded; --base/reuse consistency not verifiable" for adopted tasks.
+
 ## Audit and scheduling
 
-Read AUDIT.md for record schemas. The coordinator is the sole audit writer. Use runtime record (with --adopt-legacy on the first record to preserve the launcher status) for
+Read AUDIT.md for record schemas. The coordinator is the sole audit writer. Use runtime record (with --adopt-legacy on the first record to preserve the handwritten launcher status of an unconfigured bootstrap task; configured tasks start with generated views) for
 machine-timestamped dispatch, result, checkpoint and delivery events. Save each exact initial/resumed
 brief and actual report once; link rather than duplicate. Keep original prompts, numbered plan
 revisions, actual questions/options/answers, decisions, findings and verification under docs/tasks/.

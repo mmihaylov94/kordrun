@@ -321,14 +321,43 @@ Deviations from the oracle text:
 - **K-03**: a credential-shaped value in a task override is redacted in the output but produces no warning.
 - **T-10** "use five agents" uses the example (c) and X-07 cap text (`lower the request, or change the shared defaults through review`); the "reviewed change to shared defaults" wording is on `task.unknown-field`.
 
+### Coverage by the startup and resume tests
+
+`tests/config-runtime.test.mjs` (titles carry RT IDs) covers these cases for the plugin runtime, on isolated temporary repositories. This records coverage only and claims no CI result.
+
+| Cases | Covered by |
+| --- | --- |
+| L-03 | RT-22: resume rejects `--base` and `--branch` and refuses a different branch |
+| L-04 (record and resume part) | RT-14 and the RT-18 root case: the exact "record is outside tasks.root" text |
+| L-05 | RT-18: "configuration not recorded", adoption from the resume onward, no backfill |
+| L-06 | RT-10 (unchanged), RT-11 (changed, appended with the changed sources), RT-12 (invalid or removed), RT-13 (fixed-field conflicts) |
+| A-01, A-06 | RT-01, RT-16, RT-17: record shape, hashed evidence, warnings in the evidence |
+| A-05 | RT-05, RT-12: a failed resolution writes nothing |
+| A-04 (`configured_*` only) | RT-24: the hook reads the latest verified record |
+| A-07 (migrated consumers) | `workflow.test.mjs` passes unchanged |
+| RT-21 | `tests/plugin.test.mjs`: bootstrap compatibility of the installed launcher (refusal texts, `launch_arguments` present, no `root` in start output) |
+| AT-06 (part) | RT-01 to RT-15, RT-18 and RT-22. Launch arguments are verified, but only for startup and resume. |
+
+Deviations from the oracle text and plan:
+
+- **A-05** is read as "diagnostics printed, no record". Failures are not recorded.
+- **A-01/A-06** evidence holds the loader's `resolution` and `warnings` only. `applied_overrides` has launch-argument entries and no user-instruction entries.
+- **L-06** appends only for the project file or the shared label; a platform difference is a summary note.
+- **L-03 / task identity**: an edited `task.json` is a hard stop ("task.json is immutable; restore it from git").
+- **Start is stricter than RT-07(c)** (implementer deviation accepted in decision D-05 of the task audit): a target whose enforced settings or `project.id` differ from the checkout is refused before the switch, even if its file is valid.
+
+Limitation: the loader's task-layer diagnostics at start are normally pre-empted by runtime refusals (`planTask` and the enforced-setting check). Only invalid-target cases reach the worktree diagnostics.
+
+Limitation: the F001 cleanup-failure tests (`tests/config-runtime.test.mjs`) use simulated faults. Real Windows file-lock behaviour of the temporary worktree cleanup is untested.
+
 Named deferrals (not covered, not delivered):
 
 | Cases | Deferred to |
 | --- | --- |
 | C-05, C-06, C-07 and C-07b (real shell), C-13 (shell part), C-15, G-03 (rendering) | shell rendering and real-shell probes (AT-07, AT-08); the loader renders nothing |
-| C-12 serialization, V-07 equality, T-07 `requested_*`, A-04 `requested_*` and `observed_*`, A-07 per-migration | consumer migration |
-| T-08 task-end text, L-03 | launcher migration |
-| L-04 record and resume part, L-05, L-06, A-01/A-03/A-05/A-06 record writing | resume and `config-resolution` audit records (not written by the loader) |
+| C-12 serialization, V-07 equality, T-07 `requested_*`, A-04 `requested_*` and `observed_*`, A-07 for the remaining consumers | remaining consumer migration |
+| T-08 task-end text | launcher migration |
+| A-03 | machine-local inputs (none are passed; `effective.machine` is null) |
 | M-01 to M-04 "old names read after rename" | the `DAYFLOW_*` rename (not done) |
 | Q-01 to Q-11 | CI readiness evaluator (AT-10) |
 | E-01 to E-10 | Dayflow migration; needs the Dayflow repository |

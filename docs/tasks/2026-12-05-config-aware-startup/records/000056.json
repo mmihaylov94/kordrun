@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "sequence": 56,
+  "recorded_at": "2026-12-05T18:26:09.759Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D025",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "ac6b821b5b5864ede",
+    "profile": {
+      "model": "sonnet",
+      "effort": "high"
+    },
+    "phase": "follow-up-verify",
+    "group": "F001-G3",
+    "dependencies": [
+      "D024"
+    ],
+    "ownership": [
+      "tests/config-runtime.test.mjs",
+      "tests/runtime-fixtures.mjs"
+    ],
+    "snapshot": "48345a8bed5495e7cc0241a812485e4e8b4e4ec0952a2c19922285f93f5448a3 (frozen production code)",
+    "prompt_path": "follow-ups/F001/agents/025-test-writer-green-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/025-test-writer-green-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "ac5d02d21cf8fe30fe0a5ce37f02ff66c30cc2f25efc50ff184930842ab27105"
+  }
+}

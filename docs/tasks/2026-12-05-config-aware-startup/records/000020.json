@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 20,
+  "recorded_at": "2026-12-05T16:37:59.689Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Run the full check (coordinator, sole runner) while the reviewer and the docs drafter work read-only on the same snapshot.",
+    "open_items": [
+      "Full npm run check on frozen snapshot",
+      "Independent code review",
+      "Documentation draft (read-only)",
+      "Docs apply and final diff",
+      "Commit, push, PR, CI"
+    ],
+    "summary": "Writers joined; integrated scoped suites pass (agents/009). Non-audit writes frozen; manifest evidence/001-content.json (fingerprint 7eacc0eb)."
+  },
+  "evidence": null
+}

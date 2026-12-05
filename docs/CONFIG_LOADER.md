@@ -1,6 +1,6 @@
 # Configuration loader
 
-Status: **loader API implemented; consumers not migrated.** `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` according to the [contract](WORKFLOW_CONFIG_CONTRACT.md) (schema version 1). No launcher, bootstrap, task recorder, skill or CI-readiness logic calls it. The bootstrap still refuses an active `kordrun.config.json`. The loader is not part of the installed plugin artifact.
+Status: **loader API implemented; consumed by plugin task startup and resume only.** `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` according to the [contract](WORKFLOW_CONFIG_CONTRACT.md) (schema version 1). Its only runtime caller is `tools/workflow/project-context.mjs`, which the plugin runtime uses; the loader, `config-json.mjs`, `config-schema.mjs`, the defaults, the schema and a generated `package.json` are in the installed plugin artifact. No validator, test or CI skill, or CI-readiness logic calls it, and this repository has no active `kordrun.config.json`.
 
 Files, all in `tools/workflow/`: `config-loader.mjs` (API), `config-json.mjs` (strict JSON parser), `config-schema.mjs` (schema subset validator and path rules) and `config-defaults.v1.json` (shared defaults). The schema is `docs/workflow-config/project-config.v1.schema.json`. The package has no dependencies.
 
@@ -109,9 +109,23 @@ The loader reads no machine-local file and no environment variable on its own. T
 
 Precedence per value: flag, environment, file, default. Values must be absolute native paths for the loaded platform; `~` and variables are not expanded. `null`, non-strings, duplicate file pointers and malformed entries are errors. A file entry outside `/machine/` is `machine.layer-forbidden`. Values from the default tier appear only in `resolution.sources`.
 
+## Consumed by the plugin runtime
+
+The runtime passes the consuming repository's root (never the plugin directory) and `platformFromNode(process.platform)`. It passes no machine-local input, so `effective.machine` is null.
+
+- `prepare`, `start`, `resume`, `bind`, `record`, `report` and `fingerprint` load the project file. An absent file means the bootstrap policy. An invalid file stops the command with the diagnostics and `warning:` lines, and there is no fallback. `prepare`, `start`, `resume` and `bind`, and `record` for a configured task, also require the file to be tracked and unmodified; the read-only `report` and `fingerprint` do not. `record` for a bootstrap task that has not adopted configuration does not load the file.
+- `start` uses `repository.remote`, `default_branch`, `protected_branches`, `tasks.new_task.base`, `tasks.branch_prefixes`, `tasks.root` and `tasks.scratch_dir`. It validates the target base/branch configuration in a temporary detached worktree before switching. A hook or filter failure at that step refuses start with nothing checked out. Only while its path is still a real directory inside this run's temporary parent is the worktree removed, with `git worktree remove --force` (never through a link); on failure only this run's own directory and administrative entry are removed, after ownership is verified (no `git worktree prune`). If anything remains or cannot be checked, start fails before the switch with no task files or records, and the output shows the exact paths needed for recovery. A failure during the real switch prints the "stopped after switching" output.
+- `start` is stricter than the loader alone. It refuses a target whose enforced settings (remote, default and protected branches, new-task base, prefixes, `tasks.root`, `scratch_dir`) or `project.id` differ from the checkout's, even if the target file is valid; the loader has no rule for a feature-prefix change. A target whose content differs only in unenforced settings is accepted, and the evidence hashes the target blob. In an unconfigured repository run `prepare` before `start`: it adds the `.kordrun/` exclude, so a prompt saved there earlier makes `start` report a dirty tree.
+- Each configured task keeps `launch_arguments` and `configuration` in `task.json` and immutable `config-resolution` records (evidence: `resolution` plus `warnings`; `applied_overrides` holds launch-argument entries only). Details: [audit protocol](../plugin/docs/AUDIT.md).
+- `resume` re-resolves on every call and appends only for a changed project file or shared label. A historical task adopts configuration at its first resume in a configured repository.
+- `start` and `resume` print a summary of enforced settings, guidance, profile values that are not applied and the unmigrated list ([protocol](../plugin/docs/WORKFLOW.md)).
+- The hook never runs the loader; for a configured task it reads `configured_*` from the latest verified record.
+- Coverage: `tests/config-runtime.test.mjs` (RT-01 to RT-25) and [validation cases section 18](workflow-config/VALIDATION_CASES.md).
+
 ## Known limitations
 
-- **Stale plugin text.** The shipped plugin still says the loader does not exist: `tools/workflow/plugin-runtime.mjs:2` and `:72`, and `plugin/docs/WORKFLOW.md:4-5`. They were left unchanged on purpose, because editing them changes the plugin artifact digest. The refusal itself remains correct.
+- **Schema title.** The schema title still says "consumers not migrated". A test pins it, so this document and the contract carry the status.
+- **Cleanup under Windows file locks.** The cleanup-failure paths of the temporary validation worktree are tested with simulated faults only; real Windows file-lock behaviour is untested.
 - **Symlink tests.** Creating a file symlink needs privileges on some Windows machines. The test `P-10 a file symlink leaving the repository is path.outside-repository` and the F-4 symlink-loop test skip there (EPERM); the junction and directory-link cases still run. The looping-link path is then covered by reasoning only on such a host.
 - **Git helpers.** The default adapter pins which `git` executable it starts on Windows, but git itself may still resolve its own helper programs.
 - macOS is not supported. Host case-insensitivity for the root comparison is inferred from the path separator, which is right for Windows and Linux only.
@@ -122,9 +136,11 @@ Precedence per value: flag, environment, file, default. Values must be absolute 
 
 ## Not delivered
 
-- Any consumer: launcher, bootstrap, recorder, fingerprint root, validator profiles, test and CI skills. The bootstrap refuses an active `kordrun.config.json`.
-- `config-resolution` audit records, re-resolution on resume, and recording raw launch arguments in `task.json`.
-- Machine-local file location and format; collector and Claude-executable defaults.
+- Other consumers: the legacy `start-task.mjs` CLI, validator profiles (`validate.mjs`), the test and CI skills, and execution of configured commands.
+- Applying configured model, effort or `max_turns` to dispatches. Differing values are listed as "not applied; installed value used".
+- Recording user-instruction overrides (delivery mode, profiles, caps, `extra_verification`). Only launch-argument overrides are recorded. A resolution failure prints its diagnostics and is not recorded.
+- Machine-local inputs: none are passed (A-03 is a named deferral), and the file location and format and the collector and Claude-executable defaults are undefined.
+- The `.dayflow/agent-audit` binding/event store, and the `report --all` and `--saved` output under `.dayflow/`.
 - Shell rendering of commands (PowerShell, POSIX); this loader only selects argv.
 - CI-readiness evaluation (`ci.required_checks`, validation cases Q-01 to Q-11).
 - Renaming `dayflow-*` names and `DAYFLOW_*` variables.

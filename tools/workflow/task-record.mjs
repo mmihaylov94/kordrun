@@ -2,14 +2,20 @@
 // Advisory task records. These observations do not grant publication or certify runtime/CI state.
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const MARKER = '<!-- dayflow-generated-task-record:1 -->';
 const MAX = 2 * 1024 * 1024;
 const EVIDENCE_ALGORITHM = 'sha256-utf8-lf-v1';
+const DEFAULT_TASKS_ROOT = 'docs/tasks';
+const CONFIG_SOURCES = ['kordrun.config.json', 'shared'];
+const CONFIG_KIND = 'kordrun-config-resolution';
+const MAX_RESOLUTIONS = 999;
+const resolutionPath = ordinal => 'config/' + String(ordinal).padStart(3, '0') + '-resolution.json';
+const recordName = sequence => String(sequence).padStart(6, '0') + '.json';
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const digest = value => createHash('sha256').update(value).digest('hex');
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -56,8 +62,17 @@ function file(root, relative, { missing = false } = {}) {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX) throw new Error('Audit evidence/output must be a bounded regular file.');
   return path;
 }
-function taskDirectory(root, taskPath) {
-  if (typeof taskPath !== 'string' || !/^docs\/tasks\/[a-z0-9][a-z0-9-]*$/.test(taskPath)) throw new Error('Use a repository-relative docs/tasks/<task-id>.');
+// The task directory is exactly one lowercase segment directly under the tasks root (default docs/tasks).
+function taskLocation(taskPath, tasksRoot) {
+  const base = tasksRoot ?? DEFAULT_TASKS_ROOT;
+  if (!pathOK(base)) throw new Error('Unsafe tasks root.');
+  const prefix = base + '/';
+  if (typeof taskPath !== 'string' || !taskPath.startsWith(prefix) || !/^[a-z0-9][a-z0-9-]*$/.test(taskPath.slice(prefix.length)) ||
+      !pathOK(taskPath)) throw new Error('Use a repository-relative ' + base + '/<task-id>.');
+  return { tasksRoot: base, taskId: taskPath.slice(prefix.length) };
+}
+function taskDirectory(root, taskPath, tasksRoot) {
+  taskLocation(taskPath, tasksRoot);
   const task = directory(realpathSync(root), taskPath);
   const metadata = JSON.parse(readFileSync(file(task, 'task.json'), 'utf8'));
   if (!object(metadata) || metadata.id !== taskPath.split('/').at(-1)) throw new Error('Task identity does not match its directory.');
@@ -66,11 +81,27 @@ function taskDirectory(root, taskPath) {
 function optionalText(value) { return value === undefined || value === null ? null : value; }
 function strings(value) { return value === undefined ? [] : value; }
 function validStrings(value) { return Array.isArray(value) && value.length <= 100 && value.every(item => text(item)); }
-function normalize(input) {
+// Input mode validates coordinator-supplied events; stored mode also accepts runtime-only event types.
+function normalize(input, mode = 'input') {
   if (!object(input)) throw new Error('Supply one structured audit event.');
   const type = input.type;
   let event;
-  if (type === 'dispatch') {
+  if (type === 'config-resolution') {
+    if (mode !== 'stored') throw new Error('Configuration evidence is written only by the runtime.');
+    const fields = ['type', 'phase', 'project_id', 'task_id', 'changed_sources', 'note', 'resolution_path'];
+    keys(input, fields, fields);
+    event = { type, phase: input.phase, project_id: input.project_id, task_id: input.task_id,
+      changed_sources: input.changed_sources, note: input.note, resolution_path: input.resolution_path };
+    if (!['start', 'resume'].includes(event.phase) || !text(event.project_id, 200) ||
+        typeof event.task_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,199}$/.test(event.task_id) ||
+        !Array.isArray(event.changed_sources) || event.changed_sources.some(label => !CONFIG_SOURCES.includes(label)) ||
+        new Set(event.changed_sources).size !== event.changed_sources.length ||
+        (event.note !== null && !text(event.note)) ||
+        typeof event.resolution_path !== 'string' || !/^config\/[0-9]{3}-resolution\.json$/.test(event.resolution_path)) {
+      throw new Error('Invalid configuration resolution record.');
+    }
+    event.changed_sources = [...event.changed_sources];
+  } else if (type === 'dispatch') {
     keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason'],
       ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
     event = { type, dispatch_id: input.dispatch_id, worker_id: input.worker_id, mode: input.mode, role: input.role,
@@ -121,7 +152,7 @@ function normalize(input) {
   } else throw new Error('Unknown audit event type.');
   return event;
 }
-function evidencePath(event) { return event.prompt_path ?? event.result_path ?? event.evidence_path ?? null; }
+function evidencePath(event) { return event.prompt_path ?? event.result_path ?? event.evidence_path ?? event.resolution_path ?? null; }
 function filesystemKey(path) {
   // Native realpath expands Windows 8.3 aliases; case folding is Windows-only.
   const canonical = realpathSync.native(path);
@@ -204,6 +235,8 @@ function stateFor(records) {
       state.checkpoint = event;
       state.open_items = event.open_items;
       state.reconciled = true;
+    } else if (event.type === 'config-resolution') {
+      // Provenance only: no worker, follow-up, checkpoint or delivery transition, and valid during active work.
     } else {
       if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before recording delivery.');
       if (event.state === 'ready' || event.state === 'merged') {
@@ -220,30 +253,65 @@ function stateFor(records) {
   }
   return state;
 }
-function readRecords(task) {
+function recordNames(task) {
   if (!present(join(task, 'records'))) return [];
   const folder = directory(task, 'records');
   const names = readdirSync(folder).filter(name => name !== 'legacy').sort();
   if (names.length > 10000) throw new Error('Audit record limit exceeded.');
-  const records = names.map((name, index) => {
-    if (name !== String(index + 1).padStart(6, '0') + '.json') throw new Error('Audit records must be sequential JSON files.');
-    const record = JSON.parse(readFileSync(file(task, 'records/' + name), 'utf8'));
-    keys(record, ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence'], ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence']);
-    if (record.schema_version !== 1 || record.sequence !== index + 1 || typeof record.recorded_at !== 'string' ||
-        !Number.isFinite(Date.parse(record.recorded_at)) || new Date(record.recorded_at).toISOString() !== record.recorded_at) throw new Error('Invalid stored record identity/time.');
-    record.event = normalize(record.event);
-    const actual = evidence(task, record.event);
-    if (actual === null ? record.evidence !== null : !object(record.evidence) || record.evidence.path !== actual.path || record.evidence.algorithm !== EVIDENCE_ALGORITHM || record.evidence.sha256 !== actual.sha256 || Object.keys(record.evidence).length !== 3) {
-      throw new Error('Missing or changed audit evidence for record ' + record.sequence + '. Preserve the original evidence; do not silently replace it.');
+  names.forEach((name, index) => {
+    if (name !== recordName(index + 1)) throw new Error('Audit records must be sequential JSON files.');
+  });
+  return names;
+}
+function parseRecord(task, name, sequence) {
+  const record = JSON.parse(readFileSync(file(task, 'records/' + name), 'utf8'));
+  keys(record, ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence'], ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence']);
+  if (record.schema_version !== 1 || record.sequence !== sequence || typeof record.recorded_at !== 'string' ||
+      !Number.isFinite(Date.parse(record.recorded_at)) || new Date(record.recorded_at).toISOString() !== record.recorded_at) throw new Error('Invalid stored record identity/time.');
+  record.event = normalize(record.event, 'stored');
+  if (record.event.type === 'config-resolution' && record.event.task_id !== basename(task)) {
+    throw new Error('Configuration resolution record ' + sequence + ' names a different task.');
+  }
+  return record;
+}
+function verifyEvidence(task, record) {
+  const actual = evidence(task, record.event);
+  if (actual === null ? record.evidence !== null : !object(record.evidence) || record.evidence.path !== actual.path || record.evidence.algorithm !== EVIDENCE_ALGORITHM || record.evidence.sha256 !== actual.sha256 || Object.keys(record.evidence).length !== 3) {
+    throw new Error('Missing or changed audit evidence for record ' + record.sequence + '. Preserve the original evidence; do not silently replace it.');
+  }
+}
+function readRecords(task) {
+  let resolutions = 0;
+  const records = recordNames(task).map((name, index) => {
+    const record = parseRecord(task, name, index + 1);
+    if (record.event.type === 'config-resolution' && record.event.resolution_path !== resolutionPath(++resolutions)) {
+      throw new Error('Configuration resolution record ' + record.sequence + ' must reference ' + resolutionPath(resolutions) + '.');
     }
+    verifyEvidence(task, record);
     return record;
   });
   stateFor(records);
   return records;
 }
-export function readTaskRecords(root, taskPath) { return readRecords(taskDirectory(root, taskPath)); }
-export function readFollowUp(root, taskPath, followUpId) {
-  const state = stateFor(readTaskRecords(root, taskPath));
+// Parse one verified evidence file and require one consistent project/task identity.
+function resolutionEvidence(task, record) {
+  let value;
+  try { value = JSON.parse(utf8.decode(readFileSync(file(task, record.event.resolution_path))).replace(/^\uFEFF/, '')); } catch (error) {
+    throw new Error('Configuration evidence for record ' + record.sequence + ' is not valid UTF-8 JSON.');
+  }
+  keys(value, ['schema_version', 'kind', 'resolution', 'warnings'], ['schema_version', 'kind', 'resolution', 'warnings']);
+  if (value.schema_version !== 1 || value.kind !== CONFIG_KIND || !object(value.resolution) || !Array.isArray(value.warnings)) {
+    throw new Error('Invalid configuration evidence for record ' + record.sequence + '.');
+  }
+  if (value.resolution.task_id !== record.event.task_id || value.resolution.task_id !== basename(task) ||
+      value.resolution.project_id !== record.event.project_id) {
+    throw new Error('Configuration evidence for record ' + record.sequence + ' does not match the recorded project/task identity.');
+  }
+  return { sequence: record.sequence, recorded_at: record.recorded_at, event: record.event, resolution: value.resolution, warnings: value.warnings };
+}
+export function readTaskRecords(root, taskPath, { tasksRoot } = {}) { return readRecords(taskDirectory(root, taskPath, tasksRoot)); }
+export function readFollowUp(root, taskPath, followUpId, { tasksRoot } = {}) {
+  const state = stateFor(readTaskRecords(root, taskPath, { tasksRoot }));
   const round = state.follow_ups.find(item => item.id === followUpId);
   if (!round) throw new Error('Unknown follow-up round.');
   return round;
@@ -278,16 +346,27 @@ function views(records) {
   for (const record of records) {
     const e = record.event, reference = evidencePath(e);
     let detail = e.type === 'dispatch' ? e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable')
-      : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome) : e.state;
+      : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
+        : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none') : e.state;
     ledger.push('| ' + [record.recorded_at, e.type, [e.dispatch_id, e.worker_id].filter(Boolean).join(' / ') || '—', detail].map(md).join(' | ') +
       ' ' + link('records/' + String(record.sequence).padStart(6, '0') + '.json', true) + (reference ? ' · ' + link(reference, true) : '') + ' |');
   }
   const delivery = state.delivery;
-  const stage = delivery ? (delivery.state === 'local-complete' ? 'Local work complete; not published' : 'Delivery observed: ' + delivery.state) : state.checkpoint?.stage ?? 'In progress';
-  const next = delivery ? (delivery.state === 'local-complete' ? 'Await owner review or explicit publication instructions.' :
-    'See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.') : state.checkpoint?.next_action ?? 'Collect outstanding worker results and record the next checkpoint.';
+  const resolutions = records.filter(record => record.event.type === 'config-resolution');
+  const initializedOnly = records.length > 0 && resolutions.length === records.length;
+  const stage = initializedOnly ? 'Initialized; configuration recorded'
+    : delivery ? (delivery.state === 'local-complete' ? 'Local work complete; not published' : 'Delivery observed: ' + delivery.state) : state.checkpoint?.stage ?? 'In progress';
+  const next = initializedOnly ? 'Begin the workflow from prompts/001.md.'
+    : delivery ? (delivery.state === 'local-complete' ? 'Await owner review or explicit publication instructions.' :
+      'See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.') : state.checkpoint?.next_action ?? 'Collect outstanding worker results and record the next checkpoint.';
   const status = [MARKER, '# Task status', '', 'Recorded through: ' + (last?.recorded_at ?? 'no records') + '.', '',
     'Stage: ' + md(stage), '', 'Next: ' + md(next)];
+  if (resolutions.length) {
+    const latest = resolutions.at(-1), first = resolutions[0];
+    status.push('', 'Configuration: project ' + md(latest.event.project_id) + '; ' + resolutions.length + ' recorded resolution' + (resolutions.length === 1 ? '' : 's') +
+      ', latest in record ' + latest.sequence + ' (' + latest.event.phase + '; changed: ' + md(latest.event.changed_sources.join(', ') || 'none') + '): ' +
+      link(latest.event.resolution_path) + '.' + (first.sequence > 1 ? ' Records before ' + first.sequence + ': configuration not recorded.' : ''));
+  }
   if (delivery) status.push('', 'Evidence: ' + link(delivery.evidence_path), ...(delivery.pr_url ? ['', 'PR: ' + delivery.pr_url, 'Observed head: ' + delivery.head_sha] : []));
   else if (state.checkpoint?.summary) status.push('', md(state.checkpoint.summary));
   if (!state.reconciled) status.push('', 'Historical open items (not reconciled at delivery); inspect the evidence and PR:');
@@ -325,12 +404,12 @@ function writeViews(task, records, targets) {
   }
   return output;
 }
-export function renderTask(root, taskPath, { adoptLegacy = false } = {}) {
-  const task = taskDirectory(root, taskPath), records = readRecords(task);
+export function renderTask(root, taskPath, { adoptLegacy = false, tasksRoot } = {}) {
+  const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
   return { records, ...writeViews(task, records, viewTargets(task, adoptLegacy)) };
 }
-export function recordTask(root, taskPath, input, { adoptLegacy = false } = {}) {
-  const task = taskDirectory(root, taskPath), records = readRecords(task), event = normalize(input);
+export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRoot } = {}) {
+  const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task), event = normalize(input);
   if (event.type === 'delivery' && !Object.hasOwn(event, 'open_items')) {
     throw new Error('New delivery records require explicit open_items; use [] only when no gates remain.');
   }
@@ -338,23 +417,166 @@ export function recordTask(root, taskPath, input, { adoptLegacy = false } = {}) 
   stateFor([...records, record]);
   const targets = viewTargets(task, adoptLegacy);
   directory(task, 'records', true);
-  writeFileSync(join(task, 'records', String(record.sequence).padStart(6, '0') + '.json'), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+  writeFileSync(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
   records.push(record);
   // If a generated view write is interrupted, --render rebuilds from the durable record.
   return { record, records, ...writeViews(task, records, targets) };
 }
-export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
+
+// ---------------------------------------------------------------------------------------------------------
+// Configuration provenance. Written by the runtime only; `record --input` rejects this event type.
+
+function escapedForms(path) {
+  return [...new Set([path, path.replaceAll('\\', '/')])].filter(Boolean).map(form => JSON.stringify(form).slice(1, -1));
+}
+// Serialize the evidence and refuse obvious leaks: raw config, machine values or this checkout's absolute path.
+function resolutionText(root, taskId, resolution, warnings) {
+  if (!object(resolution) || !Array.isArray(warnings)) throw new Error('Configuration evidence needs the loader resolution and its warnings.');
+  if (Object.hasOwn(resolution, 'config')) throw new Error('Configuration evidence must not contain the raw configuration.');
+  if (resolution.task_id !== taskId) throw new Error('Configuration resolution names a different task.');
+  if (!text(resolution.project_id, 200)) throw new Error('Configuration resolution has no project ID.');
+  const machine = resolution.effective?.machine;
+  if (object(machine) && Object.values(machine).some(value => value !== null && value !== '<redacted>')) {
+    throw new Error('Configuration evidence must not contain machine-local values.');
+  }
+  const content = JSON.stringify({ schema_version: 1, kind: CONFIG_KIND, resolution, warnings }, null, 2) + '\n';
+  const roots = new Set([root, realpathSync(root), realpathSync.native(root)]);
+  if ([...roots].flatMap(escapedForms).some(form => form.length > 1 && content.includes(form))) {
+    throw new Error('Configuration evidence must not contain absolute repository paths.');
+  }
+  return content;
+}
+function configEvent(phase, projectId, taskId, changedSources, note, ordinal) {
+  if (!Array.isArray(changedSources) || changedSources.some(label => !CONFIG_SOURCES.includes(label))) {
+    throw new Error('Changed configuration sources are limited to ' + CONFIG_SOURCES.join(' and ') + '.');
+  }
+  if (ordinal > MAX_RESOLUTIONS) throw new Error('Configuration resolution limit exceeded.');
+  return normalize({ type: 'config-resolution', phase, project_id: projectId, task_id: taskId,
+    changed_sources: CONFIG_SOURCES.filter(label => changedSources.includes(label)), note: note ?? null, resolution_path: resolutionPath(ordinal) }, 'stored');
+}
+function scrub(error, root) {
+  if (error && typeof error.message === 'string') {
+    for (const path of new Set([realpathSync.native(root), realpathSync(root), resolve(root)])) error.message = error.message.replaceAll(path, '<repository>');
+  }
+  return error;
+}
+
+/**
+ * Create a configured task. The directory is created exclusively; task.json is written last as the commit
+ * point. On failure only the files and directories this call created are removed.
+ */
+export function initializeTask(root, taskPath, { taskBytes, prompt, resolution, warnings = [], tasksRoot } = {}) {
+  const location = taskLocation(taskPath, tasksRoot);
+  const { taskId } = location;
+  if (typeof taskBytes !== 'string' && !Buffer.isBuffer(taskBytes)) throw new Error('Supply the proposed task.json bytes.');
+  if (typeof prompt !== 'string') throw new Error('Supply the initial prompt text.');
+  let metadata;
+  try { metadata = JSON.parse(utf8.decode(Buffer.from(taskBytes))); } catch { throw new Error('Proposed task.json must be UTF-8 JSON.'); }
+  if (!object(metadata) || metadata.id !== taskId) throw new Error('Task identity does not match its directory.');
+  const content = resolutionText(root, taskId, resolution, warnings);
+  const event = configEvent('start', resolution.project_id, taskId, [], null, 1);
+  const canonical = realpathSync(root);
+  const created = [];
+  const makeDirectory = path => {
+    if (!present(path)) { mkdirSync(path); created.push({ path, folder: true }); }
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Audit directories must not be links.');
+  };
+  try {
+    let current = canonical;
+    for (const part of location.tasksRoot.split('/')) makeDirectory(current = join(current, part));
+    const task = join(current, taskId);
+    try { mkdirSync(task); } catch (error) {
+      if (error.code === 'EEXIST') throw new Error('Task directory already exists: ' + taskPath + '.');
+      throw error;
+    }
+    created.push({ path: task, folder: true });
+    const write = (relative, data) => {
+      const parts = relative.split('/'), name = parts.pop();
+      let parent = task;
+      for (const part of parts) makeDirectory(parent = join(parent, part));
+      const path = join(parent, name);
+      created.push({ path, folder: false });
+      writeFileSync(path, data, { encoding: 'utf8', flag: 'wx' });
+    };
+    write('prompts/001.md', prompt);
+    write(event.resolution_path, content);
+    const record = { schema_version: 1, sequence: 1, recorded_at: new Date().toISOString(), event, evidence: evidence(task, event) };
+    stateFor([record]);
+    write('records/' + recordName(1), JSON.stringify(record, null, 2) + '\n');
+    makeDirectory(join(task, 'agents'));
+    created.push({ path: join(task, 'status.md'), folder: false }, { path: join(task, 'agents', 'execution.md'), folder: false });
+    writeViews(task, [record], viewTargets(task, false));
+    write('task.json', taskBytes);
+    return { record, evidencePath: taskPath + '/' + event.resolution_path, recordPath: taskPath + '/records/' + recordName(1) };
+  } catch (error) {
+    for (const entry of created.reverse()) {
+      try { if (entry.folder) rmdirSync(entry.path); else if (present(entry.path)) unlinkSync(entry.path); } catch { /* keep anything not provably ours */ }
+    }
+    throw scrub(error, root);
+  }
+}
+
+/** Append one immutable resolution (resume or C2 adoption). Earlier records and evidence are never rewritten. */
+export function appendConfigResolution(root, taskPath, { phase = 'resume', resolution, warnings = [], changedSources = [], note = null, adoptLegacy = false, tasksRoot } = {}) {
+  const task = taskDirectory(root, taskPath, tasksRoot), taskId = taskLocation(taskPath, tasksRoot).taskId, records = readRecords(task);
+  const content = resolutionText(root, taskId, resolution, warnings);
+  const ordinal = records.filter(record => record.event.type === 'config-resolution').length + 1;
+  const event = configEvent(phase, resolution.project_id, taskId, changedSources, note, ordinal);
+  const targets = viewTargets(task, adoptLegacy);
+  directory(task, 'config', true);
+  const target = file(task, event.resolution_path, { missing: true });
+  if (present(target)) {
+    throw new Error('Unreferenced configuration evidence already exists at ' + taskPath + '/' + event.resolution_path + '; inspect it. Evidence is never replaced.');
+  }
+  writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' });
+  const sequence = records.length + 1;
+  let record, recordFile = null;
+  try {
+    record = { schema_version: 1, sequence, recorded_at: new Date().toISOString(), event, evidence: evidence(task, event) };
+    stateFor([...records, record]);
+    recordFile = join(directory(task, 'records', true), recordName(sequence));
+    writeFileSync(recordFile, JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+  } catch (error) {
+    // Remove the new evidence only while no record can reference it.
+    if (recordFile === null || !present(recordFile)) unlinkSync(target);
+    throw scrub(error, root);
+  }
+  records.push(record);
+  return { record, records, evidencePath: taskPath + '/' + event.resolution_path, ...writeViews(task, records, targets) };
+}
+
+/** Every resolution, with all record evidence, ordinals and project/task identities verified. */
+export function configResolutions(root, taskPath, { tasksRoot } = {}) {
+  const task = taskDirectory(root, taskPath, tasksRoot);
+  return readRecords(task).filter(record => record.event.type === 'config-resolution').map(record => resolutionEvidence(task, record));
+}
+
+/** The latest resolution only; verifies that record and its evidence, not the full history. Null when none. */
+export function latestConfigResolution(root, taskPath, { tasksRoot } = {}) {
+  const task = taskDirectory(root, taskPath, tasksRoot), names = recordNames(task);
+  for (let index = names.length - 1; index >= 0; index--) {
+    const record = parseRecord(task, names[index], index + 1);
+    if (record.event.type !== 'config-resolution') continue;
+    verifyEvidence(task, record);
+    return resolutionEvidence(task, record);
+  }
+  return null;
+}
+
+export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     input: { type: 'string' }, render: { type: 'boolean' }, 'adopt-legacy': { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (values.help) {
     console.log('node tools/workflow/task-record.mjs <docs/tasks/task-id> (--input <event.json> | --render) [--adopt-legacy]');
     console.log('Event types: dispatch, result, checkpoint, delivery, follow-up. Clock times are recording times, not execution measurements.');
+    console.log('config-resolution records are written only by the runtime. Configured tasks live under tasks.root.');
     return;
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
-  const options = { adoptLegacy: Boolean(values['adopt-legacy']) };
+  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot };
   if (values.render) renderTask(root, positionals[0], options);
   else {
     const source = resolve(cwd, values.input), stat = lstatSync(source);

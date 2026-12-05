@@ -3,7 +3,7 @@
 // Uses native Claude Code on Windows (claude.exe), and claude on Linux/macOS.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -36,11 +36,17 @@ export function launchSpec(taskPath, sessionId, platform = process.platform, env
   };
 }
 
-export function startTask({
+const BOOTSTRAP_POLICY = { remote: 'origin', tasksRoot: 'docs/tasks', prefixes: { feature: 'feat/', bug: 'bug/' }, protectedBranches: [], defaultBranch: null };
+
+// Read-only planning: argument checks, clean tree, branch mode and base resolution. Fetching is the only ref update.
+export function planTask({
   cwd = process.cwd(), slug, prompt, base, branch: requestedBranch, workflow = 'feature', launch = true,
   fetch = true, now = new Date(), runClaude = spawnSync,
   requiredEntrypoints, runtime, runtimeArtifact, forbiddenBasePaths = [], defaultBase = 'origin/main',
+  policy, launchArguments, writeOrder = 'legacy', beforeResolve,
 }) {
+  const p = { ...BOOTSTRAP_POLICY, ...(policy ?? {}) };
+  const remote = p.remote;
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug ?? '') || slug.length > 60) {
     throw new Error('Use a lowercase task slug of at most 60 letters/digits/hyphens.');
   }
@@ -51,26 +57,33 @@ export function startTask({
   }
   if (requestedBranch !== undefined && (
     !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(requestedBranch) || requestedBranch.includes('..') ||
-    /^(refs|origin)\//.test(requestedBranch) || requestedBranch.toLowerCase() === 'head'
+    requestedBranch.startsWith('refs/') || requestedBranch.startsWith(remote + '/') || requestedBranch.toLowerCase() === 'head'
   )) {
-    throw new Error('Use a local branch name for --branch, not a ref or origin/ prefix.');
+    throw new Error('Use a local branch name for --branch, not a ref or ' + remote + '/ prefix.');
   }
   const root = git(cwd, 'rev-parse', '--show-toplevel');
   const id = now.toISOString().slice(0, 10) + '-' + slug;
-  const branch = requestedBranch ?? (workflow === 'bug' ? 'bug/' : 'feat/') + id;
+  const branch = requestedBranch ?? (workflow === 'bug' ? p.prefixes.bug : p.prefixes.feature) + id;
   try { git(root, 'check-ref-format', 'refs/heads/' + branch); } catch {
     throw new Error('Invalid --branch name.');
   }
-  if (workflow === 'bug' && !branch.startsWith('bug/')) {
-    throw new Error('Bug fixes require a bug/ branch. Use --base to build a new bug branch on other work.');
+  if (workflow === 'bug' && !branch.startsWith(p.prefixes.bug)) {
+    throw new Error('Bug fixes require a ' + p.prefixes.bug + ' branch. Use --base to build a new bug branch on other work.');
   }
+  const taskPath = p.tasksRoot + '/' + id;
+  const taskExists = () => {
+    if (!existsSync(join(root, taskPath))) return;
+    if (runtime && !existsSync(join(root, taskPath, 'task.json'))) {
+      throw new Error('Task directory ' + taskPath + ' exists without task.json (incomplete initialization); remove it before starting again.');
+    }
+    throw new Error('This task already exists. Resume its record or choose a different slug.');
+  };
+  // The runtime names an incomplete directory before the generic clean-tree refusal.
+  if (runtime) taskExists();
   if (git(root, 'status', '--porcelain=v1', '-uall')) {
     throw new Error('Working tree is not clean. Finish the current task or use a separate worktree; nothing was stashed.');
   }
-  const taskPath = 'docs/tasks/' + id;
-  if (existsSync(join(root, taskPath))) {
-    throw new Error('This task already exists. Resume its record or choose a different slug.');
-  }
+  taskExists();
   const sessionId = launch ? randomUUID() : null;
   const spec = launchSpec(taskPath, sessionId, process.platform, process.env, workflow);
   if (launch) {
@@ -79,15 +92,23 @@ export function startTask({
       throw new Error('Native Claude Code is unavailable. Install it or use --no-launch to prepare only.');
     }
   }
-  if (fetch) git(root, 'fetch', '--prune', 'origin');
-  const defaultRef = optionalGit(root, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
-  const defaultBranch = defaultRef?.replace(/^refs\/remotes\/origin\//, '');
-  if (['main', 'master', defaultBranch?.toLowerCase()].includes(branch.toLowerCase())) {
-    throw new Error('Cannot work on main, master or the origin default branch. Choose a task branch.');
+  const resolved = beforeResolve?.({ root, id, branch, taskPath }) ?? {};
+  if (resolved.defaultBase !== undefined) defaultBase = resolved.defaultBase;
+  if (fetch) git(root, 'fetch', '--prune', remote);
+  const defaultRef = optionalGit(root, 'symbolic-ref', '--quiet', 'refs/remotes/' + remote + '/HEAD');
+  const remotePrefix = 'refs/remotes/' + remote + '/';
+  const remoteDefault = defaultRef?.startsWith(remotePrefix) ? defaultRef.slice(remotePrefix.length) : defaultRef;
+  const defaultBranch = p.defaultBranch ?? remoteDefault;
+  if (['main', 'master', defaultBranch?.toLowerCase()].includes(branch.toLowerCase()) ||
+      (policy && (branch.toLowerCase() === 'head' || branch.toLowerCase() === remoteDefault?.toLowerCase()))) {
+    throw new Error('Cannot work on main, master or the ' + remote + ' default branch. Choose a task branch.');
+  }
+  if (p.protectedBranches.includes(branch)) {
+    throw new Error('Cannot work on a protected branch (repository.protected_branches). Choose a task branch.');
   }
 
   const localRef = 'refs/heads/' + branch;
-  const remoteRef = 'refs/remotes/origin/' + branch;
+  const remoteRef = 'refs/remotes/' + remote + '/' + branch;
   const localCommit = commitAt(root, localRef);
   const remoteCommit = commitAt(root, remoteRef);
   if (requestedBranch === undefined && (localCommit || remoteCommit)) {
@@ -106,7 +127,7 @@ export function startTask({
         baseRef = remoteRef;
         baseCommit = remoteCommit;
       } else if (!isAncestor(root, remoteCommit, localCommit)) {
-        throw new Error('Local and origin branches have diverged. Resolve the divergence before starting; no history was rewritten.');
+        throw new Error('Local and ' + remote + ' branches have diverged. Resolve the divergence before starting; no history was rewritten.');
       }
     }
   } else if (remoteCommit) {
@@ -134,44 +155,105 @@ export function startTask({
   if ([...basePaths].some(path => path.startsWith(taskPath + '/'))) {
     throw new Error('The task record already exists on the selected base. Resume it instead.');
   }
-  // Git refuses a branch checked out in another worktree. No force/ignore-other-worktrees flags.
-  // Resolve first, then pin the checked commit; a new task branch must not track origin/main.
-  if (branchMode === 'existing-local') {
-    if (commitAt(root, localRef) !== localCommit) throw new Error('Branch changed during startup. Retry from a clean checkout.');
-    git(root, 'switch', branch);
-    if (localCommit !== baseCommit) git(root, 'merge', '--ff-only', baseCommit);
-  } else if (branchMode === 'existing-remote') {
-    git(root, 'switch', '--no-track', '-c', branch, baseCommit);
-    git(root, 'branch', '--set-upstream-to=origin/' + branch, branch);
-  } else {
-    git(root, 'switch', '--no-track', '-c', branch, baseCommit);
+  return {
+    root, id, slug, prompt, workflow, branch, taskPath, sessionId, spec, launch, runClaude, now,
+    branchMode, baseRef, baseCommit, localCommit, remoteCommit, remote, defaultBranch,
+    runtime, runtimeArtifact, launchArguments, writeOrder,
+  };
+}
+
+// Switch, fast-forward or create, then verify the checkout. Errors after the first mutation carry afterSwitch.
+export function applyTask(plan) {
+  const { root, branch, branchMode, localCommit, baseCommit, remote = 'origin', taskPath } = plan;
+  const localRef = 'refs/heads/' + branch;
+  let mutated = false;
+  try {
+    // Git refuses a branch checked out in another worktree. No force/ignore-other-worktrees flags.
+    // Resolve first, then pin the checked commit; a new task branch must not track the remote default.
+    if (branchMode === 'existing-local') {
+      if (commitAt(root, localRef) !== localCommit) throw new Error('Branch changed during startup. Retry from a clean checkout.');
+      git(root, 'switch', branch);
+      mutated = true;
+      if (localCommit !== baseCommit) git(root, 'merge', '--ff-only', baseCommit);
+    } else if (branchMode === 'existing-remote') {
+      git(root, 'switch', '--no-track', '-c', branch, baseCommit);
+      mutated = true;
+      git(root, 'branch', '--set-upstream-to=' + remote + '/' + branch, branch);
+    } else {
+      git(root, 'switch', '--no-track', '-c', branch, baseCommit);
+      mutated = true;
+    }
+    if (git(root, 'rev-parse', 'HEAD') !== baseCommit ||
+        git(root, 'branch', '--show-current') !== branch ||
+        git(root, 'status', '--porcelain=v1', '-uall')) {
+      throw new Error('Checkout changed during startup. Inspect it before retrying; no task record was written.');
+    }
+    // Check again after switching: the selected base can introduce linked audit directories.
+    let checked = root;
+    for (const part of taskPath.split('/')) {
+      checked = join(checked, part);
+      try { if (lstatSync(checked).isSymbolicLink()) throw new Error('Task audit directories cannot be symlinks or junctions.'); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+  } catch (error) {
+    if (mutated) error.afterSwitch = true;
+    throw error;
   }
-  if (git(root, 'rev-parse', 'HEAD') !== baseCommit ||
-      git(root, 'branch', '--show-current') !== branch ||
-      git(root, 'status', '--porcelain=v1', '-uall')) {
-    throw new Error('Checkout changed during startup. Inspect it before retrying; no task record was written.');
-  }
-  // Check again after switching: the selected base can introduce linked audit directories.
-  let checked = root;
-  for (const part of taskPath.split('/')) {
-    checked = join(checked, part);
-    try { if (lstatSync(checked).isSymbolicLink()) throw new Error('Task audit directories cannot be symlinks or junctions.'); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  const taskDir = join(root, taskPath);
-  mkdirSync(join(taskDir, 'prompts'), { recursive: true });
-  const task = {
+}
+
+// task.json fields in their historical order. Runtime fields (and launch arguments) only for runtime tasks.
+export function taskMetadata(plan, extra = {}) {
+  const { id, now, workflow, branch, branchMode, baseRef, baseCommit, sessionId, runtime, runtimeArtifact, defaultBranch, launchArguments } = plan;
+  return {
     id, created_at: now.toISOString(), workflow, branch, branch_mode: branchMode,
     base_ref: baseRef, base_commit: baseCommit,
     session_id: sessionId, delivery: 'pull-request', initial_state: 'initialized',
-    ...(runtime ? { runtime, runtime_artifact: runtimeArtifact ?? null, default_branch: defaultBranch } : {}),
+    ...(runtime ? { runtime, runtime_artifact: runtimeArtifact ?? null, default_branch: defaultBranch, ...(launchArguments ? { launch_arguments: launchArguments } : {}) } : {}),
+    ...extra,
   };
-  writeFileSync(join(taskDir, 'task.json'), JSON.stringify(task, null, 2) + '\n', { flag: 'wx' });
-  writeFileSync(join(taskDir, 'prompts/001.md'), prompt, { flag: 'wx' });
-  const next = workflow === 'bug'
-    ? 'read the original report, reproduce the bug and establish its root cause before planning a fix.'
-    : 'read the original prompt, draft the plan, then clarify.';
-  writeFileSync(join(taskDir, 'status.md'), '# Task status\n\nInitialized. Next: ' + next + '\n', { flag: 'wx' });
+}
+
+const STATUS_NEXT = {
+  bug: 'read the original report, reproduce the bug and establish its root cause before planning a fix.',
+  feature: 'read the original prompt, draft the plan, then clarify.',
+};
+
+// Legacy order writes task.json first. The runtime order writes it last and removes only what this call created.
+export function writeTask(plan) {
+  const { root, taskPath, prompt, workflow } = plan;
+  const taskDir = join(root, taskPath);
+  const taskBytes = JSON.stringify(taskMetadata(plan), null, 2) + '\n';
+  const status = '# Task status\n\nInitialized. Next: ' + (workflow === 'bug' ? STATUS_NEXT.bug : STATUS_NEXT.feature) + '\n';
+  if (plan.writeOrder !== 'task-json-last') {
+    mkdirSync(join(taskDir, 'prompts'), { recursive: true });
+    writeFileSync(join(taskDir, 'task.json'), taskBytes, { flag: 'wx' });
+    writeFileSync(join(taskDir, 'prompts/001.md'), prompt, { flag: 'wx' });
+    writeFileSync(join(taskDir, 'status.md'), status, { flag: 'wx' });
+    return;
+  }
+  const directories = [], files = [];
+  try {
+    let current = root;
+    for (const part of (taskPath + '/prompts').split('/')) {
+      current = join(current, part);
+      if (!existsSync(current)) { mkdirSync(current); directories.push(current); }
+    }
+    for (const [name, content] of [['prompts/001.md', prompt], ['status.md', status], ['task.json', taskBytes]]) {
+      writeFileSync(join(taskDir, name), content, { flag: 'wx' });
+      files.push(join(taskDir, name));
+    }
+  } catch (error) {
+    for (const path of files.reverse()) { try { unlinkSync(path); } catch { /* keep reporting the write failure */ } }
+    for (const path of directories.reverse()) { try { rmdirSync(path); } catch { /* not empty or already gone */ } }
+    throw error;
+  }
+}
+
+export function startTask(options) {
+  const plan = planTask(options);
+  applyTask(plan);
+  writeTask(plan);
+  const { root, branch, taskPath, sessionId, workflow, branchMode, spec, launch, runClaude } = plan;
   const result = { root, branch, taskPath, sessionId, workflow, branchMode };
   if (launch) {
     const child = runClaude(spec.command, spec.args, { cwd: root, env: spec.env, stdio: 'inherit' });

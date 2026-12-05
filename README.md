@@ -3,11 +3,13 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: user-level task/bug/follow-up workflow bootstrap and configuration loader implemented.** The loader API in
+**Status: user-level task/bug/follow-up workflows, configuration loader and configuration-aware task startup and resume implemented.** The loader API in
 `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` (see
-[CONFIG_LOADER.md](docs/CONFIG_LOADER.md)). No consumer uses it yet: the launcher, bootstrap, audit recorder,
-skills and CI-readiness logic do not read the file. Consumer migration, `config-resolution` audit records,
-the machine-local file format, shell rendering and collector installation/update packaging remain unimplemented.
+[CONFIG_LOADER.md](docs/CONFIG_LOADER.md)). The plugin runtime consumes it for task startup and resume: a valid
+file sets the remote, branches, task root and scratch directory, and each task keeps immutable
+`config-resolution` audit records. Remaining consumer migration (validator profiles, the legacy start-task CLI, test and CI
+skills), commands and shell rendering, CI readiness, applying configured model profiles, user-instruction override recording, the
+machine-local file format, the `DAYFLOW_*` rename, Dayflow activation and collector installation/update packaging remain unimplemented.
 
 ## Develop and verify
 
@@ -38,14 +40,16 @@ Run `npm run plugin:install`, then start a fresh Claude conversation in the proj
 as one message; Claude can load the explicitly requested skill without a separate command step. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
 For review corrections, use `/kordrun:follow-up docs/tasks/<task-id>` with the full prompt in the
 original conversation. It reuses available agents and appends a numbered audit round.
-The bootstrap uses `origin`, its default branch and `docs/tasks/`; it still refuses an active
-`kordrun.config.json` because it does not call the loader yet. No global permission changes or npm publication are needed.
+Without `kordrun.config.json` the workflows use `origin`, its default branch and `docs/tasks/`. A committed, valid
+file is enforced for startup and resume, and an invalid one stops the command instead of falling back. No global
+permission changes or npm publication are needed.
 
 ## Layout
 
 - `plugin/`: portable skills, agent profiles, gated lifecycle hooks and shared protocol.
 - `tools/workflow/`: extracted Node tools and tests, retaining existing Dayflow defaults for now, plus the
-  unconsumed configuration loader (`config-loader.mjs`, `config-json.mjs`, `config-schema.mjs`, `config-defaults.v1.json`).
+  configuration loader (`config-loader.mjs`, `config-json.mjs`, `config-schema.mjs`, `config-defaults.v1.json`)
+  and `project-context.mjs`, its only runtime consumer.
 - `templates/dayflow/.claude/`: inactive agent, skill and hook definitions; not automatically loaded.
 - `docs/WORKFLOW_CONFIG_CONTRACT.md`: authoritative reusable configuration design.
 - `docs/CONFIG_LOADER.md`: the implemented loader API, diagnostics, limits and what is not yet consumed.

@@ -110,6 +110,8 @@ another commit just to record the preceding commit's CI. A published snapshot mu
 rather than leave an obsolete “push the closure commit” next action. Local-only work ends with
 local-complete and its actual verification evidence.
 
+The installed plugin runtime also writes an additive `config-resolution` event, never through `--input`, for repositories with a committed `kordrun.config.json`. It keeps the same hashed-evidence rules and changes no worker, follow-up or delivery state. Tasks without it are reported as "configuration not recorded". See [plugin/docs/AUDIT.md](../plugin/docs/AUDIT.md). This imported guide's commands use `tools/workflow/task-record.mjs` directly, which has no configuration awareness of its own.
+
 ## Generated views and recovery
 
 The helper generates agents/execution.md and status.md from the immutable records. Do not edit these

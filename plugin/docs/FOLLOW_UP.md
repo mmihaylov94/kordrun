@@ -5,13 +5,16 @@ The parent task, accepted decisions and audit remain authoritative. New unrelate
 
 ## Entry and context
 
-Accept `/kordrun:follow-up docs/tasks/<task-id>` and the entire request in one message. In the same
+Accept `/kordrun:follow-up <task-dir>` (`docs/tasks/<task-id>`, or `<tasks.root>/<task-id>` when
+configured) and the entire request in one message. In the same
 original conversation the path may be omitted only when one task is unambiguous. Do not clear it.
 Prefer resuming the original Claude conversation if it was closed. A new conversation can continue
 from recorded evidence, but must label context reconstructed and unavailable workers replaced.
 Context reuse does not guarantee a cache hit; report observed input/output/cache tokens separately.
 
-1. Run runtime `resume <task-dir>`; read task identity, latest checkpoint, worker ledger and relevant
+1. Run runtime `resume <task-dir>`; it re-resolves configuration, so a committed configuration change
+   appends a config-resolution record first and invalid configuration stops the round (WORKFLOW.md).
+   Read task identity, latest checkpoint, worker ledger and relevant
    findings/decisions. Inspect current branch, dirty files, base and PR state/head. Do not switch/reset
    unrelated work or assume a saved PR status is current. No branch override: an open PR continues
    on the recorded branch. Merged work needs a new linked task/branch/PR; do not reopen its audit.

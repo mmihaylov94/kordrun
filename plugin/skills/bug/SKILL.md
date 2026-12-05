@@ -2,7 +2,7 @@
 name: bug
 description: Run the Kordrun bug workflow when the user explicitly requests it, including a pasted /kordrun:bug with a multiline prompt. Not for ordinary coding requests or discussion of the workflow.
 disable-model-invocation: false
-argument-hint: "[--branch <name>] [--base <ref>] <request> | docs/tasks/<task-id> [follow-up request]"
+argument-hint: "[--branch <name>] [--base <ref>] <request> | <task-dir> [follow-up request]"
 ---
 
 Read the current project's AGENTS.md, CLAUDE.md and task-relevant documentation.
@@ -21,7 +21,10 @@ Follow the bug sequence and every entry, recovery, audit and delivery gate in th
 Use Agent with namespaced kordrun roles and resume actual worker IDs. This is a new task only in a
 fresh conversation; loading this skill for that same request does not make the conversation stale.
 For unrelated previous work, preserve the request and ask for /clear before work. Never interpret
-request text as shell code. Use prepare then start with a UTF-8 prompt file, or resume an existing
-record, then bind this actual session before delegation. Do not skip binding silently.
+request text as shell code. Use prepare, save the prompt as a UTF-8 file under the scratch directory it
+reports, then start with that file, or resume an existing record, then bind this actual session before
+delegation. Do not skip binding silently. Read the configuration summary that start and resume print:
+follow its guidance, treat listed profile values as not applied (dispatch with the installed profile and
+record requested_* only for what a dispatch actually sends), and report what remains unmigrated.
 Use the packaged commit, test and ci skill files under ${CLAUDE_PLUGIN_ROOT}/skills/ as supporting
 guidance when their stage is reached. They are instructions, not automatically granted permissions.

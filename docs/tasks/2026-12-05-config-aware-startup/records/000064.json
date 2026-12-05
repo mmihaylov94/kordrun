@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 64,
+  "recorded_at": "2026-12-05T18:36:09.595Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D028",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/028-implementer-i1-repair-result.md",
+    "runtime_id": "aacb874bf047260bf"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/028-implementer-i1-repair-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "99ef2f8823c92321a8a90b8047f955a16962c46538033aa4f75ae04cb351c015"
+  }
+}
