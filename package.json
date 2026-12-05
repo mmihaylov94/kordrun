@@ -10,6 +10,7 @@
   },
   "files": [
     "tools/workflow/*.mjs",
+    "tools/workflow/config-defaults.v1.json",
     "templates/dayflow/.claude/",
     "docs/*.md",
     "docs/workflow-config/",
@@ -22,7 +23,7 @@
     "plugin/"
   ],
   "scripts": {
-    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs tests/plugin.test.mjs",
+    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs tests/plugin.test.mjs tests/config-json.test.mjs tests/config-loader.test.mjs tests/config-contract.test.mjs",
     "validate": "node tools/workflow/validate.mjs",
     "check": "npm run validate && npm test",
     "pack:local": "node scripts/pack.mjs",

@@ -2,7 +2,7 @@
 
 This bootstrap uses origin, its advertised default branch, docs/tasks/, feat/ and bug/ prefixes.
 It does not read kordrun.config.json. If that file exists, new tasks fail with a clear message;
-finish the configuration loader before using configurable paths or policy. Existing bootstrap tasks
+complete configuration consumer integration before using configurable paths or policy. Existing bootstrap tasks
 can resume with their recorded settings. Project guidance determines checks and manual acceptance.
 
 ## Entry and recovery

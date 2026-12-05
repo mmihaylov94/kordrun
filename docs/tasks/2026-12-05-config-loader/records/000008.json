@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "sequence": 8,
+  "recorded_at": "2026-12-05T11:51:59.085Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D005",
+    "worker_id": "W-test-writer",
+    "mode": "new",
+    "role": "kordrun:test-writer",
+    "runtime_id": null,
+    "profile": {
+      "model": "sonnet",
+      "effort": "high"
+    },
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D003"
+    ],
+    "ownership": [
+      "tests/config-fixtures.mjs",
+      "tests/config-json.test.mjs",
+      "tests/config-loader.test.mjs",
+      "tests/config-contract.test.mjs",
+      "tests/package.test.mjs (additions only)"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/005-test-writer-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/005-test-writer-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "9a3bf667fbef70975a84087faf3c52f5f16126784eaf0163c2f632d5b538443a"
+  }
+}

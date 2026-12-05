@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence": 58,
+  "recorded_at": "2026-12-05T14:37:20.100Z",
+  "event": {
+    "type": "delivery",
+    "state": "local-complete",
+    "evidence_path": "evidence/019-local-verification-4.md",
+    "head_sha": null,
+    "pr_url": null,
+    "open_items": [
+      "Convert PR #3 to draft, commit and push the follow-up to feat/2026-12-05-config-loader",
+      "Verify hosted Linux and Windows CI on the pushed follow-up head (Linux executes the FU link tests with directory symlinks)",
+      "Correct the PR #3 description (repositoryRoot API example, fixes, results, skips, limitations)",
+      "Refresh task metrics with the audit tooling including this session",
+      "Mark the PR ready only after the final head passes; do not merge"
+    ]
+  },
+  "evidence": {
+    "path": "evidence/019-local-verification-4.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f5e4487c94ed4cd7e058c88cfa75720077c0250ec93f8e833a760c4b3a0be163"
+  }
+}

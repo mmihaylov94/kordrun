@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Design only; not implemented. No workflow tool reads this schema or any project configuration file yet. Contract: docs/WORKFLOW_CONFIG_CONTRACT.md. Rules that need more than one field, the file system or Git (cross-field conflicts, unique IDs, command references, git-ignored scratch_dir, .bat/.cmd argument rules, resolved-path containment, layer permissions) are validator rules defined in the contract, not in this schema.",
-  "title": "Workflow project configuration, schema version 1 (design only; not implemented)",
+  "$comment": "Schema version 1, read by the configuration loader in tools/workflow/config-loader.mjs (documented in docs/CONFIG_LOADER.md). The launcher, task recorder and other consumers are not migrated and do not read a project configuration file yet. Contract: docs/WORKFLOW_CONFIG_CONTRACT.md. Rules that need more than one field, the file system or Git (cross-field conflicts, unique IDs, command references, git-ignored scratch_dir, .bat/.cmd argument rules, resolved-path containment, layer permissions) are validator rules defined in the contract and checked by the loader, not in this schema.",
+  "title": "Workflow project configuration, schema version 1 (read by the configuration loader; consumers not migrated)",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "project", "repository", "tasks"],

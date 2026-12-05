@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 45,
+  "recorded_at": "2026-12-05T14:13:40.246Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D020",
+    "outcome": "completed",
+    "result_path": "agents/020-critic-followup-resume-result.md",
+    "runtime_id": "a19051d500203cad0"
+  },
+  "evidence": {
+    "path": "agents/020-critic-followup-resume-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "13cd8a637c1494982501c56274285f148daec30e6ca2d59d35ec4aa6fba2d442"
+  }
+}

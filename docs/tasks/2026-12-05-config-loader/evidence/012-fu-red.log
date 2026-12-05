@@ -1,0 +1,680 @@
+✔ AC-1 exports the settled constants and helpers (6.1049ms)
+✔ AC-1 formatDiagnostic renders <source>:<pointer>: <problem>; expected <x>; fix <y> (0.3613ms)
+✔ D-k control characters in pointer segments are escaped as \uXXXX in the rendered message (0.6683ms)
+✔ AC-1 bad option shapes throw a TypeError with ERR_KORDRUN_ARGUMENT (2.2646ms)
+✔ AC-1 a relative repository root throws ERR_KORDRUN_ROOT_NOT_ABSOLUTE and never touches git (0.3405ms)
+✔ AC-1 / F-11 git failure modes throw distinct coded errors (19.1105ms)
+✔ AC-1 a real adapter whose PATH has no git throws ERR_KORDRUN_GIT_UNAVAILABLE (3.5891ms)
+✔ D-e a root reached through a link is accepted when its real path is the git toplevel (12.3145ms)
+✔ D-e the toplevel comparison is case-insensitive on Windows only (5.2986ms)
+✔ AC-1 outputs are plain objects and deep-frozen on success; invalid input yields no configuration (21.2786ms)
+✔ AC-1 the loader accepts deeply frozen caller inputs (it never mutates them) (30.1212ms)
+✔ AC-1 process.env, platform and the working directory never decide configuration values (11.6264ms)
+✔ AC-1 the package copy used for corruption tests works unmodified and reads its own package.json (146.5564ms)
+✔ AC-1 / AC-4 invalid shipped defaults or schema throw ERR_KORDRUN_DEFAULTS_INVALID (1084.658ms)
+✔ D-05 a missing project file is the only diagnostic, with the documented fix (2.888ms)
+✔ D-l a directory, a link or an oversized file is the sole file.invalid diagnostic with a detail (12.5093ms)
+ℹ file symlink case skipped: symbolic links need privileges on this machine (EPERM)
+✔ D-l a file of exactly 1 MiB still loads (66.1657ms)
+✔ D-03 a leading BOM and CRLF line endings load; the source hash keeps the BOM and ignores CRLF (50.6983ms)
+✔ D-02 invalid UTF-8 reports parse diagnostics only (19.3847ms)
+✔ D-02 trailing comma gives parse diagnostics only, with line and column (19.8742ms)
+✔ D-02 line comment gives parse diagnostics only, with line and column (16.4168ms)
+✔ D-02 block comment gives parse diagnostics only, with line and column (21.5704ms)
+✔ D-02 empty file gives parse diagnostics only, with line and column (6.2476ms)
+✔ D-02 whitespace-only file gives parse diagnostics only, with line and column (19.6873ms)
+✔ D-02 NaN gives parse diagnostics only, with line and column (58.578ms)
+✔ D-02 single quotes gives parse diagnostics only, with line and column (17.7646ms)
+✔ D-02 unterminated object gives parse diagnostics only, with line and column (16.2277ms)
+✔ D-02 second BOM gives parse diagnostics only, with line and column (36.592ms)
+✔ D-02 a root array gives parse.root-type at / (4.3212ms)
+✔ D-02 a root null gives parse.root-type at / (3.9959ms)
+✔ D-02 a root string gives parse.root-type at / (5.044ms)
+✔ D-02 a root number gives parse.root-type at / (4.422ms)
+✔ D-02 a root boolean gives parse.root-type at / (5.7835ms)
+✔ D-04 duplicate keys at any depth, including two command IDs, give parse diagnostics only (96.0167ms)
+✔ AC-2 a missing project file for an unsupported platform still reports only the platform (D-j) (2.3607ms)
+✔ D-t __proto__ is an unknown key in closed objects and cannot pollute prototypes (39.0892ms)
+✔ D-t prototype-named keys: constructor is a valid command ID, never an own-property accident (81.2063ms)
+✔ D-t a rule that names the command constructor without defining it is a reference error (own properties only) (79.0033ms)
+✔ D-t agents.profiles.constructor is an unknown key and commands.__proto__ fails the ID pattern (34.9264ms)
+✔ R-01 a missing schema_version is the sole diagnostic (14.6799ms)
+✔ R-02a schema_version "1" is rejected as a non-integer without coercion (15.5097ms)
+✔ R-02b schema_version 1.5 is rejected as a non-integer without coercion (15.4315ms)
+✔ R-02c schema_version null is rejected as a non-integer without coercion (17.1974ms)
+✔ R-02d schema_version true is rejected as a non-integer without coercion (149.761ms)
+✔ R-03a schema_version 2 is unsupported; no migration is guessed (93.8215ms)
+✔ R-03b schema_version 0 is unsupported; no migration is guessed (67.6562ms)
+✔ R-03c schema_version -1 is unsupported; no migration is guessed (33.8193ms)
+✔ R-05 the JSON text 1.0 is the integer 1 (56.3147ms)
+✔ V-04 $comment in every object and a top-level $schema are accepted and ignored (45.0706ms)
+✔ V-03 / V-11 the minimal configuration is valid and every shared default is applied (10.8701ms)
+✔ V-10 stating the defaults explicitly changes nothing (33.8501ms)
+✔ V-05 / V-06 a literal glob-looking argv element and a review-only rule are valid (17.6355ms)
+✔ S-01a missing project.id (33.5432ms)
+✔ S-01b missing repository.default_branch (36.085ms)
+✔ S-01c missing tasks.root (37.2791ms)
+✔ S-01d missing repository (34.4883ms)
+✔ S-01e missing project.name (36.2155ms)
+✔ S-01f missing repository.host (32.6511ms)
+✔ S-01g missing repository.slug (36.3305ms)
+✔ S-01h missing manual_acceptance[0].requirement (35.8328ms)
+✔ S-01i missing rule applies_when (31.0399ms)
+✔ S-01j command with neither argv nor platforms (36.3683ms)
+✔ S-01k platforms: {} (36.7404ms)
+✔ S-01l platform variant {} (34.9578ms)
+✔ S-01m role profile {} (40.322ms)
+✔ S-01n verification: {} (41.4679ms)
+✔ S-01o ci: {} (37.824ms)
+✔ S-02a max_active_agents "3" (41.612ms)
+✔ S-02b argv as a string (41.631ms)
+✔ S-02c required_checks as a string (41.0503ms)
+✔ S-02d docs[0].when 5 (39.8175ms)
+✔ S-02e extra_args "false" (39.5323ms)
+✔ S-02f protected_branches null (45.3075ms)
+✔ S-02g project.id 7 (41.8381ms)
+✔ S-02h $comment 5 (43.2426ms)
+✔ S-02i max_turns "30" (36.7153ms)
+✔ S-02j argv element 5 (40.0623ms)
+✔ S-02k command entry a string (34.5679ms)
+✔ S-03a top-level delivery (task-only) (34.533ms)
+✔ S-03b repository.hostt (35.6441ms)
+✔ S-03c unknown role under agents.profiles (33.4944ms)
+✔ S-03d platforms.macos (34.9421ms)
+✔ S-03e $comments (36.1859ms)
+✔ S-03f manual_acceptance[0].blocks_ready (35.6765ms)
+✔ S-03h command key shell (32.0331ms)
+✔ S-04a repository.host gitlab (34.9912ms)
+✔ S-04b effort extreme (46.029ms)
+✔ S-05a max_active_agents 4 (39.1584ms)
+✔ S-05b max_active_agents 0 (35.0101ms)
+✔ S-05c max_implementers 3 (33.5647ms)
+✔ S-05d max_implementers 0 (32.1122ms)
+✔ S-05e max_turns 0 (37.356ms)
+✔ S-05f required_checks [] (34.2733ms)
+✔ S-05g duplicate check name (34.2086ms)
+✔ S-05i argv [] (33.0025ms)
+✔ S-05j project.name "" (35.7159ms)
+✔ S-05k required_checks element "" (41.7464ms)
+✔ S-06a command id Gradle (49.6549ms)
+✔ S-06b command id $gradle (36.112ms)
+✔ S-06c command id 1abc (51.113ms)
+✔ S-06d command id a--b (35.6856ms)
+✔ S-06e command id a- (30.5496ms)
+✔ S-06f $comment as a command with an object value (31.6842ms)
+✔ S-06g project.id Dayflow_App (31.6755ms)
+✔ S-06h project.id -dayflow (30.947ms)
+✔ S-06i rule id Bad (35.392ms)
+✔ S-06j manual id UI (30.2405ms)
+✔ S-09a slug without owner/name (31.6603ms)
+✔ S-09b remote with a space (31.5675ms)
+✔ S-09c default_branch a..b (30.0988ms)
+✔ S-09d prefix without '/' (30.554ms)
+✔ S-09e check name with a leading space (31.4014ms)
+✔ S-09f model with a space and punctuation (31.4389ms)
+✔ S-09g exclusive_group Gradle Group (31.1041ms)
+✔ S-09h rule commands with a duplicate (35.0316ms)
+✔ K-04 a token key under repository (key name only, never a value) (27.8182ms)
+✔ G-01a top-level permissions (35.7098ms)
+✔ G-01b command key allowed_tools (36.1019ms)
+✔ G-02a top-level merge (31.7732ms)
+✔ G-02b top-level skip_review (32.7535ms)
+✔ G-02c top-level critique false (28.5468ms)
+✔ O-02a project file sets a machine-local audit directory (27.1227ms)
+✔ O-02b project file sets claude_executable at the top level (35.3697ms)
+✔ O-02c project file sets audit_data_dir under tasks (24.1179ms)
+✔ O-04-project-1 null for $schema is invalid (no deletion marker) (23.6174ms)
+✔ O-04-project-2 null for tasks is invalid (no deletion marker) (24.6066ms)
+✔ O-04-project-3 null for ci is invalid (no deletion marker) (25.9852ms)
+✔ O-04-project-4 null for docs is invalid (no deletion marker) (20.2139ms)
+✔ O-04-project-5 null for max_implementers is invalid (no deletion marker) (25.149ms)
+✔ O-04-project-6 null for cwd is invalid (no deletion marker) (25.7966ms)
+✔ O-04-project-7 null for exclusive_group is invalid (no deletion marker) (25.7225ms)
+✔ O-04-project-8 null for profile model is invalid (no deletion marker) (32.1438ms)
+✔ S-07 duplicate rule IDs and duplicate manual IDs are reported at the second occurrence naming both (64.5632ms)
+✔ S-07 the same ID in different lists is not a duplicate (35.8511ms)
+✔ S-08 a scratch_dir that git does not ignore is an error; the probe is the documented allowlisted call (54.1545ms)
+✔ D-f check-ignore or check-ref-format exiting with an unexpected status is git.unverifiable, never a pass (22.1715ms)
+✔ S-10a default_branch a.lock passes the schema but fails git check-ref-format (33.3487ms)
+✔ S-10b default_branch a//b passes the schema but fails git check-ref-format (31.8843ms)
+✔ S-10c default_branch with trailing slash passes the schema but fails git check-ref-format (35.0908ms)
+✔ S-10d protected branch a.lock passes the schema but fails git check-ref-format (29.8316ms)
+✔ S-10e new_task.base a//b passes the schema but fails git check-ref-format (24.8684ms)
+✔ S-10f feature prefix whose first component ends in .lock passes the schema but fails git check-ref-format (22.5055ms)
+✔ S-10 valid branch names, prefixes and bases are accepted and checked in the refs/heads/<name> form (13.244ms)
+✔ S-11 a missing docs path or procedure is an error naming the pointer and the path (43.7383ms)
+✔ S-11 a docs path or procedure that is a directory is path.not-file (45.3666ms)
+✔ S-11 tasks.root and scratch_dir need not exist (10.5012ms)
+✔ P-01a tasks.root "/abs/path" is a classified schema.pattern error (9.2797ms)
+✔ P-01b tasks.root "//server/share" is a classified schema.pattern error (9.7711ms)
+✔ P-01c tasks.root "C:\\x" is a classified schema.pattern error (9.6489ms)
+✔ P-01d tasks.root "C:/x" is a classified schema.pattern error (9.0747ms)
+✔ P-01e tasks.root "\\\\server\\share" is a classified schema.pattern error (10.3635ms)
+✔ P-02a tasks.root "docs\\tasks" is a classified schema.pattern error (9.4502ms)
+✔ P-03a tasks.root ".." is a classified schema.pattern error (10.4433ms)
+✔ P-03b tasks.root "a/../b" is a classified schema.pattern error (8.5782ms)
+✔ P-03c tasks.root "./../x" is a classified schema.pattern error (10.0763ms)
+✔ P-03d tasks.root "./apps/mobile" is a classified schema.pattern error (10.2277ms)
+✔ P-03e tasks.root "." is a classified schema.pattern error (11.0748ms)
+✔ P-04a tasks.root "" is a classified schema.pattern error (10.027ms)
+✔ P-04b tasks.root "a//b" is a classified schema.pattern error (11.9519ms)
+✔ P-05a tasks.root "docs/" is a classified schema.pattern error (11.5517ms)
+✔ P-06a tasks.root "a\u0001b" is a classified schema.pattern error (9.1743ms)
+✔ P-06b tasks.root "a\nb" is a classified schema.pattern error (9.5543ms)
+✔ P-06c tasks.root "ab" is a classified schema.pattern error (9.7549ms)
+✔ P-07 each path-bearing field reports its own pointer (114.7168ms)
+✔ P-09 cwd "." is the only permitted dot segment (25.0742ms)
+✔ P-08a "docs:stream" is rejected as path.rule on windows (the schema accepts it) (11.0728ms)
+✔ P-08b "x/a:b" is rejected as path.rule on windows (the schema accepts it) (8.5057ms)
+✔ P-08c "dir." is rejected as path.rule on windows (the schema accepts it) (11.3524ms)
+✔ P-08d "a/dir /b" is rejected as path.rule on windows (the schema accepts it) (9.4301ms)
+✔ P-08e "x/b " is rejected as path.rule on windows (the schema accepts it) (10.8457ms)
+✔ P-08f "CON" is rejected as path.rule on windows (the schema accepts it) (10.9706ms)
+✔ P-08g "nul.txt" is rejected as path.rule on windows (the schema accepts it) (9.0485ms)
+✔ P-08h "x/com1" is rejected as path.rule on windows (the schema accepts it) (8.8073ms)
+✔ P-08i "LPT9" is rejected as path.rule on windows (the schema accepts it) (13.2909ms)
+✔ P-08j "Aux.log/y" is rejected as path.rule on windows (the schema accepts it) (12.6804ms)
+✔ P-08a "docs:stream" is rejected as path.rule on linux (the schema accepts it) (2.7162ms)
+✔ P-08b "x/a:b" is rejected as path.rule on linux (the schema accepts it) (2.8327ms)
+✔ P-08c "dir." is rejected as path.rule on linux (the schema accepts it) (2.2836ms)
+✔ P-08d "a/dir /b" is rejected as path.rule on linux (the schema accepts it) (2.7052ms)
+✔ P-08e "x/b " is rejected as path.rule on linux (the schema accepts it) (2.7702ms)
+✔ P-08f "CON" is rejected as path.rule on linux (the schema accepts it) (2.7959ms)
+✔ P-08g "nul.txt" is rejected as path.rule on linux (the schema accepts it) (2.5832ms)
+✔ P-08h "x/com1" is rejected as path.rule on linux (the schema accepts it) (2.6702ms)
+✔ P-08i "LPT9" is rejected as path.rule on linux (the schema accepts it) (2.4071ms)
+✔ P-08j "Aux.log/y" is rejected as path.rule on linux (the schema accepts it) (3.013ms)
+✔ P-08 names that only look like reserved or special names are accepted (101.5863ms)
+✔ P-08d a literal ~ directory is an ordinary repository path, never expanded (14.0113ms)
+✔ P-10 a junction or symlink leaving the repository is path.outside-repository (64.7846ms)
+﹣ P-10 a file symlink leaving the repository is path.outside-repository (3.1281ms) # symbolic links need privileges on this machine (EPERM)
+✔ P-10 a link that stays inside the repository is valid (13.9524ms)
+✔ P-10 paths that differ only by case are path.case-mismatch on every file system (48.835ms)
+✔ C-17 a missing or non-directory resolved cwd is an error naming the command and the OS (27.8952ms)
+✔ C-17 only the cwd resolved for the loaded OS must exist (12.5689ms)
+✔ C-01 a variant argv replaces the base argv whole; cwd falls back variant, base, then "." (79.3024ms)
+✔ C-01 description, exclusive_group and extra_args are carried into the resolved command (11.0217ms)
+✔ C-12 two commands in one exclusive_group are valid and keep the group (11.4314ms)
+✔ C-01a a cwd-only variant with no base argv is command.no-argv naming the command and the OS (15.395ms)
+✔ C-02 a command with only a windows form is an error on linux and valid on windows (14.8761ms)
+✔ C-03 an unsupported OS is one diagnostic naming it; there is no fallback to the base form (18.1627ms)
+✔ C-02 both examples have a resolved argv for windows and linux (V-02) (52.4293ms)
+✔ C-08 an empty argv element is rejected with its index and the PowerShell reason (11.6508ms)
+✔ C-09a an argv element containing CR is rejected as a control character with its index (12.7511ms)
+✔ C-09b an argv element containing LF is rejected as a control character with its index (9.7197ms)
+✔ C-09c an argv element containing tab is rejected as a control character with its index (11.6632ms)
+✔ C-09d an argv element containing DEL is rejected as a control character with its index (12.5525ms)
+✔ C-09e an argv element containing NUL is rejected as a control character with its index (10.3563ms)
+✔ C-10a a windows batch target with an element containing % is arg.batch-metachar (28.6586ms)
+✔ C-10b a windows batch target with an element containing ! is arg.batch-metachar (26.7255ms)
+✔ C-10c a windows batch target with an element containing ^ is arg.batch-metachar (25.7612ms)
+✔ C-10d a windows batch target with an element containing & is arg.batch-metachar (28.3207ms)
+✔ C-10e a windows batch target with an element containing | is arg.batch-metachar (27.2907ms)
+✔ C-10f a windows batch target with an element containing < is arg.batch-metachar (27.3528ms)
+✔ C-10g a windows batch target with an element containing > is arg.batch-metachar (28.0202ms)
+✔ C-10h targets that may be batch files: .CMD and .Bat in any case, or no extension at all (53.5866ms)
+✔ C-10h Dayflow node and the hypothetical py are checked by the batch rule and their arguments pass (47.7343ms)
+✔ C-10i the batch rule does not apply to .exe or .com targets; * and spaces are never rejected (55.0899ms)
+✔ C-10 a base form resolved on windows is checked; resolved on linux it is not (14.0593ms)
+✔ C-14 a windows variant element with a quote or a trailing backslash is rejected for every target (78.2796ms)
+✔ C-14 backslashes elsewhere in an element are fine; linux variants accept quotes and trailing backslashes (26.4477ms)
+✔ C-14 a base form with a quote fails for windows and passes for linux (13.9702ms)
+✔ C-07 / C-07b elements that are special in some shell load as literal arguments with no error and no warning (144.7972ms)
+✔ C-11 extra arguments are refused when extra_args is false (14.2665ms)
+✔ C-11 appended arguments stay separate elements after the resolved argv, with a repository-relative cwd (4.3514ms)
+✔ C-11 appended elements are checked by the same rules; windows adds quote, backslash and batch rules (67.0264ms)
+✔ C-11 one diagnostic per bad appended element, each at its own index (4.9948ms)
+✔ F-2 resolveCommandArgv throws a TypeError on API misuse (4.6758ms)
+✔ AC-8 effective profiles equal the plugin/agents frontmatter (the only profile oracle) (6.0416ms)
+✔ AC-8 the shipped defaults file is versioned, covers all seven roles and holds only shared-layer fields (2.3196ms)
+✔ AC-8 limits equal the schema maxima and cap project values inclusively (33.7302ms)
+✔ AC-8 every schema default equals the resolved value for the minimal configuration (drift guard) (13.8509ms)
+✔ O-03 merge semantics: scalars replace, objects merge per key, arrays replace whole, caps are inclusive (56.7349ms)
+✔ AC-8 the shared label and the defaults hash appear in the resolution (4.2331ms)
+✔ AC-8 defaultMachineLocal equals audit-store defaultDataDir for windows and linux (1.2758ms)
+✔ AC-8 defaultMachineLocal requires platform, env and home and never falls back to the host (0.4695ms)
+✔ M-01 precedence is flag, then DAYFLOW_AUDIT_HOME, then the file, then the default (26.5946ms)
+✔ M-01 collector directory and Claude executable resolve through their own tiers (12.1607ms)
+✔ M-01 an empty environment variable counts as unset (8.5954ms)
+✔ P-12 an absolute native path is valid on its platform (value shown only as <redacted>) (11.414ms)
+✔ P-11 / M-02 a non-absolute flag value is machine.not-absolute on linux, never expanded, never echoed (22.3749ms)
+✔ P-11 / M-02 a non-absolute env value is machine.not-absolute on linux, never expanded, never echoed (25.286ms)
+✔ P-11 / M-02 a non-absolute file value is machine.not-absolute on linux, never expanded, never echoed (28.6042ms)
+✔ P-11 / M-02 a non-absolute default value is machine.not-absolute on linux, never expanded, never echoed (20.5607ms)
+✔ P-11 / M-02 a non-absolute flag value is machine.not-absolute on windows, never expanded, never echoed (20.7937ms)
+✔ P-11 / M-02 a non-absolute env value is machine.not-absolute on windows, never expanded, never echoed (19.2267ms)
+✔ P-11 / M-02 a non-absolute file value is machine.not-absolute on windows, never expanded, never echoed (20.3142ms)
+✔ P-11 / M-02 a non-absolute default value is machine.not-absolute on windows, never expanded, never echoed (19.8876ms)
+✔ M-02 an invalid DAYFLOW_AUDIT_HOME is an error even when the file would supply a valid value (3.6555ms)
+✔ O-04 / D-g null and non-string values in any machine-local tier are errors, never ignored (71.1808ms)
+✔ D-g two file entries for the same pointer are machine.duplicate, never last-wins (7.0058ms)
+✔ D-g a file entry whose pointer is not a string or not valid RFC 6901 is machine.malformed (18.9746ms)
+✔ O-01 a machine-local entry for a project field is reported at that field with the golden text and no value (172.2077ms)
+✔ O-01 an unknown /machine/ pointer is machine.unknown-pointer (3.5556ms)
+✔ M-03 a canary machine-local value appears in no diagnostic, warning or resolution (31.7141ms)
+✔ M-04 CLAUDE_CODE_* variables never change the configuration or the resolution (7.4116ms)
+✔ O-02 a project file cannot set machine-local values (10.8529ms)
+✔ T-01 a task with no override entries: values come from task.json and applied_overrides is [] (36.0727ms)
+✔ T-01 the task record is a hashed source, labelled task:<path>/task.json (17.952ms)
+✔ T-01 a distinct evidence file is listed once however many entries cite it (16.4062ms)
+✔ D-h with no task, workflow, branch and base are null, delivery_mode is pull-request and git is not asked for the remote HEAD (20.31ms)
+✔ D-h task.json problems are task.record errors at task:<path>/task.json:/<field> (119.8229ms)
+✔ L-04 a task path outside tasks.root is task.outside-root with the exact sentence; inside it is valid (48.6255ms)
+✔ T-02 a task may lower max_implementers; the entry is recorded with layer, source and evidence (30.1031ms)
+✔ T-03 five active agents against the shared cap 3 is the golden task.cap-exceeded message (33.4079ms)
+✔ T-04 project 2 and task 3 names both pointers, values and layers (25.6166ms)
+✔ T-05 a task max_turns above the resolved value is an error; at or below it is accepted (D-r) (77.8129ms)
+✔ T-06 a task cannot set project fields; verification.rules points to /task/extra_verification (204.9293ms)
+✔ T-07 model and effort changes need an explicit user instruction and leave configured values alone (55.5297ms)
+✔ T-08 delivery_mode: only local-commit, only from a user instruction; there is no merge option (32.6864ms)
+✔ T-08 a launch-argument delivery_mode entry is refused with the must-contain phrase (task.source) (20.6796ms)
+✔ T-09 extra_verification is an additive union of existing command ids (146.1338ms)
+✔ T-10 unknown task fields cannot raise a cap, remove a gate or enable merging (72.6386ms)
+✔ T-11 evidence is always required for every source (43.9611ms)
+✔ T-11 / D-h launch-argument evidence is the task.json; user-instruction evidence is an existing contained record file (79.5374ms)
+✔ L-01 branch, base and workflow are fixed: a later instruction fails with the exact text (66.3539ms)
+✔ D-h launch-argument entries for branch, base and workflow must equal the recorded values (38.0601ms)
+✔ L-02 a later valid narrowing wins and the superseded value is recorded; a later raise is an error (38.1321ms)
+✔ O-04 a null task value is an error (36.8888ms)
+✔ AC-10 the same inputs give identical output (determinism with a task) (49.2958ms)
+✔ X-01 project max_active_agents 1 inherits the shared max_implementers 2 and fails (golden message) (11.7361ms)
+✔ X-01 project 1 and 2, and a task lowering only max_active_agents, are errors naming both pointers; nothing is clamped (63.423ms)
+✔ X-01 a rule runs only when its operands are valid (no cascade from a type error) (11.1099ms)
+✔ X-02 bug work requires a branch with the configured bug prefix (88.9327ms)
+✔ X-03 --base together with a reused branch is cross.base-reuse naming both pointers, and not an evidence mismatch (20.9106ms)
+✔ X-04 branch main is refused (main) (20.7703ms)
+✔ X-04 branch MAIN is refused (main) (13.1736ms)
+✔ X-04 branch master is refused (master) (13.5238ms)
+✔ X-04 branch Master is refused (master) (14.4795ms)
+✔ X-04 branch HEAD is refused (head) (15.1972ms)
+✔ X-04 branch head is refused (head) (24.7388ms)
+✔ X-04 branch HeAd is refused (head) (14.9278ms)
+✔ X-04 branch trunk is refused (default-branch) (14.1948ms)
+✔ X-04 branch TRUNK is refused (default-branch) (14.0612ms)
+✔ X-04 branch release is refused (protected-branch) (15.3004ms)
+✔ X-04 branch develop is refused (remote-head-default) (17.4223ms)
+✔ X-04 branch DEVELOP is refused (remote-head-default) (14.7015ms)
+✔ X-04 branch origin/x is refused (remote-prefix) (14.0716ms)
+✔ X-04 branch refs/heads/x is refused (refs-prefix) (13.8892ms)
+✔ X-04 a refused branch passed as a launch argument is labelled task:launch-argument (14.8802ms)
+✔ X-04 / D-n exact comparisons: protected_branches, refs/ and <remote>/ prefixes are case-sensitive; unrelated names pass (136.8964ms)
+✔ X-04 the configured remote is used throughout: the remote prefix and the remote HEAD come from it, not from origin (93.6803ms)
+✔ D-f an unresolved remote HEAD still refuses the other names, warns and records null (37.9213ms)
+✔ X-05 an unknown command in a rule is cross.unknown-command at the element, listing the sorted known ids (77.7922ms)
+✔ X-06 scratch_dir equal to or inside tasks.root is cross.scratch-in-root naming both pointers (57.5474ms)
+✔ D-01 golden: five errors across four sources, in the documented order, exact text (27.487ms)
+✔ X-07 golden: three errors across two layers, deterministic order, no configuration (24.0492ms)
+✔ AC-12 the same inputs give byte-identical output on repeated runs, success or failure (61.7698ms)
+✔ AC-12 within one source, errors follow document order (source offset), not schema order (29.2001ms)
+✔ D-06 pointer segments are RFC 6901 escaped (~0, ~1) and array indexes are zero-based (31.9965ms)
+✔ F-18 control characters in a key cannot forge a second diagnostic line (16.9809ms)
+✔ D-07 / 5.3 credential-shaped key names are rendered <redacted>, never echoed (16.7292ms)
+✔ 5.3 free text is described, never echoed: argv elements, descriptions and invalid paths (46.4043ms)
+✔ K-01 a github-classic credential shape in argv is a warning with the element index and is never echoed (17.9453ms)
+✔ K-01 a github-fine-grained credential shape in argv is a warning with the element index and is never echoed (11.5787ms)
+✔ K-01 a cloud-access-key credential shape in argv is a warning with the element index and is never echoed (13.3906ms)
+✔ K-01 a bearer credential shape in argv is a warning with the element index and is never echoed (12.1688ms)
+✔ K-01 a url-userinfo credential shape in argv is a warning with the element index and is never echoed (18.594ms)
+✔ K-01 a token-flag credential shape in argv is a warning with the element index and is never echoed (16.765ms)
+✔ K-01 a private-key credential shape in argv is a warning with the element index and is never echoed (16.8891ms)
+✔ K-01 a jwt credential shape in argv is a warning with the element index and is never echoed (16.6006ms)
+✔ K-02 credential shapes in description, $comment, applies_when, check names and names are warnings with their pointers (18.979ms)
+✔ K-02 benign look-alikes give no warning and never block (18.6097ms)
+✔ K-02 / V-01 / V-02 both examples are free of credential-shaped strings (31.7727ms)
+✔ K-03 a credential-shaped override value is <redacted> in the resolution and absent from every output (23.9216ms)
+✔ A-02 sourceHash vectors: LF normalisation, BOM kept, one-character change, fatal UTF-8 (0.9012ms)
+✔ A-01 the resolution has exactly the settled members and no requested_*, observed_* or absolute path (34.8484ms)
+✔ A-04 / A-05 / A-06 configured and effective profiles are separate; failures have no resolution; warnings are kept (49.9913ms)
+✔ A-03 the effective copy in the resolution redacts machine values and credential-shaped strings only (33.0443ms)
+✔ V-01 / V-07 the Dayflow example resolves to today's hard-coded constants for windows and linux (65.7447ms)
+✔ V-02 / V-09 the hypothetical example resolves with trunk, .workflow paths and per-key profile merging (22.3058ms)
+✔ C-16 loading never executes a configured command and only allowlisted git subcommands run (30.7165ms)
+✔ C-16 with a task the allowlist is the same four subcommands (rev-parse, check-ref-format, check-ignore, symbolic-ref) (118.82ms)
+✔ AC-15 / V-01 / V-02 both examples load from real git repositories for windows and linux (plain root) (2273.7138ms)
+✔ AC-15 / V-01 / V-02 both examples load from real git repositories for windows and linux (C-13 root with a space, quote, brackets, $ and a non-ASCII character) (6885.5043ms)
+✔ G-03 loading does not mutate the repository: status, .git/HEAD, .git/index, .git/config and .claude/settings.json are identical (1333.4115ms)
+✖ S-08 / S-10 real git: ignore rules and ref-name rules agree with the fake used by the tables (2129.3122ms)
+✔ D-f real git: the remote HEAD default is read from refs/remotes/<remote>/HEAD and refuses that branch (1475.2469ms)
+✔ D-f the real adapter returns {status, stdout, stderr} and refuses every non-allowlisted git call (606.4347ms)
+✔ F-1 credential-shaped model names never reach the resolution (configured_profiles, effective, applied_overrides) (151.3355ms)
+✔ F-1 a credential-shaped repository slug is redacted in resolution.repository_slug (10.5875ms)
+✔ F-1 a credential-shaped tasks.root never reaches source labels, evidence or applied_overrides (37.0013ms)
+✔ F-2 a credential-shaped value is never echoed: missing doc path (path.missing) (12.5261ms)
+✔ F-2 a credential-shaped value is never echoed: default_branch ref.format (10.1019ms)
+✔ F-2 a credential-shaped value is never echoed: protected_branches ref.format (12.1009ms)
+✔ F-2 a credential-shaped value is never echoed: scratch.not-ignored (11.2111ms)
+✔ F-2 a credential-shaped value is never echoed: cross.scratch-in-root (10.391ms)
+✔ F-2 a credential-shaped value is never echoed: command cwd that does not exist (11.202ms)
+✔ F-2 task-layer echoes (bug prefix, remote, branch refusals, record branch) are redacted when credential-shaped (101.4553ms)
+✔ F-2 "known ids" lists only schema-valid command IDs, never an invalid or credential-shaped key (11.5132ms)
+✔ F-3 a scratch_dir starting with "-" yields a diagnostic or loads, and never throws (fake git) (24.1509ms)
+✔ F-3 real git: a scratch_dir named "-scratch" is judged by the repository ignore rules (554.4803ms)
+﹣ F-4 a symlink loop inside tasks.root or scratch_dir is a path diagnostic, never a thrown fs error (1.7559ms) # symbolic links need privileges on this machine (EPERM); cannot build a symlink loop here
+✔ F-5 a dangling link in tasks.root or scratch_dir is rejected, whether it is the last or a middle segment (47.5044ms)
+✔ F-6 a batch target hidden by trailing dots or spaces is still a batch target (load time) (77.7071ms)
+✔ F-6 the same trailing dot or space rule applies to appended arguments in resolveCommandArgv (36.1739ms)
+✔ F-7 a mistyped branch_prefixes does not cascade into a spurious cross.bug-prefix (61.4461ms)
+✔ F-8 the default git adapter ignores inherited GIT_DIR and GIT_WORK_TREE (927.916ms)
+✔ F-10 a drive-less Windows root is rejected rather than resolved against the process drive (3.2525ms)
+✔ F-11 tasks.root or scratch_dir that exists as a file is path.not-directory (45.1091ms)
+✔ F-9 / N-2 on Windows a git.exe or git.com in the repository root is never run, even with a relative PATH (60.3713ms)
+✖ FU-AC-1 (fails before) a scratch alias that resolves to tasks.root itself is cross.scratch-in-root, detail resolved (14.8532ms)
+✖ FU-AC-2 (fails before) a scratch alias inside tasks.root, also through a missing descendant, is cross.scratch-in-root, detail resolved (7.2219ms)
+✖ FU-AC-3 (fails before) tasks.root that is itself an alias of the directory holding scratch_dir is flagged, detail resolved (15.1465ms)
+✔ FU-AC-3 lock: a lexical match through a root alias keeps detail null and the lexical text (12.8628ms)
+✔ FU-AC-4 lock: aliases that resolve outside tasks.root (a sibling, a parent, an unrelated directory) are accepted (49.2115ms)
+✔ FU-AC-4 lock: a missing segment below an escaping link whose next segment is a file stays path.outside-repository (64.3257ms)
+✔ FU-AC-4 lock (F-2a): case-variant missing paths without links are accepted on every host (29.5375ms)
+✔ FU-AC-4 lock: the lexical rule is unchanged for links-free equal and inside scratch directories (13.8381ms)
+✖ FU-AC-5 (fails before) a file used as an ancestor of tasks.root or tasks.scratch_dir is path.not-directory, detail ancestor, naming the file (13.0236ms)
+✔ FU-AC-5 lock: the direct case keeps detail null and its original text (4.4468ms)
+✖ FU-AC-5 (fails before) a path error on tasks.root or scratch_dir suppresses cross.scratch-in-root as before (12.6321ms)
+✔ FU-AC-6 lock: genuinely absent directories with valid ancestors are accepted for both fields (84.9143ms)
+✔ FU-AC-7 lock: a file ancestor of a docs path, procedure or command cwd stays path.missing (29.9884ms)
+✖ FU-AC-8 (fails before) a new-task base_ref rejected by git check-ref-format is task.record at /base_ref and nothing is exposed (13.3734ms)
+✖ FU-AC-8 (fails before) the same base_ref rule applies to every branch mode (12.7798ms)
+✖ FU-AC-9 (fails before) an unexpected check-ref-format status for base_ref only is exactly one git.unverifiable at /base_ref (17.7694ms)
+✔ FU-AC-10 lock: supported bases are accepted; config.task.base is the value for new tasks and null for existing modes (327.6201ms)
+✖ FU-AC-11 (fails before) the base_ref is checked through the allowlisted check-ref-format call and no other git call is added (13.9484ms)
+✖ FU F-4 a credential-shaped ancestor file name is redacted in the path.not-directory diagnostic (17.14ms)
+✖ FU F-4 a credential-shaped scratch alias that resolves into tasks.root is redacted in the resolved scratch-in-root diagnostic (9.0452ms)
+✖ FU F-4 a credential-shaped base_ref is redacted in the task.record diagnostic (14.733ms)
+ℹ tests 380
+ℹ suites 0
+ℹ pass 365
+ℹ fail 13
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 29709.5387
+
+✖ failing tests:
+
+test at tests\config-loader.test.mjs:2194:1
+✖ S-08 / S-10 real git: ignore rules and ref-name rules agree with the fake used by the tables (2129.3122ms)
+  AssertionError [ERR_ASSERTION]: real git, base_ref origin/invalid.lock: 
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2223:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2582:1
+✖ FU-AC-1 (fails before) a scratch alias that resolves to tasks.root itself is cross.scratch-in-root, detail resolved (14.8532ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"cross.scratch-in-root","pointer":"/tasks/scratch_dir","source":"kordrun.config.json","detail":"resolved"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at expectResolvedScratch (file:///<repo>/tests/config-loader.test.mjs:2563:13)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2588:3)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2592:1
+✖ FU-AC-2 (fails before) a scratch alias inside tasks.root, also through a missing descendant, is cross.scratch-in-root, detail resolved (7.2219ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"cross.scratch-in-root","pointer":"/tasks/scratch_dir","source":"kordrun.config.json","detail":"resolved"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at expectResolvedScratch (file:///<repo>/tests/config-loader.test.mjs:2563:13)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2598:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2603:1
+✖ FU-AC-3 (fails before) tasks.root that is itself an alias of the directory holding scratch_dir is flagged, detail resolved (15.1465ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"cross.scratch-in-root","pointer":"/tasks/scratch_dir","source":"kordrun.config.json","detail":"resolved"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at expectResolvedScratch (file:///<repo>/tests/config-loader.test.mjs:2563:13)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2610:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2669:1
+✖ FU-AC-5 (fails before) a file used as an ancestor of tasks.root or tasks.scratch_dir is path.not-directory, detail ancestor, naming the file (13.0236ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"path.not-directory","pointer":"/tasks/root","source":"kordrun.config.json","detail":"ancestor"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at expectAncestor (file:///<repo>/tests/config-loader.test.mjs:2573:13)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2675:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2689:1
+✖ FU-AC-5 (fails before) a path error on tasks.root or scratch_dir suppresses cross.scratch-in-root as before (12.6321ms)
+  AssertionError [ERR_ASSERTION]: no diagnostic matching {"code":"path.not-directory","pointer":"/tasks/root","source":"kordrun.config.json","detail":"ancestor"} in:
+  cross.scratch-in-root /tasks/scratch_dir kordrun.config.json:/tasks/scratch_dir: tasks.scratch_dir 'file.txt/tasks/s' is equal to or inside tasks.root 'file.txt/tasks' (kordrun.config.json:/tasks/scratch_dir and kordrun.config.json:/tasks/root, project); expected a scratch directory outside tasks.root; fix move tasks.scratch_dir outside tasks.root
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:214:10)
+      at expectAncestor (file:///<repo>/tests/config-loader.test.mjs:2573:13)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2693:3)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2724:1
+✖ FU-AC-8 (fails before) a new-task base_ref rejected by git check-ref-format is task.record at /base_ref and nothing is exposed (13.3734ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"task.record","pointer":"/base_ref","source":"task:docs/tasks/2026-12-05-case-0115/task.json","layer":"task"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2727:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2735:1
+✖ FU-AC-8 (fails before) the same base_ref rule applies to every branch mode (12.7798ms)
+  AssertionError [ERR_ASSERTION]: existing-local refs/heads/feat/x.lock
+  
+  true !== false
+  
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2744:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2751:1
+✖ FU-AC-9 (fails before) an unexpected check-ref-format status for base_ref only is exactly one git.unverifiable at /base_ref (17.7694ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"git.unverifiable","pointer":"/base_ref","source":"task:docs/tasks/2026-12-05-case-0117/task.json"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2765:3)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2792:1
+✖ FU-AC-11 (fails before) the base_ref is checked through the allowlisted check-ref-format call and no other git call is added (13.9484ms)
+  AssertionError [ERR_ASSERTION]: rev-parse --show-toplevel
+  check-ref-format refs/heads/main
+  check-ref-format refs/heads/feat/fu-allowlist
+  symbolic-ref --quiet refs/remotes/origin/HEAD
+  
+  0 !== 1
+  
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2799:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2806:1
+✖ FU F-4 a credential-shaped ancestor file name is redacted in the path.not-directory diagnostic (17.14ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"path.not-directory","pointer":"/tasks/root","source":"kordrun.config.json","detail":"ancestor"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2811:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2820:1
+✖ FU F-4 a credential-shaped scratch alias that resolves into tasks.root is redacted in the resolved scratch-in-root diagnostic (9.0452ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"cross.scratch-in-root","pointer":"/tasks/scratch_dir","source":"kordrun.config.json","detail":"resolved"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2826:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-loader.test.mjs:2831:1
+✖ FU F-4 a credential-shaped base_ref is redacted in the task.record diagnostic (14.733ms)
+  AssertionError [ERR_ASSERTION]: expected failure for {"code":"task.record","pointer":"/base_ref","source":"task:docs/tasks/2026-12-05-case-0140/task.json"}
+  
+  true !== false
+  
+      at expectDiagnostic (file:///<repo>/tests/config-fixtures.mjs:210:10)
+      at TestContext.<anonymous> (file:///<repo>/tests/config-loader.test.mjs:2835:13)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: false,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

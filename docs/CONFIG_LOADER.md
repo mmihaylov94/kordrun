@@ -1,0 +1,134 @@
+# Configuration loader
+
+Status: **loader API implemented; consumers not migrated.** `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` according to the [contract](WORKFLOW_CONFIG_CONTRACT.md) (schema version 1). No launcher, bootstrap, task recorder, skill or CI-readiness logic calls it. The bootstrap still refuses an active `kordrun.config.json`. The loader is not part of the installed plugin artifact.
+
+Files, all in `tools/workflow/`: `config-loader.mjs` (API), `config-json.mjs` (strict JSON parser), `config-schema.mjs` (schema subset validator and path rules) and `config-defaults.v1.json` (shared defaults). The schema is `docs/workflow-config/project-config.v1.schema.json`. The package has no dependencies.
+
+The loader never executes a configured command and never derives the project location, platform or machine-local values from the host. Its only subprocess is `git`, through four read-only, allowlisted subcommands (below).
+
+## API
+
+```js
+import { loadConfig, resolveCommandArgv } from './tools/workflow/config-loader.mjs';
+const result = loadConfig({ repositoryRoot, platform: 'linux' });
+```
+
+Exports: `PROJECT_CONFIG_FILE`, `SUPPORTED_SCHEMA_VERSIONS`, `SUPPORTED_PLATFORMS`, `platformFromNode`, `defaultMachineLocal`, `sourceHash`, `formatDiagnostic`, `createGitAdapter`, `loadConfig` (synchronous) and `resolveCommandArgv`. `config-json.mjs` and `config-schema.mjs` export internal helpers and are not a public API.
+
+### Inputs (`loadConfig(options)`)
+
+| Option | Meaning |
+| --- | --- |
+| `repositoryRoot` | Required absolute path. On Windows hosts it must start with a drive letter or UNC prefix. Its real path must equal the git top-level directory. The file read is always `<repositoryRoot>/kordrun.config.json`; there is no name override. |
+| `platform` | Required string: `windows` or `linux`. `platformFromNode('win32')` helps callers map. Any other value gives the diagnostic `platform.unsupported`; there is no fallback to the base form. |
+| `machineLocal` | Optional `{ flags, env, file, defaults }`; see below. |
+| `task` | Optional `{ path, overrides }`. `path` is `<tasks.root>/<YYYY-MM-DD-slug>`; the record is read from `<path>/task.json`. `overrides` are chronological `{ pointer, value, source, evidence }` entries. |
+| `git` | Optional adapter `(args, { cwd }) => { status, stdout, stderr }`. Default: `createGitAdapter({ env: process.env })`, the only place `process.env` is read. |
+
+Unknown option or member names, wrong shapes and a non-absolute root throw (see Thrown errors). The project file must be a regular file (not a link or directory) of at most 1 MiB, read as UTF-8 (one leading BOM accepted). Duplicate keys are errors. Unknown keys are errors in every object. A project file that cannot be read (for example a permission error) throws the raw filesystem error: it is an environment problem, not configuration content. An unreadable `task.json` or evidence file is a diagnostic.
+
+### Outputs
+
+```js
+{ ok: true,  config, resolution, diagnostics: [], warnings }
+{ ok: false, config: null, resolution: null, diagnostics, warnings }
+```
+
+All returned objects are plain objects, and successful results are deep-frozen. Repeated calls with the same inputs return identical results. No partial configuration is ever returned.
+
+- `config`: `platform`, `schema_version`, `project`, `repository` (defaults applied), `tasks`, `commands`, `resolved_commands` (per command for the loaded platform: `argv`, repository-relative `cwd`, `exclusive_group`, `extra_args`, `description`), `verification`, `ci`, `manual_acceptance`, `docs`, `agents.profiles` (effective), `profiles.configured` and `profiles.effective`, `concurrency`, `task` (`workflow`, `branch`, `base`, `branch_mode`, `delivery_mode`, `extra_verification`), and `machine` (**clear-text** audit data directory, collector install directory and Claude executable, or null).
+- `resolution`: safe metadata for audit use, with no absolute path and no machine-local value. It has `schema_version`, `project_id`, `repository_slug`, `platform`, `task_id`, `shared_defaults` (label `shared:<package version>`, algorithm `sha256-utf8-lf-v1`, hash), `sources` (shared, project, machine-local tiers used, then `task.json` and each distinct evidence file; each hashed except machine-local), `effective` (like `config` but machine values are `<redacted>`), `configured_profiles`, `applied_overrides`, `superseded_overrides`, `evidence_verification` and `remote_head_default`. Task-file `sources[].label` is the bare repository path. The whole `resolution` object is passed through credential redaction (see Redaction).
+- `resolveCommandArgv(config, commandId, extraArgs = [])`: selection only; it renders and executes nothing. It accepts only a `config` from a successful `loadConfig` and an own command ID (otherwise a `TypeError`). It returns `{ ok: true, argv, cwd }` (the resolved argv followed by the extra arguments) or `{ ok: false, diagnostics }`. Extra arguments are refused unless the command has `extra_args: true`; each is checked for emptiness and control characters, and on Windows for quotes, a trailing backslash and batch metacharacters.
+- `sourceHash(bytesOrText)`: `sha256-utf8-lf-v1` (fatal UTF-8 decode, BOM kept, CRLF to LF).
+
+### Thrown errors (API misuse or environment, never configuration content)
+
+Each has a `.code`.
+
+| Code | Type | Condition |
+| --- | --- | --- |
+| `ERR_KORDRUN_ARGUMENT` | TypeError | Bad option shape, unknown option, flag or default name, missing `platform` |
+| `ERR_KORDRUN_ROOT_NOT_ABSOLUTE` | TypeError | `repositoryRoot` is not absolute; on Windows hosts `\repo`, `/repo` and `C:relative` also throw (a drive letter or UNC prefix is required) |
+| `ERR_KORDRUN_GIT_UNAVAILABLE` | Error | `git` not found (see Git for the Windows lookup) |
+| `ERR_KORDRUN_GIT_UNSAFE_REPOSITORY` | Error | git refused the repository (`safe.directory`) |
+| `ERR_KORDRUN_NOT_REPOSITORY` | Error | The root is missing, not a directory or not in a git work tree |
+| `ERR_KORDRUN_ROOT_NOT_TOPLEVEL` | Error | The root is not the git top-level directory |
+| `ERR_KORDRUN_GIT_FORBIDDEN` | Error | An internal guard refused a git call outside the allowlist |
+| `ERR_KORDRUN_DEFAULTS_INVALID` | Error | The shipped defaults, schema or package version is invalid, or the schema uses an unsupported keyword |
+
+### Git
+
+The loader (including a caller-supplied adapter) may run only: `rev-parse --show-toplevel`; `check-ref-format refs/heads/<name>`; `check-ignore --quiet --no-index -- <dir>/kordrun-probe`; and `symbolic-ref --quiet refs/remotes/<remote>/HEAD`. The last runs only when a valid task record was read. The default adapter sets `GIT_OPTIONAL_LOCKS=0` and `GIT_TERMINAL_PROMPT=0` and removes, case-insensitively, inherited variables that could redirect git: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. On Windows hosts the default adapter resolves git only from absolute `PATH` entries (`.com` or `.exe`), never from the child's cwd or relative `PATH` entries; if none is found it throws `ERR_KORDRUN_GIT_UNAVAILABLE`. An exit status other than 0 or 1 from `check-ref-format` or `check-ignore` gives `git.unverifiable`.
+
+## Diagnostics
+
+Format: `<source>:<json-pointer>: <problem>; expected <x>; fix <y>` (`formatDiagnostic`). Each diagnostic object has `severity`, `code`, `detail`, `layer`, `source`, `pointer`, `problem`, `expected`, `fix`, `related` (other operands: `{ layer, source, pointer }`) and `message`. The root pointer is `/`. Control characters, U+2028 and U+2029 are escaped as `\uXXXX` in `message`.
+
+Sources: `kordrun.config.json`; `shared:<version>`; `machine-local-file`, `env:<NAME>`, `flag:<flag>`, `default`; `task:launch-argument`, `task:<evidence path>`, `task:<task.json path>`; `extra-args` (selection time only).
+
+### Order and short-circuits
+
+1. API misuse and environment problems throw (above).
+2. An unsupported platform is the only diagnostic.
+3. Project file diagnostics that stop everything else: `file.missing`, `file.invalid` (detail `not-regular` or `too-large`), `parse.utf8`, `parse.syntax`, `parse.duplicate-key`, `parse.root-type`. Then `version.missing`, `version.type` or `version.unsupported` is the only diagnostic.
+4. Otherwise all errors are collected, in this order: project file (schema and semantic errors in document order), machine-local (file entries, `DAYFLOW_AUDIT_HOME`, `DAYFLOW_COLLECTOR_HOME`, flags, defaults), the task record and override entries (chronological), then cross-field rules in contract section 6 order: concurrency, bug prefix, `--base` with a reused branch, branch refusal, command references, scratch inside root. A rule whose operand already failed is suppressed.
+
+### Codes
+
+- Parse and file: `parse.*`, `file.*`, `version.*`, `platform.unsupported`.
+- Schema: `schema.type`, `enum`, `const`, `pattern`, `minimum`, `maximum`, `min-length`, `min-items`, `unique-items`, `required`, `any-of-required`, `unknown-key`, `property-name`. Path-defect `detail` values: `absolute`, `drive-letter`, `backslash`, `dot-segment`, `empty`, `empty-segment`, `trailing-slash`, `control-character`, and for `path.rule`: `colon`, `trailing-dot-or-space`, `reserved-name`. An unknown permission-like key under a command (for example `allowed_tools`) gets the fix "remove the key; configuration grants no permission". Two codes have a further `detail` value: `ancestor` for `path.not-directory` and `resolved` for `cross.scratch-in-root` (both described below).
+- Project semantics: `id.duplicate`, `ref.format`, `path.rule`, `path.case-mismatch`, `path.outside-repository`, `path.missing`, `path.not-file`, `path.not-directory`, `scratch.not-ignored`, `command.no-argv`, `arg.windows-quote`, `arg.windows-trailing-backslash`, `arg.batch-metachar`, `git.unverifiable`.
+  - A path that differs only by case from an existing entry is `path.case-mismatch`.
+  - A link or junction leaving the repository, and any entry that cannot be resolved to a real path (dangling or looping link, unreadable directory), is `path.outside-repository`; the latter reads "cannot be resolved to a real path inside the repository (<errno code>)".
+  - An existing `tasks.root` or `tasks.scratch_dir` must be a directory (`path.not-directory`); neither needs to exist. If an existing ancestor is not a directory (`file.txt/tasks`, `file.txt/a/b`), the code is also `path.not-directory`, with `detail: ancestor` and the problem naming the existing non-directory prefix. A link that leaves the repository, or that cannot be resolved, is still reported first as `path.outside-repository`. A docs, procedure or command `cwd` path below an existing file stays `path.missing`.
+  - For the Windows batch-file rule, trailing dots and spaces are stripped from the basename of `argv[0]` before the extension test (`run.bat.` is treated as `run.bat`).
+- Machine-local: `machine.malformed`, `not-absolute`, `duplicate`, `layer-forbidden`, `unknown-pointer`.
+- Task: `task.record`, `outside-root`, `unknown-field`, `forbidden-field`, `source`, `fixed-field`, `evidence`, `value`, `evidence-mismatch`, `cap-exceeded`.
+  - The recorded `base_ref` is checked with `git check-ref-format refs/heads/<name>`, the same form as `branch` and the project base, in every branch mode. A rejected name is `task.record` at `/base_ref`. An unexpected git status is `git.unverifiable` at `/base_ref`. `config.task.base` is unchanged: `base_ref` for `branch_mode: new`, otherwise null.
+- Cross-field: `cross.concurrency`, `bug-prefix`, `base-reuse`, `branch-refused` (detail: `main`, `master`, `head`, `default-branch`, `protected-branch`, `remote-head-default`, `remote-prefix`, `refs-prefix`), `unknown-command`, `scratch-in-root`. `known ids` in `cross.unknown-command` lists only keys that match the ID pattern.
+  - `scratch-in-root` applies the lexical rule first (`detail: null`). When `tasks.root` or `tasks.scratch_dir` crosses a link or junction, it also compares the resolved paths and reports `detail: resolved` if scratch resolves to a location equal to or inside root. A missing descendant is resolved through its deepest existing ancestor. Without a link the lexical rule alone decides. The message shows the configured values, never a host path. A path error on either field suppresses the rule, as before.
+- Selection: `arg.extra-not-allowed`, `arg.empty`, `arg.control-character` (plus the Windows codes above).
+- Warnings (never block): `credential.suspected`, `git.remote-head-unknown`.
+
+### Redaction
+
+Machine-local values never appear in a diagnostic, `resolution` or `applied_overrides` (shown as `<redacted>`). Every value a diagnostic echoes goes through a credential check and is replaced by `<redacted>` if credential-shaped; control characters are escaped. The whole `resolution` is redacted for credential-shaped strings, including `configured_profiles`, `repository_slug`, task labels and evidence paths. A credential-shaped evidence path is accepted and shown as `<redacted>`. Credential-shaped key names in pointers are rendered `<redacted>`. Free text (argv elements, descriptions, conditions, `$comment`) and schema-invalid strings are not echoed. A credential-shaped value inside a task override is redacted in `applied_overrides` but produces no warning (project-file strings do: `credential.suspected`). Detection is heuristic and is a documented limit (contract section 9).
+
+## Evidence verification limits
+
+`resolution.evidence_verification` is always `presence-and-consistency`. For a `launch-argument` entry the evidence must be the task's `task.json` and the value must equal the value recorded there (`branch`, `workflow`, and `base_ref` for a new branch). For a `user-instruction` entry the evidence must be an existing UTF-8 file in the task directory that is not `task.json`, `status.md`, `agents/execution.md` or under `records/`. The loader does **not** verify that the file text contains the instruction, that the launch arguments were really given (`task.json` records resolved values only), or who wrote the file.
+
+## Machine-local input model
+
+The loader reads no machine-local file and no environment variable on its own. The caller passes:
+
+- `flags`: `--data-dir`, `--install-dir`;
+- `env`: only `DAYFLOW_AUDIT_HOME` and `DAYFLOW_COLLECTOR_HOME` are read (empty means unset);
+- `file`: `{ entries: [{ pointer, value }] }`, an in-memory form only; **the machine-local file's location and format are not defined**;
+- `defaults`: caller values per `/machine/*` pointer. `defaultMachineLocal({ platform, env, home })` is a pure helper for the audit data directory (same rule as `audit-store.mjs`); the collector directory and Claude executable have no computed default, and `/machine/claude_executable` has no flag or variable.
+
+Precedence per value: flag, environment, file, default. Values must be absolute native paths for the loaded platform; `~` and variables are not expanded. `null`, non-strings, duplicate file pointers and malformed entries are errors. A file entry outside `/machine/` is `machine.layer-forbidden`. Values from the default tier appear only in `resolution.sources`.
+
+## Known limitations
+
+- **Stale plugin text.** The shipped plugin still says the loader does not exist: `tools/workflow/plugin-runtime.mjs:2` and `:72`, and `plugin/docs/WORKFLOW.md:4-5`. They were left unchanged on purpose, because editing them changes the plugin artifact digest. The refusal itself remains correct.
+- **Symlink tests.** Creating a file symlink needs privileges on some Windows machines. The test `P-10 a file symlink leaving the repository is path.outside-repository` and the F-4 symlink-loop test skip there (EPERM); the junction and directory-link cases still run. The looping-link path is then covered by reasoning only on such a host.
+- **Git helpers.** The default adapter pins which `git` executable it starts on Windows, but git itself may still resolve its own helper programs.
+- macOS is not supported. Host case-insensitivity for the root comparison is inferred from the path separator, which is right for Windows and Linux only.
+- Credential detection is a heuristic.
+- A path validated here can still change before a consumer uses it; the loader checks once per call. Link resolution, including the resolved `scratch-in-root` comparison, is a load-time snapshot: a link created or changed afterwards is not seen.
+- Mounts that `realpath` does not expose (for example bind mounts) are not detected, so a scratch directory that reaches `tasks.root` through one is not flagged.
+- On Windows the listing-based path walk does not resolve 8.3 short names, so a short-name spelling of an existing entry is not matched. This applies to every path field, not only the new checks.
+
+## Not delivered
+
+- Any consumer: launcher, bootstrap, recorder, fingerprint root, validator profiles, test and CI skills. The bootstrap refuses an active `kordrun.config.json`.
+- `config-resolution` audit records, re-resolution on resume, and recording raw launch arguments in `task.json`.
+- Machine-local file location and format; collector and Claude-executable defaults.
+- Shell rendering of commands (PowerShell, POSIX); this loader only selects argv.
+- CI-readiness evaluation (`ci.required_checks`, validation cases Q-01 to Q-11).
+- Renaming `dayflow-*` names and `DAYFLOW_*` variables.
+- An active Dayflow `kordrun.config.json` and Dayflow resolution-equality checks (E-01 to E-10).
+- Hosted Linux and Windows CI results for this change, which belong to the pull request.
+
+Coverage mapping: [validation cases section 18](workflow-config/VALIDATION_CASES.md).
