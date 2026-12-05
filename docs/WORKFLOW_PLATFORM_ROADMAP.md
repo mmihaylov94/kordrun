@@ -1,7 +1,7 @@
 # Workflow platform roadmap
 
 Updated: 2026-12-05.
-Status: steps 1 and 2 closed for progression. The remaining support limitations have explicit follow-up gates below; they are not reported as fixed or verified. Step 3: contract designed; not implemented (no workflow tool reads it). Step 4 complete: the public `mmihaylov94/kordrun` repository contains the verified extraction and local package; main protection is active. Next: step 5, generalize the implementation. The project config name is `kordrun.config.json`. npm publication is not planned.
+Status: steps 1 and 2 closed for progression. The remaining support limitations have explicit follow-up gates below; they are not reported as fixed or verified. Step 3: contract designed; not implemented (no workflow tool reads it). Step 4 complete: the public `mmihaylov94/kordrun` repository contains the verified extraction and local package; main protection is active. Owner-authorized bootstrap now makes task/bug workflows installable at user level; see [USER_WORKFLOWS.md](USER_WORKFLOWS.md). Next: the step 5 configuration loader and remaining generalization. The project config name is `kordrun.config.json`. npm publication is not planned.
 
 This roadmap covers the development workflows, their distribution across projects, and centralized audit logging. It does not change the Dayflow app's release scope. The current foundation is merged through [PR #9](https://github.com/mmihaylov94/dayflow/pull/9): feature and bug workflows, role-specific agents, token capture, coordinator attribution, and the task audit recorder.
 
@@ -41,7 +41,7 @@ Items below retain their original order; progress is noted inline. Preserve the 
 
 6. **Package the Claude workflows.**
 
-   Bundle the agents, skills and lifecycle hooks into a versioned Claude plugin. Enable it explicitly per project, with project-specific guidance remaining in the repository. Verify invocation from both the VS Code extension and terminal, including new-session entry and interrupted-task recovery. Claude supports distributing these components together; see the [plugin documentation](https://code.claude.com/docs/en/plugins/overview).
+   Bundle the agents, skills and lifecycle hooks into a versioned Claude plugin. Install the shared plugin at user scope, with project-specific configuration, guidance and task audits remaining in each repository. The owner brought forward a minimal bootstrap before the config loader; the complete migration/pilot acceptance remains outstanding. Verify invocation from both the VS Code extension and terminal, including new-session entry and interrupted-task recovery. Claude supports distributing these components together; see the [plugin documentation](https://code.claude.com/docs/en/plugins/overview).
 
 7. **Package the command-line tools and collector.**
 

@@ -642,7 +642,7 @@ export function exportSaved(root, { now } = {}) {
   return { report, output };
 }
 
-export function main(argv = process.argv.slice(2)) {
+export function main(argv = process.argv.slice(2), root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     all: { type: 'boolean' }, saved: { type: 'boolean' }, help: { type: 'boolean' },
   } });
@@ -653,7 +653,6 @@ export function main(argv = process.argv.slice(2)) {
   if ((values.all && values.saved) || ((values.all || values.saved) ? positionals.length !== 0 : positionals.length !== 1)) {
     throw new Error('Supply one task directory, --all or --saved. See --help.');
   }
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   // User store: DAYFLOW_AUDIT_HOME, else the default location; under the test guard only an explicit override.
   const env = process.env;
   const dataDir = env.DAYFLOW_AUDIT_HOME ? (isAbsolute(env.DAYFLOW_AUDIT_HOME) ? env.DAYFLOW_AUDIT_HOME : undefined)

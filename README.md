@@ -3,8 +3,8 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: step 4 extraction and local packaging complete.** The configuration contract is designed;
-the loader, generalized Claude plugin and portable installation/update commands are not implemented.
+**Status: user-level task/bug workflow bootstrap implemented.** The configuration contract is designed;
+its loader, full consumer migration and collector installation/update packaging remain unimplemented.
 The selected project configuration filename is `kordrun.config.json`; no tool consumes it yet.
 
 ## Develop and verify
@@ -23,14 +23,22 @@ npm account or registry publication:
 npm install --ignore-scripts --offline --no-audit --no-fund /absolute/path/to/kordrun-0.1.0-dev.0.tgz
 ```
 
-This is a development snapshot, not an installed cross-project workflow. There is no `kordrun`
-command or automatic setup yet. Installation copies the package; it does not register repositories,
-activate Claude hooks, install services or replace the existing Dayflow collector.
+The npm archive is a development snapshot. npm installation alone copies files without activation.
+Use the explicit [user-level workflow installation](docs/USER_WORKFLOWS.md) to enable `/kordrun:task`
+and `/kordrun:bug` across local projects. It does not install services or replace the Dayflow collector.
 `private: true` prevents npm publication. The source repository is public; package distribution
 remains local, with no npm publication or hosted package release.
 
+## Claude workflows
+
+Run `npm run plugin:install`, then start a fresh Claude conversation in the project and invoke
+`/kordrun:task <request>` or `/kordrun:bug <report>`. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
+The bootstrap uses `origin`, its default branch and `docs/tasks/`; it refuses active configuration
+until the loader is implemented. No global permission changes or npm publication are needed.
+
 ## Layout
 
+- `plugin/`: portable skills, agent profiles, gated lifecycle hooks and shared protocol.
 - `tools/workflow/`: extracted Node tools and tests, retaining existing Dayflow defaults for now.
 - `templates/dayflow/.claude/`: inactive agent, skill and hook definitions; not automatically loaded.
 - `docs/WORKFLOW_CONFIG_CONTRACT.md`: authoritative reusable configuration design.

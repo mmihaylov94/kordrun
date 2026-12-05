@@ -27,7 +27,7 @@ test('private archive installs offline without activating hooks or including aud
   const [packed] = JSON.parse(npm(['pack', '--json', '--ignore-scripts', '--offline', '--pack-destination', temp]));
   const files = packed.files.map(item => item.path);
   assert.ok(files.includes('tools/workflow/audit-report.mjs'));
-  for (const required of ['scripts/pack.mjs', 'tests/package.test.mjs', '.github/workflows/workflow-tools.yml']) assert.ok(files.includes(required), required);
+  for (const required of ['scripts/pack.mjs', 'scripts/plugin-package.mjs', 'plugin/.claude-plugin/plugin.json', 'tests/plugin.test.mjs', 'tests/package.test.mjs', '.github/workflows/workflow-tools.yml']) assert.ok(files.includes(required), required);
   assert.ok(files.includes('templates/dayflow/.claude/skills/dayflow-task/SKILL.md'));
   assert.ok(files.includes('docs/workflow-config/project-config.v1.schema.json'));
   for (const name of files) {
@@ -49,4 +49,10 @@ test('private archive installs offline without activating hooks or including aud
   const help = spawnSync(process.execPath, [join(installed, 'tools/workflow/audit-report.mjs'), '--help'], { cwd: install, env, encoding: 'utf8', timeout: 10000 });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /--saved/);
+  const built = spawnSync(process.execPath, [join(installed, 'scripts/plugin-package.mjs'), 'build'], { cwd: install, env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(built.status, 0, built.stderr);
+  const artifact = JSON.parse(built.stdout);
+  assert.ok(existsSync(join(artifact.destination, 'skills/task/SKILL.md')));
+  assert.ok(existsSync(join(artifact.destination, 'tools/workflow/plugin-runtime.mjs')));
+  assert.equal(existsSync(join(install, '.claude')), false);
 });

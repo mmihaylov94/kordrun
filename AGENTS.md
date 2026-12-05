@@ -8,12 +8,14 @@ Do not publish packages or releases, change repository visibility, or activate m
 without explicit user authorization.
 The package must keep `private: true`. No install lifecycle scripts or implicit setup are allowed.
 
-Step 4 preserves the extracted implementation. Generalize through the configuration contract in
-step 5, then package the Claude plugin and service integration in later steps. Do not describe
+Step 4 preserved the extracted implementation. The owner brought forward a minimal user-level
+workflow bootstrap; see docs/USER_WORKFLOWS.md. Complete the configuration contract in step 5
+and the remaining plugin/service acceptance in later steps. Do not describe
 inactive templates, a proposed loader or untested platform support as operational.
 
 The definitions under templates/dayflow/.claude are inactive source material. Do not invoke them as
-Kordrun workflows or apply their Android-specific instructions to this repository. Do not copy or
+Kordrun workflows or apply their Android-specific instructions to this repository. Active portable
+definitions live in plugin/ and load only through the explicit personal plugin installation. Do not copy or
 rewrite historical Dayflow task audits. Preserve extraction provenance and append decision evidence.
 
 Use relevant Node tests and `npm run check` for full tooling changes. `npm run pack:local` builds
@@ -28,3 +30,8 @@ for ordinary direct work. Follow a full agent workflow only when explicitly invo
 Inspect changes and stage explicit paths for authorized commits. Never merge automatically.
 For PRs targeting main, require the current source head's Linux and Windows tooling checks.
 Update this file and CLAUDE.md consistently, and keep README setup aligned with implemented behavior.
+
+For explicitly invoked full Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
+conversation. Follow the installed protocol, role reuse, independent gates and audit recorder.
+The bootstrap intentionally refuses active kordrun.config.json until the loader exists. Do not
+activate the imported Dayflow templates or install/update collector services as a workflow side effect.

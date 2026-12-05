@@ -321,7 +321,7 @@ export async function startServer({ root, port = 0, sink, health, control }) {
 // User store location: DAYFLOW_AUDIT_HOME, else the default from audit-store.mjs defaultDataDir (kept in
 // sync by hand, because the hook must decide without importing that module). Under the test guard the
 // real default is never consulted.
-function userStoreDir(env = process.env) {
+export function userStoreDir(env = process.env) {
   if (env.DAYFLOW_AUDIT_HOME) return isAbsolute(env.DAYFLOW_AUDIT_HOME) ? env.DAYFLOW_AUDIT_HOME : null;
   if (env.DAYFLOW_REQUIRE_OVERRIDES === '1') return null;
   if (process.platform === 'win32') {
