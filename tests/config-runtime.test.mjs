@@ -13,7 +13,7 @@ import { buildPlugin, installPlugin, verifyPlugin } from '../scripts/plugin-pack
 import { readBindings, readEvents } from '../tools/workflow/agent-audit.mjs';
 import { readTaskRecords, readFollowUp } from '../tools/workflow/task-record.mjs';
 import { REPO, PACKAGE_VERSION, SHARED_LABEL, lfHash, json, credentialSamples, pluginProfiles, tempDir, tryLink } from './config-fixtures.mjs';
-import { MARKER, L04, defaultConfig, mergeConfig, createProject, assertNoneIn } from './runtime-fixtures.mjs';
+import { MARKER, L04, defaultConfig, mergeConfig, createProject, assertNoneIn, readTree } from './runtime-fixtures.mjs';
 
 const PLATFORM = platformFromNode(process.platform);
 const CONFIG_FILE = 'kordrun.config.json';
@@ -435,7 +435,7 @@ function recoveryCommands(out) {
   return { branch: match[1], head: match[2], previous: match[3] };
 }
 
-test('RT-08 a post-checkout hook that dirties the tree: prune fallback, no task files, exact manual recovery (new branch)', t => {
+test('RT-08 a post-checkout hook that dirties the tree: forced worktree removal, no task files, exact manual recovery (new branch)', t => {
   const p = createProject(t);
   p.installHook('post-checkout', 'echo hook > hook-artifact.txt');
   const base = p.git('rev-parse', 'upstream/trunk');
@@ -450,7 +450,7 @@ test('RT-08 a post-checkout hook that dirties the tree: prune fallback, no task 
   assert.ok(result.out.includes(`git update-ref -d refs/heads/${branch} ${base}`));
   assert.ok(result.out.indexOf('git switch trunk') < result.out.indexOf('git branch -d'), 'recovery switches away before touching the branch');
   noTaskDirectories(p);
-  // (i) the temporary worktree held an untracked hook file, so it was removed through the prune fallback.
+  // (i) the temporary worktree held an untracked hook file, so it was removed by `git worktree remove --force`.
   assert.deepEqual(p.leakedTemporaries(), []);
   assert.equal(p.worktreeCount(), 1);
   const registered = join(p.root, '.git/worktrees');
@@ -1414,4 +1414,285 @@ test('prune scope: a successful start also leaves an unrelated prunable worktree
   assert.deepEqual(adminEntries(p), entriesBefore);
   assert.match(p.gitRaw('worktree', 'list', '--porcelain'), /prunable/);
   assert.deepEqual(p.leakedTemporaries(), []);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// F001: cleanup of the temporary validation worktree. The faults below are SIMULATED through a test-only
+// `--import` preload (see runtime-fixtures.mjs, project.faults()); real Windows file-lock behaviour is not tested.
+
+/** Fail when any needle appears in a working-tree file (the .git directory is not part of the task tree). */
+function assertWorkingTreeFree(p, needles) {
+  for (const [path, bytes] of Object.entries(readTree(p.root))) {
+    if (path.startsWith('.git/')) continue;
+    for (const needle of needles) assert.ok(!bytes.includes(needle), `${path} contains ${needle}`);
+  }
+}
+
+/** Common assertions for a start that stopped because the validation worktree could not be cleaned up. */
+function assertCleanupFailureStopped(p, before, result, { originalFailure } = {}) {
+  const after = p.snapshot();
+  assert.equal(after.head, before.head, 'HEAD is unchanged: no switch');
+  assert.equal(after.branch, before.branch);
+  assert.equal(after.refs, before.refs, 'no branch was created');
+  assert.equal(after.status, before.status);
+  assert.deepEqual(after.tree, before.tree);
+  noTaskDirectories(p);
+  assert.doesNotMatch(result.out, /Startup stopped after switching/, 'nothing was switched');
+  assert.match(result.out, /clean ?up|could not (?:remove|clean)|still (?:exists|registered|remains)/i, 'the output names the cleanup failure:\n' + result.out);
+  assert.match(result.out, /git worktree remove --force/, 'narrowly scoped recovery command:\n' + result.out);
+  assert.doesNotMatch(result.out, /git worktree prune/, 'no repository-wide prune is ever printed');
+  for (const name of p.leakedTemporaries()) assert.ok(result.out.includes(name), 'the leftover directory is named in the recovery output');
+  if (originalFailure) assert.match(result.out, originalFailure, 'the original failure stays diagnosable:\n' + result.out);
+  assertWorkingTreeFree(p, [...p.temporaryPaths(), 'kordrun-validate-']);
+}
+
+test('F001 (simulated failing targeted removal) the fallback leaves an unrelated prunable worktree untouched', t => {
+  const p = createProject(t);
+  staleWorktree(p);
+  const entriesBefore = p.adminEntries();
+  assert.equal(entriesBefore.length, 1);
+  const staleDir = join(p.root, '.git/worktrees', entriesBefore[0]);
+  const metadataBefore = readTree(staleDir);
+  assert.ok(Object.keys(metadataBefore).length > 0);
+  // A real hook leaves an untracked file and fails; the simulated fault then makes every `git worktree remove` fail.
+  p.installHook('post-checkout', 'if [ -f .git ]; then echo leftover > leftover.txt; exit 1; fi');
+  const faults = p.faults({ failWorktreeRemove: true });
+  const result = p.startFail('f001-fallback', [], [], faults);
+  const log = faults.log();
+  assert.ok(log.some(entry => entry.args?.[1] === 'remove' && entry.failed), 'the targeted removal was observed failing, so the fallback path ran');
+  assert.ok(existsSync(staleDir), 'the unrelated administrative entry still exists');
+  assert.deepEqual(readTree(staleDir), metadataBefore, 'the unrelated registration metadata is byte-unchanged');
+  assert.ok(!log.some(entry => entry.args?.[1] === 'prune'), 'no repository-wide git worktree prune was run');
+  assert.match(p.gitRaw('worktree', 'list', '--porcelain'), /stale-worktree[\s\S]*prunable|prunable[\s\S]*stale-worktree/);
+  // The fallback removes only our own directory and our single administrative entry, so nothing of ours remains.
+  assert.deepEqual(p.adminEntries().filter(name => !entriesBefore.includes(name)), [], 'our own administrative entry is gone');
+  assert.deepEqual(p.leakedTemporaries(), [], 'our temporary directory is gone');
+  assert.ok(!p.gitRaw('worktree', 'list', '--porcelain').includes('kordrun-validate-'), 'our registration is gone');
+  assert.doesNotMatch(result.out, /git worktree prune/);
+  assert.equal(p.git('branch', '--show-current'), 'trunk');
+  noTaskDirectories(p);
+});
+
+test('F001 (real hook) a failing hook that leaves an untracked file does not make cleanup prune an unrelated worktree', t => {
+  const p = createProject(t);
+  staleWorktree(p);
+  const entriesBefore = p.adminEntries();
+  const staleDir = join(p.root, '.git/worktrees', entriesBefore[0]);
+  const metadataBefore = readTree(staleDir);
+  p.installHook('post-checkout', 'if [ -f .git ]; then echo leftover > leftover.txt; exit 1; fi');
+  const faults = p.faults();
+  p.startFail('f001-real-hook', [], [], faults);
+  assert.ok(existsSync(staleDir), 'the unrelated administrative entry still exists');
+  assert.deepEqual(readTree(staleDir), metadataBefore, 'the unrelated registration metadata is byte-unchanged');
+  assert.ok(!faults.log().some(entry => entry.args?.[1] === 'prune'), 'no repository-wide git worktree prune was run');
+  assert.deepEqual(p.adminEntries().filter(name => !entriesBefore.includes(name)), [], 'our own administrative entry is gone');
+  assert.deepEqual(p.leakedTemporaries(), [], 'our temporary directory is gone');
+  assert.ok(!p.gitRaw('worktree', 'list', '--porcelain').includes('kordrun-validate-'));
+  noTaskDirectories(p);
+});
+
+test('F001 (simulated) validation succeeds, then removal fails: start stops before the switch with a scoped recovery', t => {
+  const p = createProject(t);
+  const before = p.snapshot();
+  const faults = p.faults({ rmEbusy: true, failWorktreeRemove: true });
+  const result = p.startFail('f001-removal', [], [], faults);
+  const log = faults.log();
+  assert.ok(log.some(entry => entry.fn === 'rmSync' && entry.faulted), 'the EBUSY fault was injected');
+  assert.ok(log.some(entry => entry.args?.[1] === 'remove' && entry.failed), 'the git worktree remove fault was injected');
+  assertCleanupFailureStopped(p, before, result, { originalFailure: /validated successfully/ });
+  assert.deepEqual(p.records('work/audit'), [], 'no task records exist');
+});
+
+test('F001 (simulated) EBUSY on the temporary directory alone is a startup failure, not a recorded success', t => {
+  const p = createProject(t);
+  const before = p.snapshot();
+  const faults = p.faults({ rmEbusy: true });
+  const result = p.startFail('f001-ebusy', [], [], faults);
+  assert.ok(faults.log().some(entry => entry.fn === 'rmSync' && entry.faulted));
+  assert.doesNotMatch(result.stdout, /"status":\s*"recorded"/);
+  assertCleanupFailureStopped(p, before, result, { originalFailure: /validated successfully/ });
+});
+
+test('F001 (simulated) a failed validation combined with a failed cleanup reports both failures', async t => {
+  await t.test('invalid target configuration', sub => {
+    const p = createProject(sub);
+    p.remoteBranch('target', { files: { [CONFIG_FILE]: json({ ...defaultConfig(), bogus_setting: true }) } });
+    const before = p.snapshot();
+    const faults = p.faults({ rmEbusy: true, failWorktreeRemove: true });
+    const result = p.startFail('f001-invalid', [], ['--base', 'upstream/target'], faults);
+    assert.ok(faults.log().some(entry => entry.fn === 'rmSync' && entry.faulted));
+    assertCleanupFailureStopped(p, before, result, { originalFailure: /unknown|bogus_setting/i });
+  });
+
+  await t.test('failing post-checkout hook in the validation worktree', sub => {
+    const p = createProject(sub);
+    p.installHook('post-checkout', FAIL_IN_LINKED_WORKTREE);
+    const before = p.snapshot();
+    const faults = p.faults({ rmEbusy: true, failWorktreeRemove: true });
+    const result = p.startFail('f001-hook', [], [], faults);
+    assertCleanupFailureStopped(p, before, result, { originalFailure: /hook refused the worktree|Could not create the temporary validation worktree/ });
+  });
+});
+
+test('F001 normal cleanup removes the temporary directory, its parent and our worktree registration', t => {
+  const p = createProject(t);
+  const faults = p.faults();
+  const started = p.start('f001-clean', [], faults);
+  assert.equal(started.configuration.status, 'recorded');
+  const log = faults.log();
+  assert.ok(log.some(entry => entry.args?.[1] === 'add'), 'a validation worktree was created');
+  assert.ok(log.some(entry => entry.args?.[1] === 'remove' && !entry.failed), 'it was removed by git');
+  assert.ok(!log.some(entry => entry.args?.[1] === 'prune'), 'no prune');
+  assert.deepEqual(p.leakedTemporaries(), [], 'the temporary parent directory is gone');
+  assert.equal(p.worktreeCount(), 1, 'git worktree list shows only the main worktree');
+  assert.deepEqual(p.adminEntries(), [], 'no administrative entry of ours remains');
+  assert.ok(!p.gitRaw('worktree', 'list', '--porcelain').includes('kordrun-validate-'));
+  assertNoneIn('task directory', p.temporaryPaths(), '', join(p.root, started.taskPath));
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// F001 repair round 1: link guard, ownership through the listing, no false failure
+
+/** An unrelated registered worktree holding uncommitted work, with a probe of everything that must not change. */
+function otherWorktree(p) {
+  const path = join(p.dir, 'other-worktree');
+  p.git('worktree', 'add', '-q', '-b', 'feature/other-holder', path);
+  writeFileSync(join(path, 'uncommitted.txt'), 'precious uncommitted work\n');
+  writeFileSync(join(path, 'README.md'), '# edited and not committed\n');
+  const admin = join(p.root, '.git/worktrees/other-worktree');
+  assert.ok(existsSync(admin), 'git registered the other worktree as other-worktree');
+  const state = () => ({
+    files: readTree(path),
+    status: p.gitRaw('-C', path, 'status', '--porcelain=v1', '-uall'),
+    admin: readTree(admin),
+    listed: p.gitRaw('worktree', 'list', '--porcelain').split(/\r?\n\r?\n/).filter(block => block.includes('other-worktree'))
+  });
+  const initial = state();
+  assert.match(initial.status, /uncommitted\.txt/);
+  assert.match(initial.status, /README\.md/);
+  assert.equal(initial.listed.length, 1);
+  return { path, admin, state, initial };
+}
+
+test('F001 (simulated link swap) a temporary worktree path replaced by a link to another worktree is never removed through git', t => {
+  const p = createProject(t);
+  const other = otherWorktree(p);
+  const probe = tryLink(other.path, join(p.dir, 'link-probe'), 'junction');
+  if (!probe.ok) { t.skip(probe.reason); return; }
+  const head = p.git('rev-parse', 'HEAD');
+  const faults = p.faults({ linkTo: other.path });
+  const result = p.startFail('f001-link', [], [], faults);
+  const log = faults.log();
+  assert.ok(log.some(entry => entry.fn === 'interfere' && entry.kind === 'link'), 'the temporary worktree path was swapped for a link at the start of cleanup:\n' + JSON.stringify(log));
+  // The other worktree is unchanged in every respect git or the file system could change.
+  assert.deepEqual(other.state(), other.initial, 'the other worktree, its uncommitted files, its registration and its administrative entry survived');
+  for (const call of log.filter(entry => entry.args?.[1] === 'remove')) {
+    const target = String(call.args.at(-1));
+    assert.ok(!target.includes('kordrun-validate-'), 'no git worktree remove was run on the link: ' + target);
+    assert.ok(!target.replaceAll('\\', '/').toLowerCase().endsWith('other-worktree'), 'no git worktree remove was run on the other worktree: ' + target);
+  }
+  assert.ok(!log.some(entry => entry.args?.[1] === 'prune'), 'no prune');
+  // Start stopped before the switch, with nothing written, and says why.
+  assert.equal(p.git('rev-parse', 'HEAD'), head);
+  assert.equal(p.git('branch', '--show-current'), 'trunk');
+  noTaskDirectories(p);
+  assert.deepEqual(p.records('work/audit'), []);
+  assert.doesNotMatch(result.out, /Startup stopped after switching/, 'nothing was switched');
+  assert.match(result.out, /clean ?up|could not (?:remove|clean)|still (?:exists|registered|remains)/i, 'the output names the cleanup failure:\n' + result.out);
+  assert.match(result.out, /not our (?:temporary )?(?:worktree )?directory/i, 'the output reports that the path was not our directory:\n' + result.out);
+  assert.doesNotMatch(result.out, /git worktree prune/);
+  assertWorkingTreeFree(p, [...p.temporaryPaths(), 'kordrun-validate-']);
+  // Recovery for a link: the link itself goes first, never its target, and nothing recursive is aimed at it.
+  const lines = result.out.split(/\r?\n/);
+  const links = [...new Set(result.out.match(/[^\s"']*kordrun-validate-[^\s"'\\/]+[\\/]w(?=["'\s]|$)/g) ?? [])];
+  assert.equal(links.length, 1, 'the output names exactly one temporary worktree path <w>:\n' + result.out);
+  const [link] = links;
+  const linkStep = lines.findIndex(line => line.includes(`rmdir "${link}"`) || line.includes(`rm "${link}"`));
+  assert.ok(linkStep >= 0, 'the recovery has a link-only removal step (rmdir without /s, rm without -r) for our <w>:\n' + result.out);
+  const removeLines = lines.map((line, index) => ({ line, index })).filter(({ line }) => line.includes('git worktree remove'));
+  for (const { line, index } of removeLines) assert.ok(index > linkStep, `the git worktree remove line comes after the link removal step: ${line}\n` + result.out);
+  for (const line of lines.filter(entry => entry.includes(link))) {
+    assert.doesNotMatch(line, /(?:^|\s)\/s(?=\s|$)/i, 'no rmdir /s targets <w>: ' + line);
+    assert.doesNotMatch(line, /\brm\s+-\S*[rR]/, 'no rm -r targets <w>: ' + line);
+  }
+});
+
+/**
+ * Ownership of our administrative entry must come from the listing and the gitdir match when <worktree>/.git cannot be
+ * used. `makeDotGit(staleEntryDirectory)` is the simulated damage to <worktree>/.git done at the start of cleanup; every
+ * `git worktree remove` is simulated to fail, so the fallback is the only way to clean up.
+ */
+function listingCase(t, slug, damage, makeDotGit) {
+  const p = createProject(t);
+  staleWorktree(p);
+  const [staleName] = p.adminEntries();
+  const staleDir = join(p.root, '.git/worktrees', staleName);
+  const staleBefore = readTree(staleDir);
+  const before = p.snapshot();
+  const faults = p.faults({ failWorktreeRemove: true, dotGit: makeDotGit(staleDir.replaceAll('\\', '/')) });
+  const result = p.run(['start', slug, '--prompt-file', p.prompt], faults);
+  const log = faults.log();
+  assert.ok(log.some(entry => entry.fn === 'interfere' && entry.kind === damage), `${damage} was applied to the validation worktree:\n` + JSON.stringify(log));
+  assert.ok(log.some(entry => entry.args?.[1] === 'remove' && entry.failed), 'the targeted removal failed, so ownership decided the fallback');
+  assert.ok(!log.some(entry => entry.args?.[1] === 'prune'), 'no repository-wide prune was run');
+  // Nothing outside our own entry is deleted, and the unrelated entry is never named.
+  assert.ok(existsSync(staleDir), 'the unrelated administrative entry still exists');
+  assert.deepEqual(readTree(staleDir), staleBefore, 'the unrelated registration metadata is byte-unchanged');
+  assert.match(p.gitRaw('worktree', 'list', '--porcelain'), /stale-worktree[\s\S]*prunable|prunable[\s\S]*stale-worktree/, 'the unrelated worktree is still registered and prunable');
+  assert.doesNotMatch(result.out, /stale-worktree/, 'the unrelated entry is never named in the output:\n' + result.out);
+  assert.doesNotMatch(result.out, /git worktree prune/);
+  assert.deepEqual(p.adminEntries().filter(name => name !== staleName).filter(name => !/^w\d*$/.test(name)), [], 'no other entry appeared or went missing');
+  if (result.status === 0) {
+    // Cleanup succeeded fully: nothing of ours remains, the start went on normally.
+    assert.equal(JSON.parse(result.stdout).configuration.status, 'recorded');
+    assert.deepEqual(p.leakedTemporaries(), [], 'our temporary directory is gone');
+    assert.deepEqual(p.adminEntries(), [staleName], 'our administrative entry is gone, the unrelated one remains');
+    assert.ok(!p.gitRaw('worktree', 'list', '--porcelain').includes('kordrun-validate-'), 'our registration is gone');
+  } else {
+    // Cleanup could not prove ownership: it fails with only our paths named.
+    assertCleanupFailureStopped(p, before, result, { originalFailure: /validated successfully/ });
+  }
+  return { p, result };
+}
+
+test('F001 (simulated) ownership found through the listing when <worktree>/.git is deleted: only our entry can go', t => {
+  listingCase(t, 'f001-no-dotgit', 'remove-dot-git', () => ({ remove: true }));
+});
+
+test('F001 (simulated) <worktree>/.git rewritten to an unrelated entry: the unrelated entry is neither deleted nor named', t => {
+  listingCase(t, 'f001-wrong-dotgit', 'rewrite-dot-git', staleEntry => ({ pointAt: staleEntry }));
+});
+
+test('F001 (simulated) a failing ownership check after a clean removal is not a startup failure', t => {
+  const p = createProject(t);
+  const faults = p.faults({ failCommonDir: true });
+  const started = p.start('f001-no-false-failure', [], faults);
+  const log = faults.log();
+  assert.ok(log.some(entry => entry.args?.[1] === '--git-common-dir' && entry.failed && entry.simulated), 'the ownership check was made to fail:\n' + JSON.stringify(log));
+  assert.ok(log.some(entry => entry.args?.[1] === 'remove' && !entry.failed), 'git removed our worktree');
+  assert.equal(started.configuration.status, 'recorded');
+  assert.deepEqual(p.leakedTemporaries(), [], 'our temporary directory is gone');
+  assert.equal(p.worktreeCount(), 1, 'git worktree list shows only the main worktree');
+  assert.deepEqual(p.adminEntries(), [], 'no administrative entry of ours remains');
+  assertNoneIn('task directory', p.temporaryPaths(), '', join(p.root, started.taskPath));
+});
+
+test('F001 (simulated) a failing ownership check still fails the start when the fallback was needed', t => {
+  const p = createProject(t);
+  staleWorktree(p);
+  const [staleName] = p.adminEntries();
+  const staleDir = join(p.root, '.git/worktrees', staleName);
+  const staleBefore = readTree(staleDir);
+  const before = p.snapshot();
+  const faults = p.faults({ failCommonDir: true, failWorktreeRemove: true });
+  const result = p.startFail('f001-ownership-needed', [], [], faults);
+  const log = faults.log();
+  assert.ok(log.some(entry => entry.args?.[1] === '--git-common-dir' && entry.failed && entry.simulated), 'the ownership check was made to fail');
+  assert.ok(log.some(entry => entry.args?.[1] === 'remove' && entry.failed), 'the targeted removal failed');
+  assert.ok(existsSync(staleDir), 'the unrelated administrative entry still exists');
+  assert.deepEqual(readTree(staleDir), staleBefore, 'the unrelated registration metadata is byte-unchanged');
+  assert.ok(!log.some(entry => entry.args?.[1] === 'prune'), 'no repository-wide prune was run');
+  assertCleanupFailureStopped(p, before, result, { originalFailure: /validated successfully/ });
+  assert.match(result.out, /ownership|git-common-dir|administrative entry/i, 'the output says why our entry could not be removed:\n' + result.out);
+  assert.doesNotMatch(result.out, /stale-worktree/, 'the unrelated entry is never named');
 });

@@ -64,8 +64,16 @@ prefixes from the configuration. It refuses a base/branch that adds or removes k
 and one whose enforced settings or project.id differ from the checkout's, even when the file would
 otherwise validate; start from a checkout of that commit instead. Otherwise the target configuration
 is validated in a temporary detached worktree outside the repository (a full checkout that runs the
-repository's post-checkout hook and filters). It is always removed and its path is never printed. A
-hook or filter failure at that step refuses start with nothing checked out. A failure after the real
+repository's post-checkout hook and filters). Only while its path is still a real directory inside
+this run's temporary parent is it removed, with `git worktree remove --force`; a link or outside path
+is never removed through. If that removal fails, only this run's own worktree directory and its single
+administrative entry are removed, after ownership is verified; there is no `git worktree prune` and
+no repository-wide sweep. Its path is scrubbed from all output, task records
+and evidence, with one exception. If anything of ours remains or cannot be checked, start fails before
+the switch (exit non-zero, nothing checked out, no task files, no records). The output keeps the
+original validation outcome and prints the exact paths with narrowly scoped recovery commands; for a
+link it says to remove only the link itself first. A hook or filter failure at that step refuses
+start with nothing checked out. A failure after the real
 switch writes no task files, rewinds nothing and prints the "stopped after switching" output with the
 exact state and manual commands. task.json is written last, so a directory without it, or a
 configured one without a config-resolution record, is incomplete and never treated as initialized.

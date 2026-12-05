@@ -348,6 +348,8 @@ Deviations from the oracle text and plan:
 
 Limitation: the loader's task-layer diagnostics at start are normally pre-empted by runtime refusals (`planTask` and the enforced-setting check). Only invalid-target cases reach the worktree diagnostics.
 
+Limitation: the F001 cleanup-failure tests (`tests/config-runtime.test.mjs`) use simulated faults. Real Windows file-lock behaviour of the temporary worktree cleanup is untested.
+
 Named deferrals (not covered, not delivered):
 
 | Cases | Deferred to |

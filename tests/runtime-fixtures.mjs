@@ -4,8 +4,9 @@
 // directory, real services or the network. Like config-fixtures.mjs this module imports nothing from
 // tools/workflow, so a missing or broken runtime fails only the test files that need it.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, chmodSync, realpathSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, chmodSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { REPO, tempDir, isolatedGitEnv, json, treeSnapshot } from './config-fixtures.mjs';
 
@@ -140,8 +141,8 @@ export function createProject(t, { config = defaultConfig(), remoteName = 'upstr
       chmodSync(file, 0o755);
       return file;
     },
-    run(args, { cwd = root, env: extra = {}, input, runtime = RUNTIME } = {}) {
-      const result = spawnSync(process.execPath, [runtime, ...args], { cwd, encoding: 'utf8', timeout: 120000, input, env: { ...env, ...extra } });
+    run(args, { cwd = root, env: extra = {}, input, runtime = RUNTIME, nodeArgs = [] } = {}) {
+      const result = spawnSync(process.execPath, [...nodeArgs, runtime, ...args], { cwd, encoding: 'utf8', timeout: 120000, input, env: { ...env, ...extra } });
       assert.equal(result.error, undefined, String(result.error));
       return { status: result.status, stdout: result.stdout, stderr: result.stderr, out: result.stdout + '\n' + result.stderr };
     },
@@ -191,6 +192,32 @@ export function createProject(t, { config = defaultConfig(), remoteName = 'upstr
     worktreeCount: () => project.gitRaw('worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).length,
     /** Temporary validation directories left in the isolated TMPDIR. */
     leakedTemporaries: () => readdirSync(tmp).filter(name => name.startsWith('kordrun-validate-')),
+    /**
+     * Test-only fault injection (simulated faults, not real Windows file locks). Writes a preload that the runtime CLI is
+     * spawned with (`--import`); it wraps fs.rmSync and child_process.execFileSync/spawnSync, then calls
+     * module.syncBuiltinESMExports() so the runtime's named imports see the wrappers. Only the preload reads the two
+     * environment variables. Returns run options ({nodeArgs, env}) and `log()`, the observed calls.
+     * Faults: rmEbusy (recursive rmSync of a kordrun-validate-* path throws EBUSY), failWorktreeRemove (every
+     * `git worktree remove` fails with status 1), failCommonDir (`git rev-parse --git-common-dir` fails with status 1; the
+     * runtime only runs it while cleaning up). Worktree git calls and validation-path rmSync calls are always logged.
+     * Interference with our temporary worktree directory, done once at the start of cleanup (after the validation file was
+     * removed, before any git call of the cleanup): `linkTo` replaces <parent>/w by a junction (a symbolic link where
+     * junctions do not exist) to that absolute directory; `dotGit` is `{ remove: true }` (delete <worktree>/.git) or
+     * `{ pointAt: <absolute entry directory> }` (rewrite it to `gitdir: <entry>`). Every interference is logged as
+     * `{ fn: 'interfere', kind, ... }`, so a test can prove it happened.
+     */
+    faults({ rmEbusy = false, failWorktreeRemove = false, failCommonDir = false, linkTo = null, dotGit = null } = {}) {
+      const file = join(dir, 'fault-preload.mjs');
+      const logFile = join(dir, 'fault-log.jsonl');
+      writeFileSync(file, FAULT_PRELOAD);
+      return {
+        nodeArgs: ['--import', pathToFileURL(file).href],
+        env: { KORDRUN_TEST_FAULT: JSON.stringify({ rmEbusy, failWorktreeRemove, failCommonDir, linkTo, dotGit }), KORDRUN_TEST_FAULT_LOG: logFile },
+        log: () => (existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
+      };
+    },
+    /** Administration entries below .git/worktrees (linked worktrees git knows about). */
+    adminEntries: () => (existsSync(join(root, '.git/worktrees')) ? readdirSync(join(root, '.git/worktrees')).sort() : []),
     /** The isolated TMPDIR in every spelling a leaked temporary worktree path could take. */
     temporaryPaths() {
       return [...new Set([tmp, realpathSync.native(tmp)].flatMap(value => [value, value.replaceAll('\\', '/')]))];
@@ -213,3 +240,92 @@ export function assertNoneIn(label, needles, text, dir) {
     for (const [path, bytes] of Object.entries(readTree(dir))) assert.ok(!bytes.includes(needle), `${label}: ${path} contains ${needle}`);
   }
 }
+
+/** The preload used by project.faults(); see there. */
+const FAULT_PRELOAD = `
+import fs, { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const fault = JSON.parse(process.env.KORDRUN_TEST_FAULT ?? '{}');
+const logFile = process.env.KORDRUN_TEST_FAULT_LOG;
+const log = entry => { if (logFile) appendFileSync(logFile, JSON.stringify(entry) + '\\n'); };
+
+const realRmSync = fs.rmSync;
+let worktreePath = null;
+let interfered = false;
+// Simulated interference with our temporary worktree, once, at the start of cleanup.
+function interfere(reason) {
+  if (interfered || !worktreePath || !(fault.linkTo || fault.dotGit)) return;
+  interfered = true;
+  try {
+    if (fault.linkTo) {
+      realRmSync(worktreePath, { recursive: true, force: true });
+      fs.symlinkSync(fault.linkTo, worktreePath, 'junction');
+      log({ fn: 'interfere', kind: 'link', path: worktreePath, target: fault.linkTo, reason });
+    } else if (fault.dotGit.remove) {
+      realRmSync(join(worktreePath, '.git'), { force: true });
+      log({ fn: 'interfere', kind: 'remove-dot-git', path: worktreePath, reason });
+    } else {
+      // Windows refuses to open the linked worktree's .git file for writing (EPERM), so replace the file instead.
+      const file = join(worktreePath, '.git');
+      const text = 'gitdir: ' + fault.dotGit.pointAt + '\\n';
+      try { realRmSync(file, { force: true }); fs.writeFileSync(file, text); }
+      catch {
+        try { fs.writeFileSync(file + '.replacement', text); fs.renameSync(file + '.replacement', file); }
+        catch { fs.chmodSync(file, 0o666); fs.writeFileSync(file, text); }
+      }
+      log({ fn: 'interfere', kind: 'rewrite-dot-git', path: worktreePath, target: fault.dotGit.pointAt, reason });
+    }
+  } catch (error) {
+    log({ fn: 'interfere', kind: 'error', message: String(error.message) });
+  }
+}
+
+fs.rmSync = function rmSync(path, options) {
+  const text = String(path);
+  const ours = text.includes('kordrun-validate-');
+  if (ours && options?.recursive) {
+    const faulted = Boolean(fault.rmEbusy);
+    log({ fn: 'rmSync', path: text, faulted });
+    if (faulted) throw Object.assign(new Error("EBUSY: resource busy or locked, rmdir '" + text + "' (simulated)"), { code: 'EBUSY', errno: -4082, syscall: 'rmdir', path: text });
+  }
+  const value = realRmSync.apply(this, arguments);
+  // Cleanup starts by removing the task file this validation wrote into the worktree.
+  if (ours && !options?.recursive && /task\\.json$/.test(text)) interfere('validation file removed');
+  return value;
+};
+
+const isGit = command => /(?:^|[\\\\/])git(?:\\.exe)?$/i.test(String(command));
+for (const name of ['execFileSync', 'spawnSync']) {
+  const real = childProcess[name];
+  childProcess[name] = function (command, args, ...rest) {
+    const list = Array.isArray(args) ? args : [];
+    const simulate = (call, text) => {
+      log({ fn: name, args: call, failed: true, simulated: true });
+      const stderr = 'fatal: simulated ' + text + ' failure\\n';
+      if (name === 'spawnSync') return { status: 1, signal: null, stdout: '', stderr, output: [null, '', stderr], pid: 0 };
+      throw Object.assign(new Error('Command failed: ' + text + ' (simulated)'), { status: 1, stdout: '', stderr });
+    };
+    if (isGit(command) && list.includes('--git-common-dir')) {
+      interfere('before rev-parse --git-common-dir');
+      if (fault.failCommonDir) return simulate(['rev-parse', '--git-common-dir'], 'git rev-parse --git-common-dir');
+    }
+    const at = isGit(command) ? list.indexOf('worktree') : -1;
+    if (at < 0) return real.call(this, command, args, ...rest);
+    const call = list.slice(at);
+    if (call[1] === 'add') worktreePath = call[call.length - 2];
+    if (call[1] === 'remove' || call[1] === 'list') interfere('before worktree ' + call[1]);
+    if (call[1] === 'remove' && fault.failWorktreeRemove) return simulate(call, 'git worktree remove');
+    try {
+      const value = real.call(this, command, args, ...rest);
+      log({ fn: name, args: call, failed: name === 'spawnSync' ? value.status !== 0 : false });
+      return value;
+    } catch (error) {
+      log({ fn: name, args: call, failed: true });
+      throw error;
+    }
+  };
+}
+syncBuiltinESMExports();
+`;

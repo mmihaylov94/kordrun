@@ -2,7 +2,7 @@
 // Machine-local inputs are deliberately not passed (A-03 deferred), so effective.machine stays null.
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, isAbsolute } from 'node:path';
+import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { git } from './start-task.mjs';
 import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode } from './config-loader.mjs';
 
@@ -74,7 +74,11 @@ function samePathKey(path) { return process.platform === 'win32' ? path.toLowerC
 
 /**
  * Validate the target configuration in a temporary detached worktree outside the repository (C1).
- * The worktree is always removed (git worktree prune as fallback) and its path is never returned or printed.
+ * Cleanup removes only what this call created: its own worktree (git worktree remove --force), and in the
+ * fallback its own worktree directory and its single verified administrative entry. There is no
+ * repository-wide prune. The temporary path is scrubbed from the validation outcome. If cleanup leaves
+ * anything behind, a cleanup error is thrown before any switch or write; that error is the one exception
+ * that prints the exact temporary paths, together with narrowly scoped recovery commands.
  */
 export function validateInWorktree(root, baseCommit, taskPath, taskBytes, overrides) {
   const created = mkdtempSync(join(tmpdir(), 'kordrun-validate-'));
@@ -90,6 +94,7 @@ export function validateInWorktree(root, baseCommit, taskPath, taskBytes, overri
   let attempted = false;
   const madeDirectories = [];
   let writtenFile = null;
+  let outcome;
   try {
     if (inside(samePathKey(realpathSync.native(root)), samePathKey(parent))) {
       throw new Error('The temporary validation directory would be inside the repository; set the temporary directory outside it. Nothing was checked out.');
@@ -113,43 +118,167 @@ export function validateInWorktree(root, baseCommit, taskPath, taskBytes, overri
     writtenFile = join(current, 'task.json');
     writeFileSync(writtenFile, taskBytes, { flag: 'wx' });
     const result = loadProject(worktree, { task: { path: taskPath, overrides } });
-    if (result.ok) return result;
-    const clean = item => ({ ...item, message: scrub(item.message) });
-    return { ok: false, config: null, resolution: null, diagnostics: result.diagnostics.map(clean), warnings: result.warnings.map(clean) };
-  } catch (error) {
-    throw Object.assign(new Error(scrub(error.message)), { code: error.code });
-  } finally {
-    try { if (writtenFile) rmSync(writtenFile, { force: true }); } catch { /* removal below */ }
-    for (const directory of madeDirectories.reverse()) { try { rmdirSync(directory); } catch { /* removal below */ } }
-    if (attempted) {
-      let removed = false;
-      try { git(root, 'worktree', 'remove', worktree); removed = true; } catch { /* hook or filter output left files */ }
-      if (!removed) {
-        try { rmSync(parent, { recursive: true, force: true }); } catch { /* prune still runs */ }
-        // Prune only while our entry is still registered, so other worktrees' admin entries are left alone.
-        if (worktreeListed(root, [worktree, join(created, 'w')])) {
-          try { git(root, 'worktree', 'prune'); } catch { /* reported by git status later */ }
-        }
-      }
+    if (result.ok) outcome = { result };
+    else {
+      const clean = item => ({ ...item, message: scrub(item.message) });
+      outcome = { result: { ok: false, config: null, resolution: null, diagnostics: result.diagnostics.map(clean), warnings: result.warnings.map(clean) } };
     }
-    try { rmSync(parent, { recursive: true, force: true }); } catch { /* best effort; never printed */ }
+  } catch (error) {
+    outcome = { error: Object.assign(new Error(scrub(error.message)), { code: error.code }) };
   }
+  const cleanup = cleanUpValidation({ root, created, parent, worktree, attempted, writtenFile, madeDirectories });
+  if (cleanup.leftovers.length) throw cleanupError(cleanup, outcome);
+  if (outcome.error) throw outcome.error;
+  return outcome.result;
 }
 
-// Separator-, trailing-slash- and (on Windows) case-insensitive comparison against git's porcelain listing.
+// Separator-, trailing-slash- and (on Windows) case-insensitive path comparison.
 const worktreeKey = path => {
   const value = String(path).replaceAll('\\', '/').replace(/\/+$/, '');
   return process.platform === 'win32' ? value.toLowerCase() : value;
 };
-function worktreeListed(root, candidates) {
-  let listing;
-  try { listing = git(root, 'worktree', 'list', '--porcelain'); } catch { return true; } // unknown: prune to be safe
+const exists = path => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
+function pathKeys(...paths) {
   const keys = new Set();
-  for (const candidate of candidates) {
-    keys.add(worktreeKey(candidate));
-    try { keys.add(worktreeKey(realpathSync.native(candidate))); } catch { /* removed already */ }
+  for (const path of paths) {
+    keys.add(worktreeKey(path));
+    try { keys.add(worktreeKey(realpathSync.native(path))); } catch { /* removed or not created */ }
   }
-  return listing.split(/\r?\n/).filter(line => line.startsWith('worktree ')).some(line => keys.has(worktreeKey(line.slice('worktree '.length))));
+  return keys;
+}
+/** True when `git worktree list --porcelain` registers our exact worktree path; throws when it cannot be read. */
+function registered(root, keys) {
+  return git(root, 'worktree', 'list', '--porcelain').split(/\r?\n/)
+    .filter(line => line.startsWith('worktree ')).some(line => keys.has(worktreeKey(line.slice('worktree '.length))));
+}
+function gitdirTarget(file, base) {
+  const text = readFileSync(file, 'utf8').trim();
+  const value = text.startsWith('gitdir:') ? text.slice('gitdir:'.length).trim() : text;
+  return isAbsolute(value) ? resolve(value) : resolve(base, value);
+}
+
+/**
+ * Identify this invocation's administrative entry (from <worktree>/.git, else from an exact listing match whose
+ * gitdir file points back to our worktree) and prove ownership: a direct child of <common dir>/worktrees, its
+ * gitdir resolves to <our worktree>/.git, and our worktree is inside our own mkdtemp parent. Read-only.
+ */
+function ownedAdminEntry(root, created, parent, worktree) {
+  const reported = git(root, 'rev-parse', '--git-common-dir');
+  const worktreesDir = join(isAbsolute(reported) ? reported : join(root, reported), 'worktrees');
+  const dotGit = pathKeys(join(worktree, '.git'), join(created, 'w', '.git'));
+  // Our worktree must be our own mkdtemp parent's child, lexically and (when present) by real path.
+  if (worktreeKey(dirname(worktree)) !== worktreeKey(parent) ||
+      (exists(worktree) && !inside(samePathKey(parent), samePathKey(realpathSync.native(worktree))))) return { entry: null, proven: false, dotGit };
+  let candidates = [];
+  const marker = join(worktree, '.git');
+  if (exists(marker) && lstatSync(marker).isFile()) candidates = [gitdirTarget(marker, worktree)];
+  else if (registered(root, pathKeys(worktree, join(created, 'w'))) && exists(worktreesDir)) {
+    candidates = readdirSync(worktreesDir).map(name => join(worktreesDir, name));
+  }
+  const worktreesKeys = pathKeys(worktreesDir);
+  for (const entry of candidates) {
+    let stat;
+    try { stat = lstatSync(entry); } catch { continue; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    let real;
+    try { real = realpathSync.native(entry); } catch { continue; }
+    if (![...pathKeys(dirname(real))].some(key => worktreesKeys.has(key))) continue; // a direct child of <common dir>/worktrees
+    let target;
+    try { target = gitdirTarget(join(entry, 'gitdir'), entry); } catch { continue; }
+    if ([...pathKeys(target)].some(key => dotGit.has(key))) return { entry, proven: true, dotGit };
+  }
+  // An unproven candidate is never returned, so it is never removed or named.
+  return { entry: null, proven: false, dotGit };
+}
+
+/** True when <parent>/w is absent, or is a real directory (not a link or junction) whose real path is inside parent. */
+function ourWorktreeDirectory(parent, worktree) {
+  if (!exists(worktree)) return true;
+  const stat = lstatSync(worktree);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+  return inside(samePathKey(parent), samePathKey(realpathSync.native(worktree)));
+}
+/** Re-read the entry's gitdir file immediately before deletion; delete only while it still points to our .git. */
+function stillOurs(admin) {
+  try {
+    const stat = lstatSync(admin.entry);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    return [...pathKeys(gitdirTarget(join(admin.entry, 'gitdir'), admin.entry))].some(key => admin.dotGit.has(key));
+  } catch { return false; }
+}
+
+function cleanUpValidation({ root, created, parent, worktree, attempted, writtenFile, madeDirectories }) {
+  try { if (writtenFile) rmSync(writtenFile, { force: true }); } catch { /* git worktree remove --force covers it */ }
+  for (const directory of [...madeDirectories].reverse()) { try { rmdirSync(directory); } catch { /* covered below */ } }
+  // Path guard: never run a destructive step on <parent>/w unless it is our own real directory.
+  let guarded;
+  try { guarded = ourWorktreeDirectory(parent, worktree); } catch { guarded = false; }
+  let admin = { entry: null, proven: false, dotGit: new Set() };
+  let ownershipError = null;
+  let removed = true;
+  if (attempted && guarded) {
+    try { admin = ownedAdminEntry(root, created, parent, worktree); } catch (error) { ownershipError = 'ownership check failed (' + error.message.split(/\r?\n/)[0] + ')'; }
+    removed = false;
+    try { git(root, 'worktree', 'remove', '--force', worktree); removed = true; } catch { /* fallback below */ }
+    if (!removed) {
+      let directoryGone = false;
+      try {
+        if (ourWorktreeDirectory(parent, worktree)) rmSync(worktree, { recursive: true, force: true });
+        directoryGone = !exists(worktree);
+      } catch { /* reported below */ }
+      // Only our single verified entry, only once its worktree directory is gone, and only if it still points to us.
+      if (directoryGone && admin.proven && stillOurs(admin)) { try { rmSync(admin.entry, { recursive: true, force: true }); } catch { /* reported below */ } }
+    }
+  }
+  // With a link at <parent>/w the parent is left alone rather than relying on how a recursive removal treats links.
+  if (guarded) {
+    try { rmSync(parent, { recursive: true, force: true }); } catch { /* reported below */ }
+    if (created !== parent) { try { rmSync(created, { recursive: true, force: true }); } catch { /* reported below */ } }
+  }
+  const leftovers = [];
+  const check = (label, path, test) => {
+    try { if (test()) leftovers.push({ label, path }); } catch (error) { leftovers.push({ label: label + ' (could not be checked: ' + error.message.split(/\r?\n/)[0] + ')', path }); }
+  };
+  if (!guarded) leftovers.push({ label: 'temporary worktree path is not our directory (link or moved); not removed', path: worktree });
+  check('temporary directory', parent, () => exists(parent));
+  if (guarded) check('temporary worktree', worktree, () => exists(worktree));
+  if (attempted) {
+    check('worktree registration', worktree, () => registered(root, pathKeys(worktree, join(created, 'w'))));
+    if (admin.entry) check('administrative entry', admin.entry, () => exists(admin.entry));
+  }
+  // A failed ownership check matters only when the fallback was needed or something of ours remains.
+  if (ownershipError && (!removed || leftovers.length)) leftovers.push({ label: ownershipError, path: worktree });
+  return { leftovers, parent, worktree, admin, guarded };
+}
+
+function cleanupError({ leftovers, parent, worktree, admin, guarded = true }, outcome) {
+  const lines = ['Could not clean up the temporary validation worktree; startup stopped before switching. Nothing was checked out or recorded.'];
+  if (outcome.error) lines.push('Validation outcome: ' + outcome.error.message);
+  else if (outcome.result?.ok) lines.push('Validation outcome: the target configuration validated successfully.');
+  else lines.push('Validation outcome: the configuration at the selected base/branch rejects this task.', ...diagnosticLines(outcome.result));
+  lines.push('Still remains (exact local paths are shown only here, for recovery):');
+  for (const item of leftovers) lines.push('  ' + item.label + ': ' + item.path);
+  if (!guarded) lines.push('Warning: "' + worktree + '" is a link or is not inside "' + parent + '"; inspect it before running any command below and never delete its target.');
+  lines.push('Recover manually, touching only these paths (do not run a repository-wide prune):');
+  const entry = admin?.entry ?? '<common git dir>/worktrees/<entry whose gitdir file points to ' + join(worktree, '.git') + '>';
+  const entryLine = 'check that "' + join(entry, 'gitdir') + '" points to "' + join(worktree, '.git') + '", then delete only the directory "' + entry + '"';
+  if (guarded) {
+    lines.push('  git worktree remove --force "' + worktree + '"   (only while git worktree list still shows it)');
+    lines.push('  if git still lists that worktree: ' + entryLine);
+    lines.push('  finally delete the directory "' + parent + '"');
+  } else {
+    // <w> may be a link or junction to another worktree: remove only the link, never its target, before git sees the path.
+    // PowerShell's rmdir is the Remove-Item alias, which can recurse into a junction target; cmd's rmdir removes only the link.
+    const windows = process.platform === 'win32';
+    const unlink = windows ? 'cmd /c rmdir "' + worktree + '"' : 'rm "' + worktree + '"   (no -r)';
+    lines.push('  1. first check that "' + worktree + '" is a link or junction; if it is a real directory not inside "' + parent + '", do not delete it, inspect it instead');
+    lines.push('     if it is a link, remove only the link itself, never its target: ' + unlink);
+    if (windows) lines.push('     do not use Remove-Item, rmdir -Recurse or rmdir /s for this step: they can delete the link target\'s contents');
+    lines.push('  2. only after the link is gone, while git worktree list still shows it: git worktree remove --force "' + worktree + '"   (the path is then missing, so git removes only that registration)');
+    lines.push('  3. if git still lists that worktree: ' + entryLine);
+    lines.push('     then delete the now-empty directory "' + parent + '"');
+  }
+  return new Error(lines.join('\n'));
 }
 
 const sourceOf = (resolution, layer) => resolution?.sources?.find(item => item.layer === layer) ?? null;

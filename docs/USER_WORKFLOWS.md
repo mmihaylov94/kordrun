@@ -96,7 +96,10 @@ merge automatically. Default tool permissions still apply.
   the read-only `report` and `fingerprint` do not.
 - `start` validates the configuration of the selected base/branch in a temporary detached worktree
   outside the repository before switching (a full checkout that runs the repository's post-checkout
-  hook and filters; a failure there refuses start with nothing checked out). It also refuses a base
+  hook and filters; a failure there refuses start with nothing checked out). The worktree is removed
+  by this run alone, never through a link and with no `git worktree prune`; if its cleanup fails or
+  cannot be checked, start fails before the switch and prints the exact paths and scoped recovery
+  commands. It also refuses a base
   that adds or removes the file, or whose enforced settings or `project.id` differ from the checkout's,
   even if its file is valid. A failure after the real switch writes no task files, rewinds nothing and
   prints the exact state and manual commands.
