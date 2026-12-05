@@ -1,3 +1,3 @@
 # Extraction status
 
-Private repository and local development package created. Local checks passed. Required merge-check enforcement is blocked by the GitHub account plan; see [setup result](setup-result.md). Final-head hosted CI is authoritative in GitHub Actions. Generalization and real installation remain later work.
+Step 4 completed: source repository public, local package verified and main protection active. See [the visibility and protection record](public-repository.md). The documentation follow-up goes through a PR and current-head CI. Next: step 5, the reusable config loader and consumer migration.

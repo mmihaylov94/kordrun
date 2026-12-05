@@ -1,13 +1,13 @@
 # Workflow platform roadmap
 
 Updated: 2026-12-05.
-Status: steps 1 and 2 closed for progression. The remaining support limitations have explicit follow-up gates below; they are not reported as fixed or verified. Step 3: contract designed; not implemented (no workflow tool reads it). Step 4: extracting into the private `mmihaylov94/kordrun` repository; verification and protection are pending. The project config name is `kordrun.config.json`. npm publication is not planned.
+Status: steps 1 and 2 closed for progression. The remaining support limitations have explicit follow-up gates below; they are not reported as fixed or verified. Step 3: contract designed; not implemented (no workflow tool reads it). Step 4 complete: the public `mmihaylov94/kordrun` repository contains the verified extraction and local package; main protection is active. Next: step 5, generalize the implementation. The project config name is `kordrun.config.json`. npm publication is not planned.
 
 This roadmap covers the development workflows, their distribution across projects, and centralized audit logging. It does not change the Dayflow app's release scope. The current foundation is merged through [PR #9](https://github.com/mmihaylov94/dayflow/pull/9): feature and bug workflows, role-specific agents, token capture, coordinator attribution, and the task audit recorder.
 
 ## Target
 
-One private dedicated repository, a versioned Claude plugin plus a locally installable npm-format package, small configuration files in each project, and one local collector per computer/VM feeding a central PostgreSQL service.
+One public dedicated source repository, a versioned Claude plugin plus a locally installable npm-format package, small configuration files in each project, and one local collector per computer/VM feeding a central PostgreSQL service.
 
 Plans, prompts, clarification answers and decisions remain in each project's Git history. The database provides centralized measurement and searchable references. Extraction and packaging come before PostgreSQL integration, so central logging is built in its permanent home.
 
@@ -31,9 +31,9 @@ Items below retain their original order; progress is noted inline. Preserve the 
 
    *Design recorded 2026-12-05; not implemented.* The [configuration contract](WORKFLOW_CONFIG_CONTRACT.md), its schema, inactive examples and validation cases are a design only. No launcher, recorder, validator, skill or CI check reads a project configuration file yet. Loader, validator, active project file and consumer migration belong to steps 4–5. Task audit: [2026-12-05-reusable-config-contract](https://github.com/mmihaylov94/dayflow/tree/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-05-reusable-config-contract/).
 
-4. **Create the dedicated repository.**
+4. **Create the dedicated repository. — Completed 2026-12-05**
 
-   Choose its name and visibility, then extract the shared tooling, agents, skills, tests and documentation with their provenance. Establish its own CI and branch protection. Keep historical Dayflow task audits in Dayflow. From this point, shared improvements belong in the new repository.
+   Shared tooling, inactive agents/skills, tests and design documentation are extracted into [Kordrun](https://github.com/mmihaylov94/kordrun) with pinned source provenance. The local package installs offline; hosted Linux and Windows checks passed on extraction head `1a98269`. The owner approved public source visibility, and [main protection is active](tasks/2026-12-05-kordrun-extraction/public-repository.md). npm publication remains disabled. Historical Dayflow audits and its working installation stay in Dayflow until migration. Shared improvements now belong here.
 
 5. **Generalize the implementation.**
 

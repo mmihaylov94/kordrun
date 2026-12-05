@@ -3,7 +3,8 @@
 The source is Dayflow commit `90fa682c78ec104a09caa07f0f73280cbfcd7edc` (PR #15).
 The provenance manifest maps every imported file and records its original and extracted hash.
 Earlier source influences remain in WORKFLOW_SOURCES.md. No third-party license is invented;
-this private development package is UNLICENSED and no public distribution is authorized.
+the package metadata remains UNLICENSED. The owner later authorized public source visibility;
+npm and hosted package-release publication remain unauthorized.
 
 The imported Node implementation retains Dayflow names, directories, service identity, port,
 configuration assumptions and audit formats. Only the definition validator and three test-fixture

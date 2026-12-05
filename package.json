@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
-  "description": "Private development snapshot of audited coding workflows and token collection",
+  "description": "Development snapshot of audited coding workflows and token collection",
   "engines": {
     "node": ">=22"
   },

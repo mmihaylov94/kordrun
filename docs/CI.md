@@ -12,9 +12,15 @@ and `Workflow tooling checks (Windows)`.
 Repository protection is a separate GitHub setting. Its actual installation and final-head CI
 results are recorded in the extraction task; this file does not itself enforce merge protection.
 
-## Observed protection limit (2026-12-05)
+## Active main protection (2026-12-05)
 
-Creating the main ruleset returned HTTP 403: GitHub requires Pro or public visibility for this
-feature on this account. The repository remains private. The intended PR/required-check/no-force-push
-rules are not installed; no equivalent enforcement is claimed. Manual review must confirm the
-current source head passes both jobs. Revisit protection when private-repository support is available.
+The owner authorized public source visibility. The active [Protect main ruleset](https://github.com/mmihaylov94/kordrun/rules/28811356)
+requires a PR and these two GitHub Actions checks on the current source head:
+
+- `Workflow tooling checks (Linux)`
+- `Workflow tooling checks (Windows)`
+
+Branches must be up to date and review conversations resolved. Main deletion and force-pushes are
+blocked, with no bypass actors. Squash is the allowed merge method; zero approvals are required.
+The earlier private-plan restriction is preserved as historical evidence in the extraction task;
+it no longer blocks protection. The npm package remains unpublished with `private: true`.
