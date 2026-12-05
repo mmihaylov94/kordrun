@@ -1,0 +1,29 @@
+{
+  "name": "kordrun",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "description": "Private development snapshot of audited coding workflows and token collection",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "tools/workflow/*.mjs",
+    "templates/dayflow/.claude/",
+    "docs/*.md",
+    "docs/workflow-config/",
+    "provenance/",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "scripts/*.mjs",
+    "tests/*.mjs",
+    ".github/workflows/workflow-tools.yml"
+  ],
+  "scripts": {
+    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs",
+    "validate": "node tools/workflow/validate.mjs",
+    "check": "npm run validate && npm test",
+    "pack:local": "node scripts/pack.mjs"
+  }
+}

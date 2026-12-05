@@ -1,0 +1,68 @@
+{
+  "$schema": "../project-config.v1.schema.json",
+  "$comment": "INACTIVE HYPOTHETICAL EXAMPLE. Design only; not implemented. Describes an imaginary small Python command-line project, not a real repository. Every command, check name and document path is illustrative and unverified; nothing here is supported or has been run.",
+  "schema_version": 1,
+  "project": {
+    "id": "example-notes-cli",
+    "name": "Example notes CLI (hypothetical)"
+  },
+  "repository": {
+    "host": "github",
+    "slug": "example-org/example-notes-cli",
+    "default_branch": "trunk"
+  },
+  "tasks": {
+    "root": ".workflow/tasks",
+    "scratch_dir": ".workflow/scratch",
+    "$comment": "scratch_dir would have to be git-ignored in the hypothetical repository. Branch prefixes and new-task base use shared defaults (feat/, bug/, origin/trunk)."
+  },
+  "commands": {
+    "$comment": "Illustrative, unverified commands. Never executed.",
+    "tests": {
+      "description": "Illustrative, unverified: run the test suite; extra arguments such as test selectors may be appended.",
+      "platforms": {
+        "windows": { "argv": ["py", "-m", "pytest"] },
+        "linux": { "argv": ["python3", "-m", "pytest"] }
+      },
+      "extra_args": true
+    },
+    "lint": {
+      "description": "Illustrative, unverified: lint the source tree.",
+      "platforms": {
+        "windows": { "argv": ["py", "-m", "ruff", "check", "."] },
+        "linux": { "argv": ["python3", "-m", "ruff", "check", "."] }
+      }
+    },
+    "format-check": {
+      "description": "Illustrative, unverified: check formatting without rewriting files.",
+      "platforms": {
+        "windows": { "argv": ["py", "-m", "ruff", "format", "--check", "."] },
+        "linux": { "argv": ["python3", "-m", "ruff", "format", "--check", "."] }
+      }
+    }
+  },
+  "verification": {
+    "rules": [
+      { "id": "code", "applies_when": "Python source or test changes", "commands": ["lint", "format-check", "tests"] },
+      { "id": "docs-only", "applies_when": "Documentation-only changes", "commands": [] }
+    ]
+  },
+  "ci": {
+    "$comment": "Illustrative check name; GitHub remains authoritative for merge rules.",
+    "required_checks": ["Python checks"]
+  },
+  "docs": [
+    { "path": "README.md", "when": "always" },
+    { "path": "docs/CLI_REFERENCE.md", "when": "Changes to command-line behavior or options" }
+  ],
+  "agents": {
+    "profiles": {
+      "$comment": "Only one role is narrowed; the other roles use shared defaults.",
+      "test-writer": { "max_turns": 40 }
+    }
+  },
+  "concurrency": {
+    "max_active_agents": 2,
+    "max_implementers": 1
+  }
+}

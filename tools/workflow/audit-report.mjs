@@ -1,0 +1,673 @@
+#!/usr/bin/env node
+// Export observed Claude agent activity. This is a provisional accounting snapshot, not proof of complete capture.
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { readEvents, readBindings } from './agent-audit.mjs';
+import { defaultDataDir, openStore, pathKey } from './audit-store.mjs';
+
+const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'];
+const finiteCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const finiteDuration = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER ? value : null;
+const sumDuration = values => {
+  const known = values.map(finiteDuration).filter(value => value !== null);
+  const total = known.reduce((sum, value) => sum + value, 0);
+  return known.length && total <= Number.MAX_SAFE_INTEGER ? total : null;
+};
+const text = value => typeof value === 'string' && value.length ? value : null;
+const millis = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
+const unique = values => [...new Set(values.filter(value => value !== null && value !== undefined))].sort();
+const safeTask = value => typeof value === 'string' && /^docs\/tasks\/[a-z0-9][a-z0-9-]*$/.test(value);
+const iso = value => new Date(value).toISOString();
+const sumKnown = values => {
+  const known = values.map(finiteCount).filter(value => value !== null);
+  const sum = known.reduce((total, value) => total + value, 0);
+  return known.length && Number.isSafeInteger(sum) ? sum : null;
+};
+
+function tokenSummary(requests) {
+  const tokens = {}, coverage = {};
+  for (const field of TOKEN_FIELDS) {
+    coverage[field] = requests.filter(event => finiteCount(event[field]) !== null).length;
+    tokens[field] = sumKnown(requests.map(event => event[field]));
+  }
+  const completeFields = requests.length > 0 && TOKEN_FIELDS.every(field => coverage[field] === requests.length);
+  const total = completeFields ? sumKnown(Object.values(tokens)) : null;
+  return { tokens, token_field_coverage: coverage, total_tokens: total };
+}
+
+function requestIdentity(event) {
+  if (text(event.request_id)) return 'request:' + event.request_id;
+  if (text(event.client_request_id)) return 'client:' + event.client_request_id;
+  return null;
+}
+
+function requestMeasurement(event) {
+  return JSON.stringify([event.observed_model, event.observed_effort, event.duration_ms, event.query_source,
+    ...TOKEN_FIELDS.map(field => event[field])]);
+}
+
+function deduplicateRequests(events) {
+  const seen = new Map(), requests = [];
+  let duplicates = 0, conflicts = 0, withoutIdentity = 0;
+  for (const event of events) {
+    const identity = requestIdentity(event);
+    if (!identity) { withoutIdentity++; requests.push(event); continue; }
+    if (seen.has(identity)) {
+      duplicates++;
+      if (requestMeasurement(seen.get(identity)) !== requestMeasurement(event)) conflicts++;
+      continue;
+    }
+    seen.set(identity, event);
+    requests.push(event);
+  }
+  return { requests, duplicates, conflicts, withoutIdentity };
+}
+
+// Derived display evidence only. Raw identities, scopes and token measurements are never reassigned.
+export function observationKind(row) {
+  return row.scope === 'agent' && row.status === 'stopped' && row.agent_types.length === 0 &&
+    row.api_request_count === 0 && row.activations === 0 && row.reported_completed_calls === 0
+    ? 'unidentified_lifecycle' : row.scope;
+}
+
+function rowFor(taskPath, sessionId, agentId, scope, querySource, events) {
+  const ordered = [...events].sort((a, b) =>
+    (millis(a.timestamp) ?? millis(a.recorded_at) ?? 0) - (millis(b.timestamp) ?? millis(b.recorded_at) ?? 0));
+  const usage = deduplicateRequests(ordered.filter(event => event.kind === 'api_request'));
+  const api = usage.requests;
+  const hooks = ordered.filter(event => event.kind === 'hook');
+  const times = ordered.map(event => millis(event.timestamp)).filter(time => time !== null);
+  let open = null, activations = 0, closed = 0, unmatchedStops = 0, duplicateStarts = 0;
+  const closedDurations = [];
+  for (const event of hooks) {
+    const time = millis(event.timestamp);
+    if (event.event === 'SubagentStart') {
+      activations++;
+      if (open !== null) { duplicateStarts++; continue; }
+      open = time;
+    } else if (event.event === 'SubagentStop') {
+      if (open === null || time === null || time < open) unmatchedStops++;
+      else { closed++; closedDurations.push(time - open); open = null; }
+    }
+  }
+  // Agent results may be emitted twice. A tool ID identifies a completed invocation.
+  const calls = new Map();
+  let anonymousCall = 0;
+  for (const event of hooks.filter(event => event.event === 'PostToolUse' && event.result_status === 'completed')) {
+    const key = text(event.tool_use_id) ?? text(event.event_id) ?? 'anonymous-' + anonymousCall++;
+    if (!calls.has(key)) calls.set(key, event);
+  }
+  const warnings = [];
+  if (!api.length) warnings.push('No per-request token telemetry captured; token values are unavailable.');
+  if (api.some(event => TOKEN_FIELDS.some(field => finiteCount(event[field]) === null))) {
+    warnings.push('Some request token fields are missing; field totals are observed subtotals.');
+  }
+  if (usage.withoutIdentity) warnings.push('Requests without IDs are retained separately; duplicate delivery cannot be ruled out.');
+  if (usage.conflicts) warnings.push('Conflicting measurements share a request ID; the first observation is retained.');
+  if (scope === 'unattributed') warnings.push('No agent ID or recognized coordinator source; usage is not assigned by timing.');
+  if (scope === 'agent' && (!activations || open !== null || unmatchedStops || duplicateStarts)) {
+    warnings.push('Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.');
+  }
+  const stopped = hooks.some(event => event.event === 'SubagentStop') || calls.size > 0;
+  const status = scope !== 'agent' ? 'request_observations'
+    : open !== null ? 'incomplete'
+      : stopped ? 'stopped' : 'lifecycle_missing';
+  const row = {
+    task_path: taskPath, session_id: sessionId, agent_id: agentId, scope, query_source: querySource,
+    agent_types: unique(events.map(event => text(event.agent_type))),
+    configured_models: unique(hooks.map(event => text(event.configured_model))),
+    configured_efforts: unique(hooks.map(event => text(event.configured_effort))),
+    requested_models: unique(hooks.map(event => text(event.requested_model))),
+    requested_efforts: unique(hooks.map(event => text(event.requested_effort))),
+    observed_models: unique(events.flatMap(event => [
+      text(event.observed_model), ...(Array.isArray(event.models_used) ? event.models_used.map(text) : []),
+    ])),
+    observed_request_efforts: unique(api.map(event => text(event.observed_effort))),
+    stop_hook_effort_settings: unique(hooks.filter(event => event.event === 'SubagentStop')
+      .map(event => text(event.observed_effort))),
+    status, activations, completed_activations: closed,
+    first_observed_at: times.length ? iso(Math.min(...times)) : null,
+    last_observed_at: times.length ? iso(Math.max(...times)) : null,
+    observed_span_ms: times.length > 1 ? Math.max(...times) - Math.min(...times) : null,
+    active_duration_ms: activations > 0 && closed === activations && open === null &&
+      !unmatchedStops && !duplicateStarts ? sumKnown(closedDurations) : null,
+    observed_closed_interval_ms: sumKnown(closedDurations),
+    reported_completed_calls: calls.size,
+    reported_run_duration_ms: sumDuration([...calls.values()].map(event => event.runtime_duration_ms)),
+    reported_tool_count: sumKnown([...calls.values()].map(event => event.tool_count)),
+    api_request_count: api.length, api_duration_ms: sumDuration(api.map(event => event.duration_ms)),
+    ...tokenSummary(api),
+    duplicate_requests_discarded: usage.duplicates,
+    conflicting_request_duplicates: usage.conflicts,
+    requests_without_identity: usage.withoutIdentity,
+    coverage: api.length ? 'observed_requests_only' : 'unavailable',
+    warnings,
+  };
+  return { ...row, observation_kind: observationKind(row) };
+}
+
+// Claude Code main-thread labels: 'sdk' (SDK/VS Code stream-json) and 'repl_main_thread[:<variant>]' (terminal).
+const isCoordinatorSource = source => source === 'sdk' || source === 'repl_main_thread' || source?.startsWith('repl_main_thread:') === true;
+
+/** Pure aggregation. Binding is explicit; never infer task or agent ownership by time. */
+export function aggregate(events, bindings, { taskPath, now = new Date() } = {}) {
+  if (taskPath !== undefined && !safeTask(taskPath)) throw new Error('Use a repository-relative docs/tasks/<task-id> path.');
+  const generatedAt = new Date(now).toISOString();
+  const bySession = new Map();
+  for (const binding of bindings) {
+    if (!text(binding.session_id) || !safeTask(binding.task_path)) throw new Error('Invalid audit session binding.');
+    const previous = bySession.get(binding.session_id);
+    if (previous && previous.task_path !== binding.task_path) throw new Error('A session is bound to more than one task.');
+    bySession.set(binding.session_id, binding);
+  }
+  const selectedBindings = [...bySession.values()].filter(binding => !taskPath || binding.task_path === taskPath);
+  const selectedSessions = new Set(selectedBindings.map(binding => binding.session_id));
+  const seenEvents = new Set(), selected = [];
+  let duplicateEvents = 0, unboundEvents = 0;
+  for (const event of events) {
+    if (!bySession.has(event.session_id)) { unboundEvents++; continue; }
+    if (!selectedSessions.has(event.session_id)) continue;
+    if (event.event_id && seenEvents.has(event.event_id)) { duplicateEvents++; continue; }
+    if (event.event_id) seenEvents.add(event.event_id);
+    if (event.kind === 'hook' || event.kind === 'api_request') selected.push(event);
+  }
+  const groups = new Map(), requestGroups = new Map();
+  for (const event of selected) {
+    // Session hooks establish the observed session span, but are not agent/API usage.
+    if (!event.agent_id && ['SessionStart', 'SessionEnd'].includes(event.event)) continue;
+    let scope, groupName, source = text(event.query_source);
+    if (text(event.agent_id)) { scope = 'agent'; groupName = 'agent:' + event.agent_id; }
+    else if (isCoordinatorSource(source)) { scope = 'coordinator'; groupName = 'coordinator:' + source; }
+    else if (source === 'compact') { scope = 'compaction'; groupName = 'compaction'; }
+    else { scope = 'unattributed'; groupName = 'unattributed:' + (source ?? 'unknown'); }
+    let key = JSON.stringify([event.session_id, groupName]);
+    // Duplicate request deliveries with inconsistent source labels must not enter two buckets.
+    const identity = event.kind === 'api_request' ? requestIdentity(event) : null;
+    if (identity) {
+      const requestKey = JSON.stringify([event.session_id, text(event.agent_id), identity]);
+      if (requestGroups.has(requestKey)) key = requestGroups.get(requestKey);
+      else requestGroups.set(requestKey, key);
+    }
+    if (!groups.has(key)) groups.set(key, { sessionId: event.session_id, agentId: text(event.agent_id), scope, source, events: [] });
+    groups.get(key).events.push(event);
+  }
+  const agents = [...groups.values()].map(group => rowFor(
+    bySession.get(group.sessionId).task_path, group.sessionId, group.agentId, group.scope, group.source, group.events,
+  )).sort((a, b) => [a.task_path, a.session_id, a.scope, a.agent_id ?? a.query_source ?? ''].join('|')
+    .localeCompare([b.task_path, b.session_id, b.scope, b.agent_id ?? b.query_source ?? ''].join('|')));
+  const times = selected.map(event => millis(event.timestamp)).filter(time => time !== null);
+  const totalRequests = agents.reduce((total, row) => total + row.api_request_count, 0);
+  const totals = {}, fieldCoverage = {};
+  for (const field of TOKEN_FIELDS) {
+    totals[field] = sumKnown(agents.map(row => row.tokens[field]));
+    fieldCoverage[field] = agents.reduce((total, row) => total + row.token_field_coverage[field], 0);
+  }
+  const notes = [
+    'Provisional snapshot: late, dropped or disabled telemetry may be missing; a stop hook does not prove complete capture.',
+    'Tokens are sums of observed API requests, including cache tokens. Agent-result final-request token counts are not used.',
+    'Request effort is separate from stop-hook effort settings. Configured/requested profiles are not proof of runtime selection.',
+    'Agent active time, observed event span and API-request time are different measures. Parallel durations are not task wall time.',
+    'Stopped means a lifecycle/result event was observed, not that review or task acceptance passed.',
+  ];
+  if (!selectedBindings.length) notes.push('No sessions are explicitly bound to this task; no historical usage was invented.');
+  if (!totalRequests) notes.push('No API-request telemetry captured. Enable the local receiver and export environment before starting Claude.');
+  if (unboundEvents) notes.push(unboundEvents + ' unbound event records are excluded; bind their actual sessions before exporting.');
+  const report = {
+    schema_version: 1, generated_at: generatedAt, is_provisional: true,
+    scope: { task_path: taskPath ?? null, task_paths: unique(selectedBindings.map(binding => binding.task_path)) },
+    coverage: { bound_sessions: selectedBindings.length, event_records: selected.length,
+      unbound_event_records_excluded: unboundEvents, identical_event_records_discarded: duplicateEvents },
+    summary: {
+      agent_rows: agents.filter(row => row.scope === 'agent').length,
+      unidentified_lifecycle_rows: agents.filter(row => observationKind(row) === 'unidentified_lifecycle').length,
+      coordinator_rows: agents.filter(row => row.scope === 'coordinator').length,
+      other_rows: agents.filter(row => !['agent', 'coordinator'].includes(row.scope)).length,
+      api_request_count: totalRequests, tokens: totals, token_field_coverage: fieldCoverage,
+      total_tokens: totalRequests > 0 && TOKEN_FIELDS.every(field => fieldCoverage[field] === totalRequests)
+        ? sumKnown(Object.values(totals)) : null,
+      observed_event_span_ms: times.length > 1 ? Math.max(...times) - Math.min(...times) : null,
+      api_duration_ms: sumDuration(agents.map(row => row.api_duration_ms)),
+      duplicate_requests_discarded: agents.reduce((total, row) => total + row.duplicate_requests_discarded, 0),
+      conflicting_request_duplicates: agents.reduce((total, row) => total + row.conflicting_request_duplicates, 0),
+      requests_without_identity: agents.reduce((total, row) => total + row.requests_without_identity, 0),
+    }, notes, agents,
+  };
+  report.report_id = createHash('sha256').update(JSON.stringify(report)).digest('hex').slice(0, 20);
+  return report;
+}
+
+function csvCell(value) {
+  let content = value === null || value === undefined ? '' : Array.isArray(value) ? value.join('; ') : String(value);
+  // A quoted CSV cell may still execute as a spreadsheet formula.
+  if (/^[\s]*[=+@-]/.test(content) || /^[\t\r\n]/.test(content)) content = "'" + content;
+  return '"' + content.replaceAll('"', '""') + '"';
+}
+
+export function toCsv(report) {
+  const columns = ['report_id', 'source_generated_at', 'source_report_id', 'task_path', 'session_id', 'agent_id', 'scope', 'query_source', 'agent_types',
+    'configured_models', 'configured_efforts', 'requested_models', 'requested_efforts', 'observed_models',
+    'observed_request_efforts', 'stop_hook_effort_settings', 'status', 'activations', 'completed_activations',
+    'first_observed_at', 'last_observed_at', 'observed_span_ms', 'active_duration_ms', 'observed_closed_interval_ms',
+    'reported_completed_calls', 'reported_run_duration_ms', 'reported_tool_count', 'api_request_count',
+    'api_duration_ms', ...TOKEN_FIELDS, 'total_tokens', ...TOKEN_FIELDS.map(field => field + '_covered_requests'),
+    'duplicate_requests_discarded', 'conflicting_request_duplicates', 'requests_without_identity', 'coverage', 'warnings', 'observation_kind'];
+  const rows = report.agents.map(row => {
+    const flat = { ...row, report_id: report.report_id, ...row.tokens, observation_kind: observationKind(row) };
+    for (const field of TOKEN_FIELDS) flat[field + '_covered_requests'] = row.token_field_coverage[field];
+    return columns.map(column => csvCell(flat[column])).join(',');
+  });
+  return columns.map(csvCell).join(',') + '\n' + rows.join('\n') + (rows.length ? '\n' : '');
+}
+
+const md = value => String(value ?? 'unavailable').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;').replaceAll('|', '\\|').replaceAll('\n', ' ').replaceAll('\r', ' ').replaceAll('`', "'");
+const number = value => value === null ? 'unavailable' : String(value);
+export function toMarkdown(report) {
+  const unidentified = report.agents.filter(row => observationKind(row) === 'unidentified_lifecycle');
+  const ordinary = report.agents.filter(row => observationKind(row) !== 'unidentified_lifecycle');
+  const lines = [
+    '# Agent execution and token snapshot', '',
+    'Generated: ' + report.generated_at + '. Report: ' + report.report_id + '. **Provisional.**', '',
+    'Observed API requests: ' + report.summary.api_request_count +
+      '. Total tokens with all fields present: ' + number(report.summary.total_tokens) + '.', '',
+    'Observed event span: ' + number(report.summary.observed_event_span_ms) +
+      ' ms. API-request time: ' + number(report.summary.api_duration_ms) + ' ms. These are not summed agent/task wall time.', '',
+    '| Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |',
+    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |',
+  ];
+  for (const row of ordinary) {
+    lines.push('| ' + [row.task_path + ' / ' + (row.agent_types.join(', ') || row.scope),
+      row.observed_models.join(', ') || null, row.observed_request_efforts.join(', ') || null,
+      row.active_duration_ms, row.api_request_count, ...TOKEN_FIELDS.map(field => row.tokens[field]),
+      row.status, row.query_source].map(md).join(' | ') + ' |');
+  }
+  if (!report.agents.length) lines.push('', 'No bound agent/request observations are available.');
+  if (unidentified.length) {
+    lines.push('', '## Unidentified lifecycle observations', '',
+      unidentified.length + ' stop-only rows have no role, start, completed-call evidence or captured API requests. ' +
+      'They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. ' +
+      'The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.', '',
+      '| Task | Session | Observed agent ID | Last observed | Tokens / active duration |',
+      '| --- | --- | --- | --- | --- |');
+    for (const row of unidentified) lines.push('| ' + [row.task_path, row.session_id, row.agent_id,
+      row.last_observed_at, 'unavailable'].map(md).join(' | ') + ' |');
+  }
+  lines.push('', 'Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.', '');
+  for (const note of report.notes) lines.push('- ' + md(note));
+  for (const row of report.agents) {
+    for (const warning of row.warnings) lines.push('- ' + md(row.agent_id ?? row.scope) + ': ' + md(warning));
+  }
+  lines.push('', 'Re-export after work and telemetry delivery finish. Keep snapshot IDs together when comparing JSON, CSV and Markdown.', '');
+  return lines.join('\n');
+}
+
+// Reject symlink/junction components for both existing tasks and generated output.
+function directoryWithin(root, relative, create = false) {
+  const canonicalRoot = realpathSync(root);
+  if (!relative || relative.includes('\\') || relative.startsWith('/') ||
+      relative.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Unsafe audit path.');
+  let current = canonicalRoot;
+  for (const part of relative.split('/')) {
+    current = join(current, part);
+    if (!existsSync(current)) {
+      if (!create) throw new Error('Audit directory does not exist.');
+      mkdirSync(current);
+    }
+    const info = lstatSync(current);
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Audit paths must be real directories, not links.');
+    if (realpathSync(current) !== current) throw new Error('Audit directory resolves outside its expected path.');
+  }
+  return current;
+}
+
+function atomicWrite(directory, filename, content) {
+  const target = join(directory, filename);
+  if (existsSync(target) && (!lstatSync(target).isFile() || lstatSync(target).isSymbolicLink())) {
+    throw new Error('Audit output must be a regular file.');
+  }
+  const temporary = join(directory, '.' + filename + '.' + randomUUID() + '.tmp');
+  writeFileSync(temporary, content, { encoding: 'utf8', flag: 'wx' });
+  renameSync(temporary, target);
+}
+
+function readSnapshot(file) {
+  const info = lstatSync(file);
+  if (info.isSymbolicLink() || !info.isFile() || info.size > 8 * 1024 * 1024) {
+    throw new Error('Saved audit snapshot must be a bounded regular file.');
+  }
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+function snapshotSessions(report) {
+  const result = new Map();
+  for (const entry of report.provenance?.sessions ?? []) {
+    if (!text(entry.session_id) || millis(entry.source_generated_at) === null ||
+        !text(entry.source_report_id) || (entry.source_event_ids !== null &&
+        (!Array.isArray(entry.source_event_ids) || entry.source_event_ids.some(id => !text(id) || id.length > 256)))) {
+      throw new Error('Invalid saved session provenance.');
+    }
+    if (result.has(entry.session_id)) throw new Error('Duplicate saved session provenance.');
+    result.set(entry.session_id, {
+      session_id: entry.session_id, source_generated_at: entry.source_generated_at,
+      source_report_id: entry.source_report_id,
+      source_event_ids: entry.source_event_ids === null ? null : unique(entry.source_event_ids),
+      first_observed_at: millis(entry.first_observed_at) === null ? null : entry.first_observed_at,
+      last_observed_at: millis(entry.last_observed_at) === null ? null : entry.last_observed_at,
+    });
+  }
+  // Old snapshots still retain their rows, but cannot prove a compatible overlapping refresh.
+  for (const row of report.agents) {
+    if (!result.has(row.session_id)) result.set(row.session_id, {
+      session_id: row.session_id,
+      source_generated_at: row.source_generated_at ?? report.generated_at,
+      source_report_id: row.source_report_id ?? report.report_id,
+      source_event_ids: null, first_observed_at: null, last_observed_at: null,
+    });
+  }
+  return result;
+}
+
+function localSessions(events, bindings, taskPath, report) {
+  const selected = new Set(bindings.filter(binding => binding.task_path === taskPath).map(binding => binding.session_id));
+  const result = new Map();
+  for (const sessionId of selected) {
+    const source = events.filter(event => event.session_id === sessionId &&
+      ['hook', 'api_request'].includes(event.kind));
+    if (!source.length) continue;
+    const times = source.map(event => millis(event.timestamp)).filter(time => time !== null);
+    result.set(sessionId, {
+      session_id: sessionId, source_generated_at: report.generated_at, source_report_id: report.report_id,
+      source_event_ids: source.every(event => text(event.event_id))
+        ? unique(source.map(event => event.event_id)) : null,
+      first_observed_at: times.length ? iso(Math.min(...times)) : null,
+      last_observed_at: times.length ? iso(Math.max(...times)) : null,
+    });
+  }
+  return result;
+}
+
+function snapshotWithHistory(current, previous, local) {
+  const prior = previous ? snapshotSessions(previous) : new Map();
+  for (const [sessionId, source] of local) {
+    if (!prior.has(sessionId)) continue;
+    const earlier = prior.get(sessionId);
+    if (!earlier.source_event_ids?.length || !source.source_event_ids?.length ||
+        earlier.source_event_ids.some(id => !source.source_event_ids.includes(id))) {
+      throw new Error('Cannot refresh overlapping session: earlier source events are unavailable or incomplete. Preserve the existing snapshot and export from its original capture.');
+    }
+  }
+  const retained = previous ? previous.agents.filter(row => !local.has(row.session_id)) : [];
+  const report = retained.length
+    ? aggregateSaved([
+      { taskPath: current.scope.task_path, report: { ...previous, agents: retained } },
+      { taskPath: current.scope.task_path, report: current },
+    ], { now: current.generated_at })
+    : current;
+  const preservedSessions = [...prior.values()].filter(entry => !local.has(entry.session_id));
+  const snapshotId = randomUUID();
+  const sessions = [...preservedSessions, ...[...local.values()].map(entry => ({ ...entry, source_report_id: snapshotId }))]
+    .sort((a, b) => a.session_id.localeCompare(b.session_id));
+  report.scope = { ...current.scope, mode: preservedSessions.length ? 'preserved_sessions_and_local_capture' : 'local_capture' };
+  report.provenance = {
+    sessions,
+    preserved_session_ids: preservedSessions.map(entry => entry.session_id),
+  };
+  report.coverage = {
+    ...current.coverage, bound_sessions: sessions.length,
+    event_records: sessions.every(entry => entry.source_event_ids !== null)
+      ? sessions.reduce((sum, entry) => sum + entry.source_event_ids.length, 0) : null,
+    preserved_sessions: preservedSessions.length,
+  };
+  const boundaries = sessions.flatMap(entry => [millis(entry.first_observed_at), millis(entry.last_observed_at)])
+    .filter(time => time !== null);
+  report.summary.observed_event_span_ms = sessions.every(entry => entry.first_observed_at !== null && entry.last_observed_at !== null) && boundaries.length > 1
+    ? Math.max(...boundaries) - Math.min(...boundaries) : null;
+  report.notes = [...current.notes];
+  if (preservedSessions.length) report.notes.push('Earlier sessions absent locally are preserved at their original cutoffs. Their raw events are not reconstructed or added twice.');
+  if (sessions.some(entry => entry.source_event_ids === null)) {
+    report.notes.push('Some saved sessions lack source event identities; an overlapping local refresh will be refused.');
+  }
+  for (const row of report.agents) {
+    const evidence = sessions.find(entry => entry.session_id === row.session_id);
+    row.source_generated_at = evidence?.source_generated_at ?? row.source_generated_at ?? current.generated_at;
+    row.source_report_id = evidence?.source_report_id ?? row.source_report_id ?? current.report_id;
+  }
+  // A snapshot identity is assigned independently of its contents so its provenance can name it.
+  report.report_id = snapshotId;
+  return report;
+}
+
+/**
+ * Checkout bindings plus legacy checkout events, plus user-store events of each bound session whose
+ * registered worktree root is this checkout. Bound sessions registered to another root contribute only
+ * their legacy events and are listed in `excluded.foreign_root_sessions`. No dataDir => legacy only.
+ */
+export function collectSources(root, { dataDir } = {}) {
+  const bindings = readBindings(root);
+  const events = readEvents(root);
+  const excluded = { foreign_root_sessions: [] };
+  const store = dataDir ? openStore(dataDir, { create: false }) : null;
+  if (!store) return { events, bindings, excluded };
+  const checkout = pathKey(root);
+  for (const sessionId of unique(bindings.map(binding => text(binding.session_id)))) {
+    const record = store.sessionRecord(sessionId);
+    if (!record) continue;
+    if (typeof record.worktree_root === 'string' && pathKey(record.worktree_root) === checkout) {
+      events.push(...store.readSessionEvents(sessionId));
+    } else excluded.foreign_root_sessions.push(sessionId);
+  }
+  return { events, bindings, excluded };
+}
+
+export function exportReport(root, taskPath, { all = false, now, dataDir } = {}) {
+  if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
+  if (!all) {
+    if (!safeTask(taskPath)) throw new Error('Use a repository-relative docs/tasks/<task-id> path.');
+    const taskDirectory = directoryWithin(root, taskPath);
+    const taskFile = join(taskDirectory, 'task.json');
+    if (!existsSync(taskFile) || !lstatSync(taskFile).isFile() || lstatSync(taskFile).isSymbolicLink()) {
+      throw new Error('Task record is missing or is not a regular file.');
+    }
+    JSON.parse(readFileSync(taskFile, 'utf8'));
+  }
+  const { events, bindings, excluded } = collectSources(root, { dataDir });
+  let report = aggregate(events, bindings, { taskPath: all ? undefined : taskPath, now });
+  const foreign = excluded.foreign_root_sessions.filter(sessionId =>
+    all || bindings.some(binding => binding.session_id === sessionId && binding.task_path === taskPath));
+  if (foreign.length) {
+    // Added only when it applies, so legacy-only exports keep their exact previous shape.
+    report.coverage.foreign_root_sessions_excluded = foreign.length;
+    report.notes.push(foreign.length + ' bound sessions are registered to another worktree in the user audit store; their user-store events are excluded.');
+    delete report.report_id;
+    report.report_id = createHash('sha256').update(JSON.stringify(report)).digest('hex').slice(0, 20);
+  }
+  const output = directoryWithin(root, all ? '.dayflow/agent-audit/reports' : taskPath + '/metrics', true);
+  if (!all) {
+    const priorFile = join(output, 'agents.json');
+    const previous = existsSync(priorFile) ? readSnapshot(priorFile) : null;
+    if (previous) aggregateSaved([{ taskPath, report: previous }], { now: report.generated_at });
+    const local = localSessions(events, bindings, taskPath, report);
+    if (previous && !local.size) return { report: previous, output, preserved: true };
+    if (previous && !previous.agents.length && previous.coverage?.event_records > 0 &&
+        !previous.provenance?.sessions?.length) {
+      throw new Error('Existing snapshot has observations without session provenance; refusing to replace it.');
+    }
+    report = snapshotWithHistory(report, previous, local);
+  }
+  atomicWrite(output, 'agents.json', JSON.stringify(report, null, 2) + '\n');
+  atomicWrite(output, 'agents.csv', toCsv(report));
+  atomicWrite(output, 'summary.md', toMarkdown(report));
+  return { report, output, preserved: false };
+}
+
+function savedRow(row, taskPath) {
+  if (!row || row.task_path !== taskPath || !text(row.session_id) ||
+      !['agent', 'coordinator', 'compaction', 'unattributed'].includes(row.scope)) {
+    throw new Error('Invalid saved audit row identity.');
+  }
+  const result = {};
+  const stringFields = ['task_path', 'session_id', 'agent_id', 'scope', 'query_source', 'status',
+    'first_observed_at', 'last_observed_at', 'coverage'];
+  const arrayFields = ['agent_types', 'configured_models', 'configured_efforts', 'requested_models',
+    'requested_efforts', 'observed_models', 'observed_request_efforts', 'stop_hook_effort_settings', 'warnings'];
+  const numberFields = ['activations', 'completed_activations', 'observed_span_ms', 'active_duration_ms',
+    'observed_closed_interval_ms', 'reported_completed_calls', 'reported_run_duration_ms', 'reported_tool_count',
+    'api_request_count', 'api_duration_ms', 'total_tokens', 'duplicate_requests_discarded',
+    'conflicting_request_duplicates', 'requests_without_identity'];
+  for (const field of stringFields) {
+    if (row[field] !== null && (typeof row[field] !== 'string' || row[field].length > 4096)) {
+      throw new Error('Invalid saved audit string field: ' + field);
+    }
+    result[field] = row[field];
+  }
+  for (const field of arrayFields) {
+    if (!Array.isArray(row[field]) || row[field].some(value => typeof value !== 'string' || value.length > 4096)) {
+      throw new Error('Invalid saved audit list: ' + field);
+    }
+    result[field] = [...row[field]];
+  }
+  for (const field of numberFields) {
+    if (row[field] !== null && (field.endsWith('_ms') ? finiteDuration(row[field]) : finiteCount(row[field])) === null) throw new Error('Invalid saved audit count: ' + field);
+    result[field] = row[field];
+  }
+  result.tokens = {}; result.token_field_coverage = {};
+  for (const field of TOKEN_FIELDS) {
+    const value = row.tokens?.[field], covered = row.token_field_coverage?.[field];
+    if ((value !== null && finiteCount(value) === null) || finiteCount(covered) === null ||
+        covered > row.api_request_count) throw new Error('Invalid saved token coverage.');
+    result.tokens[field] = value;
+    result.token_field_coverage[field] = covered;
+  }
+  for (const field of ['source_generated_at', 'source_report_id']) {
+    if (row[field] !== undefined) {
+      if (!text(row[field]) || row[field].length > 256 ||
+          (field === 'source_generated_at' && millis(row[field]) === null)) throw new Error('Invalid saved source provenance.');
+      result[field] = row[field];
+    }
+  }
+  result.observation_kind = observationKind(result);
+  return result;
+}
+
+/** Combine exported task snapshots, never raw local events. Latest row per task/session/agent wins. */
+export function aggregateSaved(snapshots, { now = new Date() } = {}) {
+  const sources = [], rows = new Map();
+  let duplicates = 0;
+  for (const { taskPath, report } of snapshots) {
+    if (!safeTask(taskPath) || report?.schema_version !== 1 || report.scope?.task_path !== taskPath ||
+        millis(report.generated_at) === null || !text(report.report_id) || !Array.isArray(report.agents)) {
+      throw new Error('Invalid saved task audit snapshot.');
+    }
+    sources.push({ task_path: taskPath, generated_at: report.generated_at, report_id: report.report_id });
+    for (const original of report.agents) {
+      const row = savedRow(original, taskPath);
+      const identity = JSON.stringify([taskPath, row.session_id, row.scope, row.agent_id ?? row.query_source]);
+      const previous = rows.get(identity);
+      if (previous) duplicates++;
+      const sourceCutoff = row.source_generated_at ?? report.generated_at;
+      if (!previous || millis(sourceCutoff) > millis(previous.source_generated_at)) {
+        rows.set(identity, { ...row, source_generated_at: sourceCutoff, source_report_id: row.source_report_id ?? report.report_id });
+      }
+    }
+  }
+  const agents = [...rows.values()].sort((a, b) =>
+    JSON.stringify([a.task_path, a.session_id, a.scope, a.agent_id]).localeCompare(
+      JSON.stringify([b.task_path, b.session_id, b.scope, b.agent_id])));
+  const totalRequests = agents.reduce((total, row) => total + row.api_request_count, 0);
+  const tokens = {}, fieldCoverage = {};
+  for (const field of TOKEN_FIELDS) {
+    tokens[field] = sumKnown(agents.map(row => row.tokens[field]));
+    fieldCoverage[field] = agents.reduce((total, row) => total + row.token_field_coverage[field], 0);
+  }
+  const times = agents.flatMap(row => [millis(row.first_observed_at), millis(row.last_observed_at)])
+    .filter(value => value !== null);
+  const result = {
+    schema_version: 1, generated_at: new Date(now).toISOString(), is_provisional: true,
+    scope: { task_path: null, task_paths: unique(sources.map(source => source.task_path)), mode: 'saved_snapshots' },
+    provenance: { sources },
+    coverage: { source_snapshots: snapshots.length, duplicate_rows_discarded: duplicates },
+    summary: {
+      agent_rows: agents.filter(row => row.scope === 'agent').length,
+      unidentified_lifecycle_rows: agents.filter(row => observationKind(row) === 'unidentified_lifecycle').length,
+      coordinator_rows: agents.filter(row => row.scope === 'coordinator').length,
+      other_rows: agents.filter(row => !['agent', 'coordinator'].includes(row.scope)).length,
+      api_request_count: totalRequests, tokens, token_field_coverage: fieldCoverage,
+      total_tokens: totalRequests > 0 && TOKEN_FIELDS.every(field => fieldCoverage[field] === totalRequests)
+        ? sumKnown(Object.values(tokens)) : null,
+      observed_event_span_ms: times.length > 1 ? Math.max(...times) - Math.min(...times) : null,
+      api_duration_ms: sumDuration(agents.map(row => row.api_duration_ms)),
+      duplicate_requests_discarded: agents.reduce((total, row) => total + row.duplicate_requests_discarded, 0),
+      conflicting_request_duplicates: agents.reduce((total, row) => total + row.conflicting_request_duplicates, 0),
+      requests_without_identity: agents.reduce((total, row) => total + row.requests_without_identity, 0),
+    },
+    notes: [
+      'Saved snapshots only; this report does not merge local raw telemetry.',
+      'Each source retains its own cutoff and coverage. Missing, late or dropped telemetry remains unknown.',
+      'When snapshots overlap, the newest cutoff for each task/session/agent row is selected, never added twice.',
+      'Agent active time, observed span and API-request time remain different measures; parallel durations are not task wall time.',
+    ], agents,
+  };
+  if (!snapshots.length) result.notes.push('No committed per-task metric snapshots were found.');
+  result.report_id = createHash('sha256').update(JSON.stringify(result)).digest('hex').slice(0, 20);
+  return result;
+}
+
+export function exportSaved(root, { now } = {}) {
+  const tasksDirectory = directoryWithin(root, 'docs/tasks');
+  const snapshots = [];
+  for (const entry of readdirSync(tasksDirectory, { withFileTypes: true })) {
+    const taskPath = 'docs/tasks/' + entry.name;
+    if (!safeTask(taskPath)) continue;
+    if (entry.isSymbolicLink()) throw new Error('Saved task directories must not be links.');
+    if (!entry.isDirectory()) continue;
+    const taskDirectory = directoryWithin(root, taskPath);
+    if (!existsSync(join(taskDirectory, 'metrics'))) continue;
+    const metrics = directoryWithin(root, taskPath + '/metrics');
+    const file = join(metrics, 'agents.json');
+    if (!existsSync(file)) continue;
+    const info = lstatSync(file);
+    if (info.isSymbolicLink() || !info.isFile() || info.size > 8 * 1024 * 1024) {
+      throw new Error('Saved audit snapshot must be a bounded regular file.');
+    }
+    snapshots.push({ taskPath, report: JSON.parse(readFileSync(file, 'utf8')) });
+  }
+  const report = aggregateSaved(snapshots, { now });
+  const output = directoryWithin(root, '.dayflow/agent-audit/reports', true);
+  atomicWrite(output, 'saved-agents.json', JSON.stringify(report, null, 2) + '\n');
+  atomicWrite(output, 'saved-agents.csv', toCsv(report));
+  atomicWrite(output, 'saved-summary.md', toMarkdown(report));
+  return { report, output };
+}
+
+export function main(argv = process.argv.slice(2)) {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
+    all: { type: 'boolean' }, saved: { type: 'boolean' }, help: { type: 'boolean' },
+  } });
+  if (values.help) {
+    console.log('node tools/workflow/audit-report.mjs docs/tasks/<task-id> | --all | --saved');
+    return;
+  }
+  if ((values.all && values.saved) || ((values.all || values.saved) ? positionals.length !== 0 : positionals.length !== 1)) {
+    throw new Error('Supply one task directory, --all or --saved. See --help.');
+  }
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  // User store: DAYFLOW_AUDIT_HOME, else the default location; under the test guard only an explicit override.
+  const env = process.env;
+  const dataDir = env.DAYFLOW_AUDIT_HOME ? (isAbsolute(env.DAYFLOW_AUDIT_HOME) ? env.DAYFLOW_AUDIT_HOME : undefined)
+    : env.DAYFLOW_REQUIRE_OVERRIDES === '1' ? undefined : defaultDataDir({ env });
+  const { report, output, preserved } = values.saved ? exportSaved(root)
+    : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir });
+  if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');
+  console.log('Audit snapshot: ' + output + '\nObserved API requests: ' + report.summary.api_request_count +
+    '\nCapture: provisional; inspect coverage and warnings.');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { main(); } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

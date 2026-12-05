@@ -1,0 +1,64 @@
+---
+name: dayflow-commit
+description: Verify current task evidence, commit reviewed Dayflow changes on its recorded feature or bug branch, push and create or update a PR to main when authorized.
+---
+
+# Verified task delivery
+
+This skill is available to the task coordinator; it does not itself grant publication authority.
+Read the recorded task scope and delivery instructions. An explicit full dayflow-task or dayflow-bug
+workflow authorizes its recorded branch commit/push/PR. A standalone commit request authorizes only a local commit
+unless push/PR was also requested. Respect plan-only, local-only and wait-for-review instructions.
+
+1. Join all active workers before delivery; no background writer may still change this checkout.
+   Inspect git status --short -uall, git diff, git diff --staged, recent log, current branch and remote.
+   Confirm the task's recorded branch (never main, master, origin's default branch or detached HEAD),
+   starting ref/SHA and expected origin. Bug records require bug/. An explicitly selected branch can
+   be reused; otherwise it was created at entry, before edits. Do not create another branch at delivery.
+   On reused branches inspect the complete PR diff against main as well as this task's change; retain
+   earlier evidence, identify inherited work and do not claim this task verified unrelated changes.
+   Preserve unrelated staged/unstaged changes. If ownership is mixed within a file, isolate safely or
+   ask; never include unrelated hunks just because the filename belongs to the task.
+2. Check the latest plan, implementation review and documentation report. Feature tasks require
+   critique dispositions. Ordinary bug tasks instead require confirmed diagnosis, reproduction
+   evidence (preferably the original failing regression), short fix plan and final passing checks.
+   A risky bug plan that needed critique also requires its dispositions. Expected RED evidence belongs
+   in the audit; it never replaces the final GREEN gate.
+   No unresolved correctness/data/requirement blockers. Preserve pending manual acceptance explicitly.
+   Check the audit includes every task prompt, Q/A, plan revision and material decision, plus exact
+   initial/resumed handoffs and reports, dispatch outcomes and replacement reasons in the machine records/generated agents/execution.md. Keep exact reports once and link them from review/decision indexes.
+   Do not backfill unknown legacy runtime history; record the gap. A message dispatch is not a passed gate.
+   Export the current agent audit with node tools/workflow/audit-report.mjs <task-dir>; review its
+   metrics/ snapshot and coverage warnings. An in-session export is provisional. Missing metrics
+   must be stated, never fabricated or used to claim zero usage; they do not erase test/review gates.
+   Read new files, not just git diff. Exclude credentials, device data, scratch/build output.
+3. Run dayflow-test or reuse its evidence only if it covers the current content and environment. Compare the saved/current manifests and inspect the actual delta; retain original evidence with reviewer and rationale for unrelated prose. Do not repeat the successful suite merely because delivery started. Instruction/configuration/test changes still need relevant checks. Check staged content matches the tested working-tree content.
+   Stale, missing or failed required automated local checks block a commit. Pending manual/device
+   acceptance may accompany a draft PR, clearly marked NOT RUN; it blocks readiness. A confirmed
+   failure blocks delivery until fixed. No blanket full-suite run for tiny changes.
+   Inspect configured CI workflows and run applicable local equivalents; label remote-only checks.
+4. Stage explicit paths only; never git add ., -A, -u or git commit -a. Review the staged diff, including
+   task records. Match the repository's commit style with a short imperative subject and useful why.
+   Write multiline commit text to a temporary file and use git commit -F. Never amend, force, bypass
+   hooks or change Git identity. Separate unrelated concerns; do not split the audit from its feature.
+5. Verify the commit/tree and working status. Query PRs for the exact head branch and main base.
+   Before pushing updates to an open ready PR, convert it to draft (gh pr ready <number> --undo).
+   If that fails, stop publication and report why; do not leave unverified updates marked ready.
+   Push only this branch with an explicit refspec (git push -u origin HEAD:refs/heads/<task-branch>).
+   Never push to main. Update the existing open PR rather than creating a duplicate. For a closed,
+   unmerged PR, reopen it when the task calls for continuing/reopening it, then keep it draft for checks;
+   otherwise ask whether to reopen or create a replacement. A merged PR is not reopened: create a new PR
+   only if a real diff remains against main. Record any inherited/dependent work.
+   If no applicable PR exists, create a draft with gh pr create --draft --base main --head <task-branch>
+   --title <title> --body-file <temporary-file>. Use a file for multiline body updates too.
+   Include problem/result, validation, limitations and links to this and relevant earlier task records.
+6. Invoke dayflow-ci. Remote CI cannot precede this first commit/push. Keep the PR draft until its
+   current head satisfies applicable checks and required local/manual acceptance for the entire PR,
+   including outstanding gates from earlier tasks on a reused branch. Do not merge.
+   Failures return through focused fix/test/review/docs and a new commit; recheck that new head.
+7. Reconcile remaining gates and supply explicit open_items (or []) in each delivery record. Preserve historical checkpoints; do not leave completed push/check items in current status. Record publication/observed checks once in immutable evidence and a task-record delivery entry; link that evidence from delivery.md and the PR body. Before an audit closure commit, the generated published status must direct readers to the PR for later final-head CI/readiness, not leave obsolete push/check instructions. Do not claim a
+   commit contains its own hash or its future CI outcome. See the audit closure rule in the workflow
+   guide: one audit closure commit is allowed, and its own remote checks must also be verified.
+
+Report commit, branch, PR, checks that actually ran and remaining gaps. If push/auth fails, preserve
+the local commit and record recovery; never print tokens, change credential stores or retry blindly.

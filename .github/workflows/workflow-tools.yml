@@ -1,0 +1,59 @@
+name: Kordrun tooling CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    # Drafts and every new source commit are checked; metadata/readiness changes are not.
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Keep each pull request or manually selected branch independent.
+  group: kordrun-tooling-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tooling:
+    # Check names: "Workflow tooling checks (Linux)" and "Workflow tooling checks (Windows)".
+    name: Workflow tooling checks (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-24.04
+          - label: Windows
+            os: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Use the runner temp directory and keep checkout line endings identical to Linux
+        if: ${{ matrix.label == 'Windows' }}
+        # The runner context is not available in job-level env, so TEMP/TMP are exported here.
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          git config --global core.autocrlf false
+          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP_DIR" "$RUNNER_TEMP_DIR" >> "$GITHUB_ENV"
+
+      - name: Check out the source branch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Validate definitions and test tooling and local packaging
+        # All service tests use isolated fixtures; no real collector or publication.
+        run: npm run check

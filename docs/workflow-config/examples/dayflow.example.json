@@ -1,0 +1,141 @@
+{
+  "$schema": "../project-config.v1.schema.json",
+  "$comment": "INACTIVE EXAMPLE. Design only; not implemented. No workflow tool reads this file, and it is not at an active configuration path. Every value is derived from the repository; sources are in the mapping table of docs/WORKFLOW_CONFIG_CONTRACT.md. Delivery is not a project field (shared default: pull request).",
+  "schema_version": 1,
+  "project": {
+    "id": "dayflow",
+    "name": "Dayflow"
+  },
+  "repository": {
+    "host": "github",
+    "slug": "mmihaylov94/dayflow",
+    "default_branch": "main",
+    "remote": "origin",
+    "protected_branches": [],
+    "$comment": "main and master are refused by a shared rule, so nothing extra is declared here."
+  },
+  "tasks": {
+    "root": "docs/tasks",
+    "scratch_dir": ".dayflow",
+    "branch_prefixes": {
+      "feature": "feat/",
+      "bug": "bug/"
+    },
+    "new_task": {
+      "base": "origin/main"
+    }
+  },
+  "commands": {
+    "$comment": "Never executed from this example. Gradle commands share one exclusive group because Gradle must not run concurrently in one checkout.",
+    "android-build": {
+      "description": "Lint, release assemble, shared-code check and host tests.",
+      "cwd": "apps/mobile",
+      "platforms": {
+        "windows": { "argv": ["./gradlew.bat", "build"] },
+        "linux": { "argv": ["./gradlew", "build"] }
+      },
+      "exclusive_group": "gradle"
+    },
+    "android-host-tests": {
+      "description": "Shared commonTest and Robolectric database tests on the JVM host; extra arguments such as --tests filters may be appended.",
+      "cwd": "apps/mobile",
+      "platforms": {
+        "windows": { "argv": ["./gradlew.bat", ":composeApp:testAndroidHostTest"] },
+        "linux": { "argv": ["./gradlew", ":composeApp:testAndroidHostTest"] }
+      },
+      "exclusive_group": "gradle",
+      "extra_args": true
+    },
+    "android-shared-check": {
+      "description": "Rejects Android-specific references in shared source sets.",
+      "cwd": "apps/mobile",
+      "platforms": {
+        "windows": { "argv": ["./gradlew.bat", ":composeApp:checkSharedSources"] },
+        "linux": { "argv": ["./gradlew", ":composeApp:checkSharedSources"] }
+      },
+      "exclusive_group": "gradle"
+    },
+    "android-assemble-debug": {
+      "description": "Builds the debug APK.",
+      "cwd": "apps/mobile",
+      "platforms": {
+        "windows": { "argv": ["./gradlew.bat", ":androidApp:assembleDebug"] },
+        "linux": { "argv": ["./gradlew", ":androidApp:assembleDebug"] }
+      },
+      "exclusive_group": "gradle"
+    },
+    "android-install-debug": {
+      "description": "Installs the debug APK on the selected device; the device serial is chosen per run, not configured.",
+      "cwd": "apps/mobile",
+      "platforms": {
+        "windows": { "argv": ["./gradlew.bat", ":androidApp:installDebug"] },
+        "linux": { "argv": ["./gradlew", ":androidApp:installDebug"] }
+      },
+      "exclusive_group": "gradle"
+    },
+    "workflow-tests": {
+      "description": "Workflow tooling tests.",
+      "argv": ["node", "--test", "tools/workflow/workflow.test.mjs", "tools/workflow/agent-audit.test.mjs", "tools/workflow/collector.test.mjs"],
+      "cwd": "."
+    },
+    "workflow-validate": {
+      "description": "Validates workflow definitions and required files.",
+      "argv": ["node", "tools/workflow/validate.mjs"],
+      "cwd": "."
+    }
+  },
+  "verification": {
+    "rules": [
+      { "id": "shared-kotlin", "applies_when": "Pure shared Kotlin behavior", "commands": ["android-host-tests", "android-shared-check"] },
+      { "id": "storage", "applies_when": "Repository, schema or storage changes, including reopen and migration preservation", "commands": ["android-host-tests"] },
+      { "id": "shared-ui", "applies_when": "Shared UI or state changes", "commands": ["android-host-tests", "android-assemble-debug"] },
+      { "id": "gradle-config", "applies_when": "Gradle, dependency or source-set configuration changes", "commands": ["android-build"] },
+      { "id": "workflow-tooling", "applies_when": "Claude helper or workflow tooling changes", "commands": ["workflow-tests", "workflow-validate"] },
+      { "id": "prose", "applies_when": "Prose-only changes", "commands": [], "$comment": "Empty list: diff, link and factual review only." }
+    ]
+  },
+  "ci": {
+    "required_checks": [
+      "Android checks",
+      "Workflow tooling checks (Linux)",
+      "Workflow tooling checks (Windows)"
+    ]
+  },
+  "manual_acceptance": [
+    {
+      "id": "android-ui",
+      "applies_when": "Android UI feature or UI bug",
+      "requirement": "Exercise the affected flow on an emulator or authorized device and capture screenshot evidence; builds and unit tests do not establish visible, usable or accessible UI.",
+      "procedure": ".claude/skills/dayflow-ui-review/SKILL.md"
+    }
+  ],
+  "docs": [
+    { "path": "AGENTS.md", "when": "always" },
+    { "path": "README.md", "when": "always" },
+    { "path": "docs/PRODUCT_SPEC.md", "when": "always" },
+    { "path": "docs/V1_SPEC.md", "when": "always" },
+    { "path": "docs/DECISIONS.md", "when": "always" },
+    { "path": "docs/IMPLEMENTATION_PLAN.md", "when": "App implementation and verification" },
+    { "path": "docs/DESIGN.md", "when": "Android UI/UX work only; not for tooling or backend-only tasks" },
+    { "path": "docs/CI.md", "when": "CI or required-check changes" },
+    { "path": "docs/CLAUDE_WORKFLOW.md", "when": "Full workflow tasks and workflow tooling changes" },
+    { "path": "docs/WORKFLOW_EXECUTION.md", "when": "Full workflow tasks and workflow tooling changes" },
+    { "path": "docs/WORKFLOW_AUDIT_RECORDS.md", "when": "Full workflow tasks and workflow tooling changes" },
+    { "path": "docs/AGENT_AUDIT.md", "when": "Full workflow tasks and workflow tooling changes" }
+  ],
+  "agents": {
+    "profiles": {
+      "planner": { "model": "opus", "effort": "high", "max_turns": 30 },
+      "plan-critic": { "model": "opus", "effort": "xhigh", "max_turns": 25 },
+      "implementer": { "model": "opus", "effort": "high", "max_turns": 80 },
+      "test-writer": { "model": "sonnet", "effort": "high", "max_turns": 60 },
+      "code-reviewer": { "model": "opus", "effort": "xhigh", "max_turns": 40 },
+      "docs-updater": { "model": "sonnet", "effort": "medium", "max_turns": 30 },
+      "bug-investigator": { "model": "opus", "effort": "xhigh", "max_turns": 50 }
+    }
+  },
+  "concurrency": {
+    "max_active_agents": 3,
+    "max_implementers": 2
+  }
+}

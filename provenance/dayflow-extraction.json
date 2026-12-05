@@ -1,0 +1,314 @@
+{
+  "source_repository": "https://github.com/mmihaylov94/dayflow",
+  "source_commit": "90fa682c78ec104a09caa07f0f73280cbfcd7edc",
+  "extraction_date": "2026-12-05",
+  "hash_algorithm": "sha256-utf8-lf",
+  "files": [
+    {
+      "source_path": ".claude/agents/dayflow-bug-investigator.md",
+      "destination_path": "templates/dayflow/.claude/agents/dayflow-bug-investigator.md",
+      "source_sha256": "07fb4c86cd14eec689a53fdaaa7d25204e433fbbdb3c5725f9f8145f674039ca",
+      "extracted_sha256": "07fb4c86cd14eec689a53fdaaa7d25204e433fbbdb3c5725f9f8145f674039ca",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/agents/dayflow-code-reviewer.md",
+      "destination_path": "templates/dayflow/.claude/agents/dayflow-code-reviewer.md",
+      "source_sha256": "c03e6d1916feefb8a77a9de827a1ca09b7f5065a29a07b643df745124b80eaeb",
+      "extracted_sha256": "c03e6d1916feefb8a77a9de827a1ca09b7f5065a29a07b643df745124b80eaeb",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/agents/dayflow-docs-updater.md",
+      "destination_path": "templates/dayflow/.claude/agents/dayflow-docs-updater.md",
+      "source_sha256": "64eb1b44faa989f3dbb4c814d26ac55709cb6a59c1f9810bde8178b325af8728",
+      "extracted_sha256": "64eb1b44faa989f3dbb4c814d26ac55709cb6a59c1f9810bde8178b325af8728",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/agents/dayflow-implementer.md",
+      "destination_path": "templates/dayflow/.claude/agents/dayflow-implementer.md",
+      "source_sha256": "497ad1cac2520a8db2ee8dfe99992753cbb0f923cd462d92090efdc42f047b54",
+      "extracted_sha256": "497ad1cac2520a8db2ee8dfe99992753cbb0f923cd462d92090efdc42f047b54",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/agents/dayflow-plan-critic.md",
+      "destination_path": "templates/dayflow/.claude/agents/dayflow-plan-critic.md",
+      "source_sha256": "e9a15931cd3c19e50d8f964c2f5bcb009491e05b78cd4ce2a22fcdad9d86d542",
+      "extracted_sha256": "e9a15931cd3c19e50d8f964c2f5bcb009491e05b78cd4ce2a22fcdad9d86d542",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/agents/dayflow-planner.md",
+      "destination_path": "templates/dayflow/.claude/agents/dayflow-planner.md",
+      "source_sha256": "23b40a7769f6e163dc3db32c16beed8a54dd47e92e81b47e033e58d0c481a97d",
+      "extracted_sha256": "23b40a7769f6e163dc3db32c16beed8a54dd47e92e81b47e033e58d0c481a97d",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/agents/dayflow-test-writer.md",
+      "destination_path": "templates/dayflow/.claude/agents/dayflow-test-writer.md",
+      "source_sha256": "3bbc58a94545fc9bb4685cbe2f6ecfee680f4831ce96efd0fc81b21b61f88203",
+      "extracted_sha256": "3bbc58a94545fc9bb4685cbe2f6ecfee680f4831ce96efd0fc81b21b61f88203",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/settings.json",
+      "destination_path": "templates/dayflow/.claude/settings.json",
+      "source_sha256": "ff9533943f7365c2fbc1d5f2dbab2f13a858afd657dd82c319fa4e043526c121",
+      "extracted_sha256": "ff9533943f7365c2fbc1d5f2dbab2f13a858afd657dd82c319fa4e043526c121",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/skills/dayflow-audit/SKILL.md",
+      "destination_path": "templates/dayflow/.claude/skills/dayflow-audit/SKILL.md",
+      "source_sha256": "3594d80cf6c3f27bcc92df40babf012cf338b629aaaa4b13fa6134807cfac098",
+      "extracted_sha256": "3594d80cf6c3f27bcc92df40babf012cf338b629aaaa4b13fa6134807cfac098",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/skills/dayflow-bug/SKILL.md",
+      "destination_path": "templates/dayflow/.claude/skills/dayflow-bug/SKILL.md",
+      "source_sha256": "23053dd757a5707a8f702a673e49e52be1e206b3911528343ae6319e633f3a02",
+      "extracted_sha256": "23053dd757a5707a8f702a673e49e52be1e206b3911528343ae6319e633f3a02",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/skills/dayflow-ci/SKILL.md",
+      "destination_path": "templates/dayflow/.claude/skills/dayflow-ci/SKILL.md",
+      "source_sha256": "68fb8f83390faedb0126d8ad24819e7f68dfcaf203634e2d3550376384b882fd",
+      "extracted_sha256": "68fb8f83390faedb0126d8ad24819e7f68dfcaf203634e2d3550376384b882fd",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/skills/dayflow-commit/SKILL.md",
+      "destination_path": "templates/dayflow/.claude/skills/dayflow-commit/SKILL.md",
+      "source_sha256": "9628ee97a24cef5ece6cb6b49431a1e18a0b9bca3c1721d702824ba332dadc26",
+      "extracted_sha256": "9628ee97a24cef5ece6cb6b49431a1e18a0b9bca3c1721d702824ba332dadc26",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/skills/dayflow-task/SKILL.md",
+      "destination_path": "templates/dayflow/.claude/skills/dayflow-task/SKILL.md",
+      "source_sha256": "4d84c1455aff7cee617c699e6ed206196b95d00f4d459efd896d21a32c9b2c35",
+      "extracted_sha256": "4d84c1455aff7cee617c699e6ed206196b95d00f4d459efd896d21a32c9b2c35",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/skills/dayflow-test/SKILL.md",
+      "destination_path": "templates/dayflow/.claude/skills/dayflow-test/SKILL.md",
+      "source_sha256": "ffd20bb5a508ee8295d6999ed4ac9c3ace5bc2ae7e525f9e1260909bf195bac9",
+      "extracted_sha256": "ffd20bb5a508ee8295d6999ed4ac9c3ace5bc2ae7e525f9e1260909bf195bac9",
+      "adaptations": []
+    },
+    {
+      "source_path": ".claude/skills/dayflow-ui-review/SKILL.md",
+      "destination_path": "templates/dayflow/.claude/skills/dayflow-ui-review/SKILL.md",
+      "source_sha256": "94cb5f9ac2d62e084c9f0772b900cfcf232f3808b77e3aea2456bd1ca3705bfe",
+      "extracted_sha256": "94cb5f9ac2d62e084c9f0772b900cfcf232f3808b77e3aea2456bd1ca3705bfe",
+      "adaptations": []
+    },
+    {
+      "source_path": "docs/AGENT_AUDIT.md",
+      "destination_path": "docs/AGENT_AUDIT.md",
+      "source_sha256": "64dff5cf2a043f8016383dfe12ff91bbb4b067afc23ac583c5630726023b1df2",
+      "extracted_sha256": "0ac5cfccd367ce434b9d9ab3f0a6a7d08127d8bbfe6138f1b60d66b1dfb81b12",
+      "adaptations": [
+        "Repointed moved definitions and historical Dayflow references",
+        "Added extraction status banner"
+      ]
+    },
+    {
+      "source_path": "docs/CLAUDE_WORKFLOW.md",
+      "destination_path": "docs/CLAUDE_WORKFLOW.md",
+      "source_sha256": "88c990c80feb7d6585991fc4429a4e1748390f2aa31036e31ff88fe380c6f247",
+      "extracted_sha256": "5b6d1ab709441b8646e682cc4b46281e57c956d5759894122e78b0cb55ed43ae",
+      "adaptations": [
+        "Repointed moved definitions and historical Dayflow references",
+        "Added extraction status banner"
+      ]
+    },
+    {
+      "source_path": "docs/WORKFLOW_AUDIT_RECORDS.md",
+      "destination_path": "docs/WORKFLOW_AUDIT_RECORDS.md",
+      "source_sha256": "9445eae6bbf0dc9705e01b801d2afb465ef9cf54d271b11be0c9f36dfb1344ed",
+      "extracted_sha256": "08465dbe350fdb223eb3cb86c2d9bb142c8a3f4832ba492c44c881f4d4b2de0b",
+      "adaptations": [
+        "Added extraction status banner"
+      ]
+    },
+    {
+      "source_path": "docs/WORKFLOW_CONFIG_CONTRACT.md",
+      "destination_path": "docs/WORKFLOW_CONFIG_CONTRACT.md",
+      "source_sha256": "d3651ec198fb7597549a1d36bb911e965f59834e01970250fcb55d96a42fbd63",
+      "extracted_sha256": "6a1ad355bdeb08b845a003c238842904a301fd6254fb2991cdfe2db877aafc1e",
+      "adaptations": [
+        "Repointed moved definitions and historical Dayflow references",
+        "Selected Kordrun config filename; retained design-only status"
+      ]
+    },
+    {
+      "source_path": "docs/WORKFLOW_EXECUTION.md",
+      "destination_path": "docs/WORKFLOW_EXECUTION.md",
+      "source_sha256": "05158d1ef8e6d94d1bfce08b1207d545f1c20666e22309c9130aa54d7914bc88",
+      "extracted_sha256": "56360bcc015d6608d1153f2140ada145b67e32d36840a51c56b843ef4d2243e8",
+      "adaptations": [
+        "Added extraction status banner"
+      ]
+    },
+    {
+      "source_path": "docs/WORKFLOW_PLATFORM_ROADMAP.md",
+      "destination_path": "docs/WORKFLOW_PLATFORM_ROADMAP.md",
+      "source_sha256": "fc423755c642343ea268eb8014d3b9f5ded46fdbd0178a3beeeeb305a9fd96c6",
+      "extracted_sha256": "025d3e6b9aeed1e97ed7dbec86de4a599187d409d1f42157304734c1f8cef394",
+      "adaptations": [
+        "Repointed moved definitions and historical Dayflow references",
+        "Recorded private local-package direction and owner F-01 acceptance"
+      ]
+    },
+    {
+      "source_path": "docs/WORKFLOW_SOURCES.md",
+      "destination_path": "docs/WORKFLOW_SOURCES.md",
+      "source_sha256": "929d3f8df3cc8eb9270a1a04a9835663e25908ec4e67ca554fc2c016437cf473",
+      "extracted_sha256": "6e06202c2708fd8840aa43add2b601fc19510e85389c5e086a1a89436aa5f758",
+      "adaptations": [
+        "Added extraction status banner"
+      ]
+    },
+    {
+      "source_path": "docs/workflow-config/VALIDATION_CASES.md",
+      "destination_path": "docs/workflow-config/VALIDATION_CASES.md",
+      "source_sha256": "fb3a83fc7ec50d523c7615448b7cfb857c13b5984628ead5904bfc47edad9d52",
+      "extracted_sha256": "17f4b555e029f7ed886b550f63d08763382f21418afb509eca8ff1b07df242bb",
+      "adaptations": [
+        "Distinguished historical validation from extraction checks"
+      ]
+    },
+    {
+      "source_path": "docs/workflow-config/examples/dayflow.example.json",
+      "destination_path": "docs/workflow-config/examples/dayflow.example.json",
+      "source_sha256": "b8296cc2f5139c41dfde439136f57117cf6c6f752494a1080cbba4e5b5ec4f22",
+      "extracted_sha256": "b8296cc2f5139c41dfde439136f57117cf6c6f752494a1080cbba4e5b5ec4f22",
+      "adaptations": []
+    },
+    {
+      "source_path": "docs/workflow-config/examples/hypothetical-notes-cli.example.json",
+      "destination_path": "docs/workflow-config/examples/hypothetical-notes-cli.example.json",
+      "source_sha256": "0192e6e4f2351d854a57dd0ee6256d6c6089177b980e84977ae4ae65df5d875f",
+      "extracted_sha256": "0192e6e4f2351d854a57dd0ee6256d6c6089177b980e84977ae4ae65df5d875f",
+      "adaptations": []
+    },
+    {
+      "source_path": "docs/workflow-config/project-config.v1.schema.json",
+      "destination_path": "docs/workflow-config/project-config.v1.schema.json",
+      "source_sha256": "be90dbae90fcef144bb58db1d06c924a7949fe83457c0bf1e813c383f4f9dc16",
+      "extracted_sha256": "be90dbae90fcef144bb58db1d06c924a7949fe83457c0bf1e813c383f4f9dc16",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/agent-audit.mjs",
+      "destination_path": "tools/workflow/agent-audit.mjs",
+      "source_sha256": "f3766f4489e7ec7dfd0a7281ef30556e3c548baeeaff602199d76b9d912083ec",
+      "extracted_sha256": "f3766f4489e7ec7dfd0a7281ef30556e3c548baeeaff602199d76b9d912083ec",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/agent-audit.test.mjs",
+      "destination_path": "tools/workflow/agent-audit.test.mjs",
+      "source_sha256": "8607512f58b708f2d51eaf26bd49161953574f512bfdc444b2a79c1e7b6d4cd4",
+      "extracted_sha256": "8607512f58b708f2d51eaf26bd49161953574f512bfdc444b2a79c1e7b6d4cd4",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/audit-report.mjs",
+      "destination_path": "tools/workflow/audit-report.mjs",
+      "source_sha256": "2b22baf5950e0aeec0bc847de60a2f26663b7fea59da8eddf6050fdaba0852a6",
+      "extracted_sha256": "2b22baf5950e0aeec0bc847de60a2f26663b7fea59da8eddf6050fdaba0852a6",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/audit-store.mjs",
+      "destination_path": "tools/workflow/audit-store.mjs",
+      "source_sha256": "8dd90c20510a0f9ab4cf1e890258bcc14ccc876b40b0e3cb83fd6e2090b1e7ea",
+      "extracted_sha256": "8dd90c20510a0f9ab4cf1e890258bcc14ccc876b40b0e3cb83fd6e2090b1e7ea",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/claude-settings.mjs",
+      "destination_path": "tools/workflow/claude-settings.mjs",
+      "source_sha256": "1989dddcf59877769a288c1124ea570d2dbd4e2473747a683efd57b49465fb73",
+      "extracted_sha256": "1989dddcf59877769a288c1124ea570d2dbd4e2473747a683efd57b49465fb73",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/collector-lifecycle.test.mjs",
+      "destination_path": "tools/workflow/collector-lifecycle.test.mjs",
+      "source_sha256": "428c5b566ff815b909e2f8c71e59c3f142eda2fcf94e54e32caa21e2f9910c6c",
+      "extracted_sha256": "428c5b566ff815b909e2f8c71e59c3f142eda2fcf94e54e32caa21e2f9910c6c",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/collector-windows.mjs",
+      "destination_path": "tools/workflow/collector-windows.mjs",
+      "source_sha256": "e86bba8c48299d590cddba7a020dcb5e3b9beb3f0372f6c94aa953fe49ad6ae2",
+      "extracted_sha256": "e86bba8c48299d590cddba7a020dcb5e3b9beb3f0372f6c94aa953fe49ad6ae2",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/collector.mjs",
+      "destination_path": "tools/workflow/collector.mjs",
+      "source_sha256": "d579a74e9040211e7776f0d17d9b40907ef1393985d3a3e67c1296abc89ecd06",
+      "extracted_sha256": "d579a74e9040211e7776f0d17d9b40907ef1393985d3a3e67c1296abc89ecd06",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/collector.test.mjs",
+      "destination_path": "tools/workflow/collector.test.mjs",
+      "source_sha256": "df4752a8b60b96ecd29685539dbba199b7e225db5263a633d5dd420584ef3085",
+      "extracted_sha256": "ff083850dfcce969d1b3956a4aa86c0c52f114b968c588e514a7a6542a1b93d9",
+      "adaptations": [
+        "Test fixture reads inactive settings from their extraction location"
+      ]
+    },
+    {
+      "source_path": "tools/workflow/fingerprint.mjs",
+      "destination_path": "tools/workflow/fingerprint.mjs",
+      "source_sha256": "c8118658298463b6d5600438e283cae3ef9e990b4c2311e772d49ca1795e6bd4",
+      "extracted_sha256": "c8118658298463b6d5600438e283cae3ef9e990b4c2311e772d49ca1795e6bd4",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/start-task.mjs",
+      "destination_path": "tools/workflow/start-task.mjs",
+      "source_sha256": "a8d38c2e841321645fb43672499417e75474ef390d2d1637eca2487eac55e73b",
+      "extracted_sha256": "a8d38c2e841321645fb43672499417e75474ef390d2d1637eca2487eac55e73b",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/task-record.mjs",
+      "destination_path": "tools/workflow/task-record.mjs",
+      "source_sha256": "4634c8c850205a3e39e722ad1e2138ee535933f2fb78829a21924bdeac38c226",
+      "extracted_sha256": "4634c8c850205a3e39e722ad1e2138ee535933f2fb78829a21924bdeac38c226",
+      "adaptations": []
+    },
+    {
+      "source_path": "tools/workflow/validate.mjs",
+      "destination_path": "tools/workflow/validate.mjs",
+      "source_sha256": "c3e0b22c823e753048f0236a4c0c596f95bd2eefc9b79ca26b4f3fcfa4fbda4b",
+      "extracted_sha256": "39de22375d1cb244f40d57e08d4c3e4db3e4dce770404f58dcec06525fa70ad7",
+      "adaptations": [
+        "CLI validates inactive templates; explicit fixture roots keep the existing behavior"
+      ]
+    },
+    {
+      "source_path": "tools/workflow/workflow.test.mjs",
+      "destination_path": "tools/workflow/workflow.test.mjs",
+      "source_sha256": "962490b8b5626fa54af33fd3a0eaa59627430865b8fd111e3e750c84281ee75f",
+      "extracted_sha256": "a38b2668591c947753c3acb860a25ebefb72a432edf02329c22089ea25200187",
+      "adaptations": [
+        "Two fixtures copy inactive templates from their extraction location"
+      ]
+    }
+  ]
+}

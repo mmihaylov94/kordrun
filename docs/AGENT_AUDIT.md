@@ -1,0 +1,355 @@
+> Extraction note: this imported guide describes the existing Dayflow implementation. Agent definitions are inactive under `templates/dayflow/`. Generalized Kordrun setup is not implemented; see [README](../README.md) and [extraction notes](EXTRACTION.md).
+
+# Agent execution and token audit
+
+The audit answers which agents ran, their configured and observed models/effort, how long they took,
+and how many tokens were observed. It collects no dollar or credit amounts.
+
+## What is captured
+
+Repository hooks automatically record session/agent lifecycle and Agent-result metadata in ignored
+`.dayflow/agent-audit/`. A local receiver adds per-request token measurements; reports sum the observed requests. The receiver is
+either the [background collector](#background-collector-windows) (Windows) or the
+[manual receiver](#manual-receiver-alternative). Nothing is
+sent to an external analytics service by these helpers. Only allowlisted metadata is saved; prompts,
+responses, tool arguments, transcript contents, account identity and financial fields are discarded.
+
+| Measurement | Source and meaning |
+| --- | --- |
+| Agent identity and role | Claude session/agent IDs and lifecycle hooks |
+| Configured model/effort | Agent definition, distinct from an explicit invocation override |
+| Observed model | Agent result and API request events; model changes remain visible |
+| Observed effort | API request effort; SubagentStop records the setting at stop time separately |
+| Duration | Hook intervals and reported run duration; API time is a separate measurement |
+| Tokens | Input, output, cache-read and cache-write from each observed API request |
+| Capture coverage | Missing fields, unknown attribution, missing stops and uncertain duplicates |
+
+Claude's Agent result `usage` and `totalTokens` describe the **final request**, not the whole agent run.
+The audit never treats those values as cumulative usage. Tokens are observed request totals, not a
+claim that every possible request was captured. A missing measurement is unavailable, not zero.
+Totals include input, output, cache-read and cache-write tokens. A grand total is only reported when
+all four fields are present for every observed request; otherwise known fields remain partial subtotals.
+The report's `stopped` state means a stop/result was observed. It does not mean the task passed review,
+acceptance checks, or complete telemetry capture.
+
+## Background collector (Windows)
+
+The collector is a hidden per-user receiver: a scheduled task runs a supervisor that restarts the
+receiver process. One install covers every registered repository and worktree, and no terminal has to
+stay open. It is implemented; real-account behavior is listed under "Open checks" below.
+
+### Set up
+
+From a Dayflow checkout with Node.js 22+:
+
+~~~text
+node tools/workflow/collector.mjs install
+node tools/workflow/collector.mjs register <repository-path>
+node tools/workflow/collector.mjs telemetry setup
+node tools/workflow/collector.mjs status
+~~~
+
+Then fully close and restart Claude and every VS Code window; telemetry settings are read only at
+startup. `register` defaults to the current directory; repeat it per repository. `install` supports
+Windows only; elsewhere run `collector.mjs run` in the foreground or under your own service manager.
+
+| Command | Effect |
+| --- | --- |
+| `install [--port 4320] [--task-name N] [--install-dir D] [--data-dir D] [--settings F]` | Copies the collector to the install directory, creates a per-user scheduled task, starts it and waits for health. Rerun after updating the checkout; an unchanged install only re-enables and starts the task. |
+| `start` / `stop` | `start` enables and runs the task. `stop` disables the task and stops the process until `start`. |
+| `status [--json]` | Install, version, Node, task, health, counters, registered repositories and worktrees, telemetry state. Exit 0 healthy, 2 not installed, 3 stopped or unhealthy, 1 error, 4 unsupported data layout. |
+| `register [path]`, `unregister [path]`, `projects [--json]` | Manage repositories by git common directory, so all worktrees are covered. |
+| `telemetry setup [--port] [--settings]`, `telemetry revert [--settings]`, `telemetry status` | Write, remove or inspect the user-level Claude telemetry keys. |
+| `uninstall [--delete-data --yes]` | Removes the task and install directory and reverts unchanged telemetry keys. Collected data is kept unless `--delete-data --yes` is given. |
+| `run [--config install.json] [--data-dir D] [--port P]` | Portable foreground supervisor (what the task runs). |
+
+### Locations
+
+| What | Windows default |
+| --- | --- |
+| Install (collector copy, `install.json`) | `%LOCALAPPDATA%\Dayflow\collector` |
+| Data (`layout.json`, `sessions\`, `projects\`, `collector\` lock/token/log/setup record) | `%LOCALAPPDATA%\Dayflow\agent-audit` |
+| Claude settings changed by `telemetry setup` | `~/.claude/settings.json` (user level) |
+| Scheduled task | `Dayflow\TokenCollector` is tried first, then root-level `DayflowTokenCollector`; `status` shows the actual name |
+
+The default port is 4320, chosen to coexist with the manual receiver on 4319; the receiver listens on
+127.0.0.1 only. Overrides are `--port`, `--install-dir`, `--data-dir`, `--settings` and the
+`DAYFLOW_COLLECTOR_HOME` / `DAYFLOW_AUDIT_HOME` variables.
+
+Hooks and exports find the data directory from `DAYFLOW_AUDIT_HOME` (if an absolute path), else the
+default. `install` therefore refuses a `--data-dir` that differs from that directory, and `status`
+notes a mismatch. For a non-default data directory, set a **user-level** (persistent) `DAYFLOW_AUDIT_HOME`
+to it before starting Claude and VS Code; an install-shell-only variable is not enough.
+
+### What is collected, retained and discarded
+
+The collector stores the same allowlisted metadata as the hooks; prompts, responses, tool arguments,
+account identity, e-mail and cost fields are discarded.
+
+| Session | Handling |
+| --- | --- |
+| In a registered repository whose checked-in `.claude/settings.json` runs the Dayflow audit hooks | Attributed and retained. |
+| Anything else (other projects, unregistered repositories, worktrees without collector-aware hook code) | Unknown: kept at most 24 hours and capped at 20,000 events or 50 MB (oldest deleted first); only counts are reported. |
+
+Only projects with checked-in Dayflow hooks are attributed; no user-level hook is installed. Telemetry
+requests carry no project path, so attribution comes from the hook event. A worktree whose checkout
+lacks the collector-aware hook code (`tools/workflow/audit-store.mjs` with its layout marker) cannot
+be routed: its sessions stay unknown and are deleted. `register` and `status` list each worktree as
+`routing` or `no routing` and warn about the latter. The legacy per-checkout store
+`.dayflow/agent-audit` is still read and not migrated; reports deduplicate across stores by event ID
+and request/client ID. `bind` with an unreadable user store binds in the checkout and warns; the
+session is registered when capture can read the store.
+
+### Telemetry settings and the opt-out
+
+`telemetry setup` merges `CLAUDE_CODE_ENABLE_TELEMETRY` and the `OTEL_*` exporter keys into the `env`
+block of the user settings and leaves other settings unchanged. It refuses, naming keys but never
+values, when different telemetry values, an `otelHeadersHelper` or a managed telemetry configuration
+conflict. It also refuses when the settings folder does not exist (start Claude once or pass
+`--settings`), or when a setup record names another settings file (run `telemetry revert --settings
+<that path>` first). It warns when `CLAUDE_CONFIG_DIR` is set: setup edits the given or default path,
+and whether Claude then reads it is not verified.
+
+Settings `env` values win over the same process variables, so setup **overrides the manual 4319
+`serve`/`env`/`run` method** and applies to all Claude CLI and VS Code sessions of the account.
+Sessions outside registered, hooked repositories are deleted as unknown within 24 hours. To exclude a
+repository, set `OTEL_LOGS_EXPORTER=none` in its local settings and restart Claude. Opt-out and
+capture resumption were verified on the owner's Windows setup on 2026-12-04; see the acceptance record below.
+
+No byte backup of `settings.json` is made. Setup keeps a record of the keys it added and the values it
+wrote. During an update the record is written first and also keeps the values being replaced, so a
+failed or interrupted setup can be rerun or reverted safely; rerunning setup completes it.
+`telemetry revert` and `uninstall` remove only keys that still hold a value setup wrote and report
+changed keys by name. While an update is pending, `telemetry status` and `status --json` report
+`record_pending` with a warning, and plain `status` prints the same warning on a `Warning:` line
+after the `Telemetry:` line. Managed settings
+are checked only at a known path, so `status` may show `effective=unknown`.
+
+### Limits
+
+The [step 2 follow-up register](WORKFLOW_PLATFORM_ROADMAP.md#step-2-follow-up-acceptance) assigns
+remaining startup, settings-location, standard-user and version-identity acceptance to packaging/support work.
+
+- Fully restart Claude and VS Code after setup; settings are read only at startup.
+- Collector version IDs hash raw bundled file bytes. LF/CRLF-only differences can produce an outdated
+  warning even when program text is unchanged. A version mismatch alone does not establish a code change;
+  compare the bundled files before choosing an update. Reproducible package identity is tracked as F-05.
+- Setup edits the selected settings file. Actual capture with a custom `CLAUDE_CONFIG_DIR` remains
+  unverified; use `--settings` where appropriate and verify capture after restarting Claude.
+- Running does not mean events are arriving. `status` counters (`received_batches`, `stored_events`)
+  are in-memory since the worker started, not persisted. Unknown-session counts refresh at startup and
+  every 60 s sweep and may lag. Export a report after a real request to confirm capture.
+- Events sent while the collector is down may be lost; exporter retry behavior is not documented.
+- After a whole-process kill the scheduler relaunches at its next 5-minute trigger, so up to about
+  5 minutes of events may be lost. A worker crash alone is restarted by the supervisor with backoff.
+- Known gaps: a transient file-system error while the supervisor publishes its lock at startup can
+  make it exit, and rare simultaneous starts are resolved by the next trigger. After a failed tombstone
+  restore a session can look unregistered for up to one sweep (60 s).
+- A different process on the port prevents a healthy install; reinstall with `--port <free port>`.
+- `stop` leaves telemetry configured; Claude then exports to a closed port until `start` or
+  `telemetry revert`.
+
+### Manual validation and remaining coverage
+
+Verified on the owner's Windows setup on 2026-12-04: installation and telemetry setup, normal VS Code
+capture, startup after reboot/sign-in, retained measurements, sleep/wake, per-project opt-out and capture
+resumption. See the [acceptance record](https://github.com/mmihaylov94/dayflow/blob/90fa682c78ec104a09caa07f0f73280cbfcd7edc/docs/tasks/2026-12-04-background-token-collector/verification.md#manual-acceptance-2026-12-04)
+for user-reported and directly inspected evidence.
+
+- Battery testing is not applicable on the owner's laptop, which has no battery; behavior on battery is unverified.
+- A standard (non-administrator) account remains unverified; earlier tests used a non-elevated administrator-group account.
+- No separate real-account console-visibility observation was reported; the isolated no-window test passed.
+
+## Manual receiver (alternative)
+
+Use this where the collector is not installed (non-Windows or a one-off session). Do not combine it
+with `telemetry setup`: after setup, user settings override these process variables.
+
+The helpers require Node.js 22+ and use its built-in modules; no package installation is needed.
+Lifecycle hooks work without a receiver. Per-request token capture needs telemetry enabled **before Claude
+starts**. Claude ignores exporter settings in project/local settings, so this repository does not put
+them there or silently change your user settings.
+
+For terminal work, wrap the normal launcher:
+
+~~~text
+node tools/workflow/agent-audit.mjs run -- node tools/workflow/start-task.mjs category-picker --prompt-file .dayflow/task.md
+~~~
+
+This starts a receiver on an available loopback port, passes its settings to the child, waits briefly
+for buffered events when the child exits, and stops the receiver. It also works with a native
+`claude` executable (`claude.exe` on Windows) for an interactive/resumed session.
+The wrapper does not run through a shell; Windows `.cmd`/`.bat` launchers need a separate native
+executable or the extension setup below.
+
+For the **VS Code extension on Windows**, finish active work and close all VS Code windows first.
+From the chosen repository/worktree, keep this running in one terminal:
+
+~~~text
+node tools/workflow/agent-audit.mjs serve --port 4319
+~~~
+
+In another PowerShell terminal in the same checkout:
+
+~~~powershell
+$dayflowAuditEnv = node tools/workflow/agent-audit.mjs env --port 4319 | ConvertFrom-Json
+$dayflowAuditEnv.PSObject.Properties | ForEach-Object {
+    [Environment]::SetEnvironmentVariable($_.Name, [string]$_.Value, 'Process')
+}
+code --new-window .
+~~~
+
+Start a fresh Claude conversation in that window. An already-running VS Code process can retain its
+old environment even when another window opens; close it fully before launching this way.
+These settings apply to the current terminal and processes launched from it; they do not persist in
+user/global settings. Keep the receiver open throughout the session and allow buffered events to arrive
+before stopping it.
+For Linux, the same native-process wrapper can launch `code --new-window --wait .` after closing
+existing VS Code processes. Alternatively use `env` output to configure the launching shell.
+Do not start a second receiver on the same port (including the collector's). Different concurrent worktrees need distinct receivers
+and ports, with each editor launched from its matching checkout.
+
+Managed settings can override exporters. Hooks or telemetry can also be disabled by the runtime.
+Do not assume capture succeeded because configuration exists: after the first real agent completes,
+export its report and verify that request counts and observed model/effort are present. Missing tokens
+mean capture needs checking; they do not mean the agent used no tokens.
+
+## Associate a session with a task
+
+The feature and bug skills bind their actual `${CLAUDE_SESSION_ID}` to the task before delegation:
+
+~~~text
+node tools/workflow/agent-audit.mjs bind docs/tasks/YYYY-MM-DD-task --session ACTUAL_SESSION_ID
+~~~
+
+The binding is immutable and checks the task's branch. A resumed task in a new session gets another
+binding to the same task. Never copy a reserved/generated ID or guess the session from the current
+branch. A session already assigned to another task requires a fresh conversation.
+Unbound events remain local and are not silently assigned to a task.
+
+## Export and analyze
+
+~~~text
+node tools/workflow/audit-report.mjs docs/tasks/YYYY-MM-DD-task
+node tools/workflow/audit-report.mjs --all
+node tools/workflow/audit-report.mjs --saved
+~~~
+
+A task export creates `metrics/agents.json`, `metrics/agents.csv` and `metrics/summary.md` beneath its
+audit directory. Review and commit these sanitized snapshots with the task. JSON retains detail;
+CSV is suitable for a spreadsheet or grouped comparisons; Markdown gives a quick readable summary.
+
+Re-export preserves earlier sessions that have no local observations, with their original source IDs
+and cutoffs. With no local observations at all, an existing task snapshot stays unchanged. Refreshing
+the same session requires all previously recorded source event IDs to be available locally; missing
+history or legacy provenance causes a refusal before files are overwritten. Export from the original
+capture in that case; do not delete the saved snapshot to bypass the check. New sessions can be added
+without reconstructing absent earlier raw events. JSON records session provenance; rows retain their
+source report ID and cutoff.
+
+`--all` compares raw observations from locally captured, explicitly bound sessions. `--saved` reads
+saved per-task snapshots in the current checkout, including committed snapshots pulled from the Linux VM
+when this machine has no raw capture. It also reads uncommitted snapshot edits, so review their diff.
+Neither comparison command changes the per-task snapshots. Results go under ignored
+`.dayflow/agent-audit/reports/`: `--all` writes `agents.json`, `agents.csv` and `summary.md`;
+`--saved` writes `saved-agents.json`, `saved-agents.csv` and `saved-summary.md`.
+Raw local observations and saved snapshots are not silently mixed in comparison reports.
+
+Saved snapshots keep the attribution they were exported with; the coordinator-attribution fix did not
+refresh historical snapshots. A per-task re-export recomputes attribution for sessions with local
+observations and includes their later local requests, so totals can change for other reasons too
+(subject to the refusal rules above). Sessions retained without local observations keep their old scope, so a refreshed snapshot can mix
+pre-fix and post-fix rows. Snapshots exported with older code elsewhere (for example on the Linux VM)
+also keep their scopes. A saved `unattributed | sdk` row comes only from a pre-fix export. Do not
+aggregate a pre-fix and a post-fix snapshot of the same task: the same requests would count twice
+(`--saved` reads one snapshot per task).
+
+The same actions are available with `/dayflow-audit <task-dir>`, `/dayflow-audit --all` and
+`/dayflow-audit --saved`. Analysis should compare similar tasks/roles and review outcomes alongside
+tokens; fewer tokens alone do not establish a better workflow. It does not automatically change models.
+
+Every report records its generation time, source cutoff and coverage. All reports remain marked
+provisional because late, dropped or disabled telemetry cannot be ruled out. During a live session,
+later requests—including delivery/documentation work—can arrive after export. Once Claude and buffered
+telemetry delivery finish, export again for the last observed snapshot; this still cannot certify
+lossless capture. Keep matching report IDs together when comparing JSON, CSV and Markdown.
+Avoid an endless commit loop: later closure observations can live in the PR/report.
+
+Do not add parallel agent durations together and call that task wall time. Resumed agents retain their
+identity and activation history; idle gaps, active intervals and request durations have different meanings.
+An `agent_id` attributes a request to that agent, and `query_source` `compact` is compaction. A
+request is coordinator usage only if its session is explicitly bound to the task, it has no
+`agent_id`, and its `query_source` is one of these main-thread labels:
+
+| Label | Meaning | Evidence |
+| --- | --- | --- |
+| `sdk` | Main thread in SDK/headless mode (VS Code extension, `claude -p`, SDK apps) | VS Code: observed in captured sessions; `claude -p`/SDK apps: Claude Code source only |
+| `repl_main_thread` | Main thread in the terminal | Claude Code source and existing tests; not observed in captured data |
+| `repl_main_thread:<variant>` | Terminal output-style variants | Claude Code source only; not observed |
+
+Every other or missing label (for example `generate_session_title`, `prompt_suggestion`, `hook_agent`
+without an `agent_id`, or an unknown one) stays unattributed under its own label. Model, timing, cwd
+or a missing `agent_id` alone never attribute a request. Coordinator rows are one per session and
+source label. The official docs give only example `query_source` values (such as
+`repl_main_thread` and `compact`); `sdk`, the output-style variants and the side labels are
+undocumented internals. They were checked against Claude Code 2.1.334 (CLI) and 2.1.336 (VS Code
+bundled binary) on 2026-12-04; unknown or future labels stay unattributed.
+
+Unidentified stop-only agent observations are shown separately in Markdown. The derived
+observation_kind is unidentified_lifecycle only for a stopped agent row with no role, start,
+completed-call evidence or captured API requests. JSON/CSV preserve the original scope, rows and
+measurements and add the derived classification; summary.unidentified_lifecycle_rows is additive.
+Older saved rows are classified from their evidence when read, without rewriting their source files.
+agent_rows still counts raw agent observations, not dispatched workers. Unknown tokens/time remain
+unavailable. Failed observations without stop evidence, identified unmeasured workers and agents with
+requests remain in the main table. Source labels distinguish auxiliary requests. Do not infer identity
+from timing, model or nearby requests.
+
+Only documented request IDs (or client IDs) are deduplicated; requests with neither remain separate
+observations with duplicate uncertainty.
+
+Existing historical runs cannot be reconstructed from their prose audits. This implementation was
+tested with synthetic payloads, temporary repositories and a real local receiver, not an actual
+Claude model call. The background collector was additionally tested with synthetic payloads in
+temporary stores, real isolated scheduled tasks (`DayflowTest-*`, non-elevated Windows) and one real
+Claude CLI request exported to a temporary collector; the real-account install, sign-in, reboot and
+VS Code behavior remain the open checks above. No measurements are invented for earlier Codex-assisted work.
+
+## Reuse and parallel execution
+
+The [execution protocol](WORKFLOW_EXECUTION.md) adds coordinator-recorded `agents/execution.md` entries
+and exact prompt/result files for every initial assignment and resumed message. This records the
+logical worker, actual known runtime handle, phase/group, dependencies, ownership, snapshot, requested
+profile and result, including replacement reasons. The ledger is not automatically imported into
+metrics and is not proof of runtime usage.
+
+Current Claude can resume a worker through `SendMessage` without a new `Agent` call. The existing
+Agent/Task result hook does not capture those message bodies or dispatches; the coordinator records
+them in the textual audit. Lifecycle/request events still contribute when emitted. Lifecycle counts
+are observed `SubagentStart` events, not a guaranteed count of assignments/resumes. Missing start/stop
+pairs remain incomplete, and messages never supply invented durations or tokens. Resumed context and
+prompt cache reuse are different things; report new input, cache-read/cache-write and output separately.
+
+Use the dispatch ledger to distinguish workers from assignments and planned overlap from actual
+execution. Compare elapsed timestamps and review/rework outcomes alongside measured tokens. Do not
+sum worker durations into task wall time, infer shared cache between separate agents, or claim savings
+without a comparable live run. Full task history remains stored even when only a compact delta is sent.
+
+## Maintenance
+
+~~~text
+node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs
+node tools/workflow/validate.mjs
+~~~
+
+Real scheduled-task and real-Claude collector checks are in `tools/workflow/collector-lifecycle.test.mjs`.
+They are opt-in (`DAYFLOW_REAL_LIFECYCLE=1`, Windows only; `DAYFLOW_REAL_LIFECYCLE_SLOW=1` and
+`DAYFLOW_REAL_CLAUDE=1` extend them) and never run in CI. Their outcomes are recorded in the task's
+verification.md.
+
+Sources checked 2026-12-03: [hook fields](https://code.claude.com/docs/en/hooks#common-input-fields),
+[Agent result semantics](https://code.claude.com/docs/en/hooks#agent),
+[request telemetry](https://code.claude.com/docs/en/monitoring-usage#api-request-event) and
+[skill session substitution](https://code.claude.com/docs/en/skills).
+
+For task closure, use the cutoff and post-session export rules in [WORKFLOW_EXECUTION.md](WORKFLOW_EXECUTION.md#close-the-task-without-rebuilding-its-history). A final in-session snapshot still excludes later requests and buffered events; label its boundaries rather than presenting it as complete task usage.
