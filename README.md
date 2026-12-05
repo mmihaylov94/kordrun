@@ -1,9 +1,9 @@
 # Kordrun
 
-Private development tooling for audited coding workflows: planning, critique, implementation,
+Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: step 4 extraction and local packaging.** The configuration contract is designed;
+**Status: step 4 extraction and local packaging complete.** The configuration contract is designed;
 the loader, generalized Claude plugin and portable installation/update commands are not implemented.
 The selected project configuration filename is `kordrun.config.json`; no tool consumes it yet.
 
@@ -26,7 +26,8 @@ npm install --ignore-scripts --offline --no-audit --no-fund /absolute/path/to/ko
 This is a development snapshot, not an installed cross-project workflow. There is no `kordrun`
 command or automatic setup yet. Installation copies the package; it does not register repositories,
 activate Claude hooks, install services or replace the existing Dayflow collector.
-`private: true` prevents npm publication. The repository and any archive sharing remain private.
+`private: true` prevents npm publication. The source repository is public; package distribution
+remains local, with no npm publication or hosted package release.
 
 ## Layout
 
@@ -41,9 +42,9 @@ Use [the roadmap](docs/WORKFLOW_PLATFORM_ROADMAP.md), [extraction notes](docs/EX
 and [CI guide](docs/CI.md) for what is delivered and what remains.
 Imported Dayflow guides are reference material; their setup commands are not generalized Kordrun setup.
 
-## Private repository merge checks
+## Merge checks
 
-GitHub currently rejects required-check rules for this private repository because the account needs
-GitHub Pro. CI runs, but failing checks do not technically prevent merging. Keep the repository
-private and manually confirm both current-head jobs pass until private-repository protection is
-available. See [the recorded setup limitation](docs/tasks/2026-12-05-kordrun-extraction/setup-result.md).
+The active [Protect main ruleset](https://github.com/mmihaylov94/kordrun/rules/28811356) requires a PR,
+an up-to-date branch, resolved review conversations, and successful Linux and Windows tooling checks
+from GitHub Actions. It has no bypass actors and blocks main deletion and force-pushes. Squash is the
+allowed merge method. See [the visibility and protection record](docs/tasks/2026-12-05-kordrun-extraction/public-repository.md).

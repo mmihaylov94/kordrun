@@ -3,8 +3,9 @@
 Read README.md, docs/EXTRACTION.md, docs/WORKFLOW_PLATFORM_ROADMAP.md and the relevant
 sections of docs/WORKFLOW_CONFIG_CONTRACT.md before implementation.
 
-Kordrun is private development tooling. Do not publish packages, releases or source publicly,
-change repository visibility, or activate machine services without explicit user authorization.
+Kordrun has a public source repository and an unpublished local development package.
+Do not publish packages or releases, change repository visibility, or activate machine services
+without explicit user authorization.
 The package must keep `private: true`. No install lifecycle scripts or implicit setup are allowed.
 
 Step 4 preserves the extracted implementation. Generalize through the configuration contract in

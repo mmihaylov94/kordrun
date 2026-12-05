@@ -7,3 +7,5 @@
 - Codex choice: copy from pinned Dayflow commit 90fa682; do not copy Git history, historical task audits, telemetry or local settings. Retain source provenance and links.
 - Codex choice: no new global installation, live collector changes or automatic Claude activation. The archive install test is isolated and offline.
 - This is direct Codex work. No full Claude agent workflow was invoked; no agent dispatches, independent agent review or token capture are claimed.
+
+- Owner follow-up, 2026-12-05: authorize public GitHub source visibility. This supersedes the earlier private-repository choice while retaining local, unpublished npm packaging. See [prompt 002](prompts/002.md) and [the verified public settings](public-repository.md). Main protection is now enforced; no public package release or license change is authorized.
