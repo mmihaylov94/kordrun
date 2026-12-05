@@ -1,20 +1,21 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-05T23:33:55.683Z.
+Recorded through: 2026-12-05T23:55:20.092Z.
 
 Stage: deliver
 
-Next: Commit with explicit staging, push the feature branch, open a draft PR to main, then verify hosted checks.
+Next: Commit the K-8 fix, push, recheck hosted CI on the new head, run AC20, then mark ready if all gates pass.
 
-Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
+Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
 
-Final local verification passed on acd4cdd8 (evidence/011); D023 closed the review gate; outcome 001 recorded; metrics refreshed (provisional).
+K-8 fix verified locally (evidence/016: Windows full check and WSL Linux full check passed); D026 accepted; outcome 002 recorded.
 
 Recorded open items:
-- Commit, push and open a draft PR to main
-- Hosted Linux and Windows checks on the PR head, incl. pwsh probes (U-1 confirmation) and Windows duration
+- Commit and push the K-8 fix
+- Hosted Linux and Windows checks on the new head
 - AC20 non-deciding ci-readiness run against this task PR
+- Mark PR 7 ready only after the gates pass (no merge)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

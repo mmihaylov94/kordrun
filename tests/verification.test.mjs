@@ -467,23 +467,28 @@ test('AT-07/AC1-AC8 configured verification flow: context, selection, rendering,
 
   await step('AC5/R3.8 the leak scan rejects the repository root, home and temporary directories in every spelling', async () => {
     const root = realpathSync(p.root);
-    const bases = [p.root, root, p.tmp, homedir(), tmpdir()];
-    const forms = new Set([...absoluteForms(...bases), 'D:\\elsewhere\\file.txt', 'd:/elsewhere/file.txt', '\\\\server\\share\\x', 'see C:/Users/someone/x']);
-    assert.ok(forms.size > 15);
-    // Pure scan (the function the CLI runs) with the runtime's temporary directory in effect.
+    const explicit = ['D:\\elsewhere\\file.txt', 'd:/elsewhere/file.txt', '\\\\server\\share\\x', 'see C:/Users/someone/x'];
+    // K-8: the scan takes the temporary directory from the environment it runs in, so each directory is scanned under the
+    // environment that names it: the process's own tmpdir() by default, p.tmp under the TMPDIR/TEMP/TMP override.
+    const scans = [
+      ['default environment', absoluteForms(p.root, root, homedir(), tmpdir()), null],
+      ['TMPDIR override', absoluteForms(p.root, root, homedir(), p.tmp), p.tmp]
+    ];
+    assert.ok(new Set([...scans.flatMap(([, list]) => list), ...explicit]).size > 15);
     const saved = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
-    Object.assign(process.env, { TMPDIR: p.tmp, TEMP: p.tmp, TMP: p.tmp });
+    const restore = () => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } };
     try {
-      for (const form of forms) {
-        const found = leakPointers({ additional_checks: [{ label: 'note', note: 'ran at ' + form }] }, root);
-        assert.ok(found.length > 0, `${JSON.stringify(form)} was not rejected`);
-        assert.ok(!JSON.stringify(found).includes(form), 'the pointers never echo the path');
+      for (const [label, list, override] of scans) {
+        if (override) Object.assign(process.env, { TMPDIR: override, TEMP: override, TMP: override }); else restore();
+        for (const form of new Set([...list, ...explicit])) {
+          const found = leakPointers({ additional_checks: [{ label: 'note', note: 'ran at ' + form }] }, root);
+          assert.ok(found.length > 0, `${label}: ${JSON.stringify(form)} was not rejected`);
+          assert.ok(!JSON.stringify(found).includes(form), 'the pointers never echo the path');
+        }
+        assert.ok(leakPointers({ [root]: [] }, root).length > 0, 'a leaking key is found');
+        assert.deepEqual(leakPointers({ note: 'tools/workflow/x.mjs and src/code.txt, 3:4, a:b' }, root), [], 'relative paths are fine');
       }
-      assert.ok(leakPointers({ [root]: [] }, root).length > 0, 'a leaking key is found');
-      assert.deepEqual(leakPointers({ note: 'tools/workflow/x.mjs and src/code.txt, 3:4, a:b' }, root), [], 'relative paths are fine');
-    } finally {
-      for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-    }
+    } finally { restore(); }
     // End to end: native root, forward-slash root, the home directory and a stray drive path.
     const samples = [p.root, root.replaceAll('\\', '/'), homedir(), 'D:\\elsewhere\\file.txt'];
     const built = await batch(samples.map(form => [e => { e.additional_checks = [{ label: 'note', source: 'project-instructions', outcome: 'passed', note: 'ran at ' + form }]; }]));
@@ -730,7 +735,7 @@ else registerHooks({ resolve(specifier, context, next) { const result = next(spe
     const ctx = parsed(p.run(['verify', 'context', taskPath], options));
     assert.equal(ctx.status, 0, ctx.raw);
     assert.deepEqual(ctx.out.configuration, configurationReference(p, taskPath));
-    const built = (await selectBuildCheck(p, taskPath, dec, { name: '007-verification-installed.json', manifestName: '007-content.json', run: options, options }));
+    const built = (await selectBuildCheck(p, taskPath, dec, { name: '007-verification-installed.json', manifestName: '007-content.json', shell: SHELL, run: options, options }));
     assert.equal(built.selected.status, 0, built.selected.raw);
     assert.ok(same(built.selected.out.run[0].line, expectedLine(p, taskPath, 'lint', SHELL)), 'the installed renderer matches the source renderer');
     assert.equal(built.check.status, 0, built.check.raw);

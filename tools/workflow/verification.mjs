@@ -209,7 +209,12 @@ function leakNeedles(root) {
     const trimmed = base.replace(/[\\/]+$/, '');
     const windows = /^[A-Za-z]:[\\/]/.test(base) || /^[\\/]{2}[^\\/]/.test(base);
     if (trimmed.length < 3) continue;
-    if (!windows) { needles.push({ text: trimmed, insensitive: false }); continue; }
+    if (!windows) {
+      // POSIX bases: native, single-backslash and doubled-backslash spellings, case-sensitive.
+      const back = trimmed.replaceAll('/', '\\');
+      for (const form of new Set([trimmed, back, back.replaceAll('\\', '\\\\')])) needles.push({ text: form, insensitive: false });
+      continue;
+    }
     const slash = trimmed.replaceAll('\\', '/'), back = trimmed.replaceAll('/', '\\');
     const forms = new Set([trimmed, slash, back, back.replaceAll('\\', '\\\\')]);
     const drive = /^([A-Za-z]):/.exec(trimmed);

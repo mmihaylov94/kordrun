@@ -118,3 +118,19 @@ three minors are accepted as known limitations and listed in the outcome report:
 | L-1 | Limitation | The test fixture's configuration cache does not see direct file edits; future tests that write config, task.json or records directly must call `invalidate(p)`. |
 | L-2 | Limitation | In-process decision tables bypass `plugin-runtime.mjs` `consumer()` wiring; only the retained CLI cases exercise it. |
 | L-3 | Limitation | `delivery-context` exit 3 through the CLI is asserted as non-zero only; the shared exit-3 mapping is asserted exactly through `verify` and `ci-readiness`. |
+
+### K-8. Hosted CI failures on the first delivery head
+
+Coordinator decision, 2026-12-06. The hosted checks on `e7826cc` failed on environment-dependent
+cases that local Windows could not exercise ([evidence/012-ci-run-1.md](evidence/012-ci-run-1.md)).
+This is the commit skill's step 6 route ("failures return through focused fix/test/review/docs and a
+new commit"). It is not a third review repair round, and no reviewer finding is reopened. The original
+owners fix it:
+- implementer A: `leakNeedles` adds the backslash and doubled-backslash spellings for POSIX bases,
+  case-sensitive (fails closed);
+- test writer: the AC14 call passes `shell: SHELL`; the AC5 test scans the process temp directory
+  under the default environment and the fixture's temp directory under the override.
+
+The same reviewer gets a targeted check. Verification: a Linux run in WSL plus the local full check
+on the new snapshot, then hosted checks on the new head. Outcome 002 appends the correction.
+Hosted probes confirm U-1 on pwsh (Linux, Windows), powershell.exe, git-bash and bash.

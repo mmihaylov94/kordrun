@@ -56,5 +56,14 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-05T23:27:02.367Z | result | D023 | completed [records/000049.json](../records/000049.json) · [agents/023-reviewer-rereview2-result.md](../agents/023-reviewer-rereview2-result.md) |
 | 2026-12-05T23:32:57.587Z | outcome | — | task / completed [records/000050.json](../records/000050.json) · [outcomes/001.md](../outcomes/001.md) |
 | 2026-12-05T23:33:55.683Z | checkpoint | — | deliver [records/000051.json](../records/000051.json) |
+| 2026-12-05T23:42:18.977Z | dispatch | D024 / W-impl-a | resume / kordrun:implementer / runtime a0f860c0249e6208a [records/000052.json](../records/000052.json) · [agents/024-implementer-a-ci-fix-prompt.md](../agents/024-implementer-a-ci-fix-prompt.md) |
+| 2026-12-05T23:42:19.407Z | dispatch | D025 / W-tests | resume / kordrun:test-writer / runtime af5bd8e22fce47edd [records/000053.json](../records/000053.json) · [agents/025-test-writer-ci-fix-prompt.md](../agents/025-test-writer-ci-fix-prompt.md) |
+| 2026-12-05T23:43:00.855Z | result | D024 | completed [records/000054.json](../records/000054.json) · [agents/024-implementer-a-ci-fix-result.md](../agents/024-implementer-a-ci-fix-result.md) |
+| 2026-12-05T23:45:09.300Z | result | D025 | completed [records/000055.json](../records/000055.json) · [agents/025-test-writer-ci-fix-result.md](../agents/025-test-writer-ci-fix-result.md) |
+| 2026-12-05T23:45:26.347Z | checkpoint | — | verify [records/000056.json](../records/000056.json) |
+| 2026-12-05T23:45:41.903Z | dispatch | D026 / W-reviewer | resume / kordrun:code-reviewer / runtime aef8e03c2e36eda2b [records/000057.json](../records/000057.json) · [agents/026-reviewer-ci-fix-prompt.md](../agents/026-reviewer-ci-fix-prompt.md) |
+| 2026-12-05T23:47:06.775Z | result | D026 | completed [records/000058.json](../records/000058.json) · [agents/026-reviewer-ci-fix-result.md](../agents/026-reviewer-ci-fix-result.md) |
+| 2026-12-05T23:55:17.907Z | outcome | — | task / completed [records/000059.json](../records/000059.json) · [outcomes/002.md](../outcomes/002.md) |
+| 2026-12-05T23:55:20.092Z | checkpoint | — | deliver [records/000060.json](../records/000060.json) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

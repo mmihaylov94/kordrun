@@ -1,22 +1,22 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-05T23:33:15.840Z. Report: f1c6d3ff-65fc-4c4e-bef0-e11af9d20374. **Provisional.**
+Generated: 2026-12-05T23:55:19.490Z. Report: 8ff50ae3-352d-46c8-9d23-eaa769b3a55a. **Provisional.**
 
-Observed API requests: 690. Total tokens with all fields present: 117395157.
+Observed API requests: 767. Total tokens with all fields present: 133014442.
 
-Observed event span: 11768711 ms. API-request time: 7653932 ms. These are not summed agent/task wall time.
+Observed event span: 13109294 ms. API-request time: 8192441 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:plan-critic | claude-opus-5-5 | xhigh | unavailable | 26 | 54 | 45997 | 1944666 | 125901 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:implementer | claude-opus-5-5 | high | unavailable | 101 | 206 | 110628 | 18793326 | 947521 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:implementer | claude-opus-5-5 | high | unavailable | 104 | 214 | 112563 | 19346603 | 1225832 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:planner | claude-opus-5-5 | high | unavailable | 40 | 84 | 65551 | 4453809 | 368866 | stopped | unavailable |
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:docs-updater | claude-sonnet-5-5 | medium | 228557 | 25 | 52 | 35843 | 1460411 | 194937 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:implementer | claude-opus-5-5 | high | 1238990 | 61 | 126 | 84305 | 7890285 | 534512 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 83 | 172 | 60176 | 14090667 | 711291 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 195 | 2574 | 291155 | 32430699 | 1069528 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 89 | 186 | 64686 | 15536927 | 1005699 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 204 | 2596 | 295378 | 34374309 | 1316854 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-verification / compaction | claude-opus-5-5 | high | unavailable | 1 | 2195 | 8648 | 363720 | 4957 | request_observations | compact |
-| docs/tasks/2026-12-05-config-aware-verification / coordinator | claude-opus-5-5 | high | unavailable | 142 | 342 | 166451 | 26938198 | 440024 | request_observations | sdk |
+| docs/tasks/2026-12-05-config-aware-verification / coordinator | claude-opus-5-5 | high | unavailable | 201 | 474 | 201353 | 37664928 | 523641 | request_observations | sdk |
 | docs/tasks/2026-12-05-config-aware-verification / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 7580 | 54 | 0 | 0 | request_observations | generate_session_title |
 | docs/tasks/2026-12-05-config-aware-verification / unattributed | claude-opus-5-5 | high | unavailable | 14 | 7084 | 58 | 3740919 | 1585 | request_observations | prompt_suggestion |
 
