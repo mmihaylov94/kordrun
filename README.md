@@ -40,3 +40,10 @@ activate Claude hooks, install services or replace the existing Dayflow collecto
 Use [the roadmap](docs/WORKFLOW_PLATFORM_ROADMAP.md), [extraction notes](docs/EXTRACTION.md)
 and [CI guide](docs/CI.md) for what is delivered and what remains.
 Imported Dayflow guides are reference material; their setup commands are not generalized Kordrun setup.
+
+## Private repository merge checks
+
+GitHub currently rejects required-check rules for this private repository because the account needs
+GitHub Pro. CI runs, but failing checks do not technically prevent merging. Keep the repository
+private and manually confirm both current-head jobs pass until private-repository protection is
+available. See [the recorded setup limitation](docs/tasks/2026-12-05-kordrun-extraction/setup-result.md).

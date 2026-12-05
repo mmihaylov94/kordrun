@@ -11,3 +11,10 @@ and `Workflow tooling checks (Windows)`.
 
 Repository protection is a separate GitHub setting. Its actual installation and final-head CI
 results are recorded in the extraction task; this file does not itself enforce merge protection.
+
+## Observed protection limit (2026-12-05)
+
+Creating the main ruleset returned HTTP 403: GitHub requires Pro or public visibility for this
+feature on this account. The repository remains private. The intended PR/required-check/no-force-push
+rules are not installed; no equivalent enforcement is claimed. Manual review must confirm the
+current source head passes both jobs. Revisit protection when private-repository support is available.

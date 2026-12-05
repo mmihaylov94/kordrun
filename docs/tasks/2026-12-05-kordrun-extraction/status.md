@@ -1,3 +1,3 @@
 # Extraction status
 
-Local checks and private archive creation passed. Next: initial private source push, hosted CI and main protection.
+Private repository and local development package created. Local checks passed. Required merge-check enforcement is blocked by the GitHub account plan; see [setup result](setup-result.md). Final-head hosted CI is authoritative in GitHub Actions. Generalization and real installation remain later work.

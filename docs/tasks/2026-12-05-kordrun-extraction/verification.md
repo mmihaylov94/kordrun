@@ -11,3 +11,5 @@
 - Relative documentation link check passed. Manual scoped review covered private packaging, no install hooks, source provenance and PR triggers. This was not an independent-agent review.
 
 Hosted Node 22 Linux/Windows checks and GitHub merge protection are pending. Their current-head results will be recorded on GitHub and in a later closeout, not inferred from these local checks. The config loader, plugin activation, service migration and a generalized `kordrun` command remain unimplemented.
+
+Follow-up: private repository creation succeeded; main protection was rejected by the GitHub account plan. See [setup result](setup-result.md). The final package-only check and archive are regenerated after adding these notes; exact final-head hosted results are recorded in GitHub Actions.
