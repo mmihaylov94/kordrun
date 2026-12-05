@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-05T17:35:33.239Z. Report: 5438813a-6e31-47a2-9309-50f813b53f03. **Provisional.**
+Generated: 2026-12-05T17:41:12.962Z. Report: 9fd9f3d3-1e20-4480-972d-9907460ef761. **Provisional.**
 
-Observed API requests: 484. Total tokens with all fields present: 90953845.
+Observed API requests: 499. Total tokens with all fields present: 95976158.
 
-Observed event span: 8698072 ms. API-request time: 5730149 ms. These are not summed agent/task wall time.
+Observed event span: 9040193 ms. API-request time: 5838598 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -15,13 +15,13 @@ Observed event span: 8698072 ms. API-request time: 5730149 ms. These are not sum
 | docs/tasks/2026-12-05-config-aware-startup / kordrun:implementer | claude-opus-5-5 | high | 1698211 | 62 | 128 | 99800 | 9390637 | 632557 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-startup / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 98 | 206 | 148608 | 22113317 | 1510784 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-startup / kordrun:docs-updater | claude-sonnet-5-5 | medium | 341944 | 20 | 42 | 57137 | 1954723 | 254502 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-startup / coordinator | claude-opus-5-5 | high | unavailable | 110 | 276 | 81860 | 23943775 | 292771 | request_observations | sdk |
+| docs/tasks/2026-12-05-config-aware-startup / coordinator | claude-opus-5-5 | high | unavailable | 124 | 306 | 90881 | 28604842 | 307189 | request_observations | sdk |
 | docs/tasks/2026-12-05-config-aware-startup / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 6594 | 44 | 0 | 0 | request_observations | generate_session_title |
-| docs/tasks/2026-12-05-config-aware-startup / unattributed | claude-opus-5-5 | high | unavailable | 16 | 8829 | 68 | 4376079 | 1903 | request_observations | prompt_suggestion |
+| docs/tasks/2026-12-05-config-aware-startup / unattributed | claude-opus-5-5 | high | unavailable | 17 | 9335 | 72 | 4713305 | 1944 | request_observations | prompt_suggestion |
 
 ## Unidentified lifecycle observations
 
-17 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
+18 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
 
 | Task | Session | Observed agent ID | Last observed | Tokens / active duration |
 | --- | --- | --- | --- | --- |
@@ -31,6 +31,7 @@ Observed event span: 8698072 ms. API-request time: 5730149 ms. These are not sum
 | docs/tasks/2026-12-05-config-aware-startup | 9110ab9c-7a8c-42c8-b96d-ee0237a172c6 | a5a5131d9fb17b96d | 2026-12-05T17:17:01.551Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-startup | 9110ab9c-7a8c-42c8-b96d-ee0237a172c6 | a63f0967a699c1889 | 2026-12-05T17:29:30.895Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-startup | 9110ab9c-7a8c-42c8-b96d-ee0237a172c6 | a79663cae1e925b05 | 2026-12-05T16:51:01.884Z | unavailable |
+| docs/tasks/2026-12-05-config-aware-startup | 9110ab9c-7a8c-42c8-b96d-ee0237a172c6 | a7b7a2d418d5987b8 | 2026-12-05T17:37:02.398Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-startup | 9110ab9c-7a8c-42c8-b96d-ee0237a172c6 | a9a4050bbdbbb2193 | 2026-12-05T17:09:03.299Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-startup | 9110ab9c-7a8c-42c8-b96d-ee0237a172c6 | a9e47374caeb0b8b5 | 2026-12-05T16:53:18.924Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-startup | 9110ab9c-7a8c-42c8-b96d-ee0237a172c6 | aafdfc843bfb1a8ba | 2026-12-05T17:23:50.310Z | unavailable |
@@ -63,6 +64,8 @@ Missing token fields remain unavailable; known fields can be partial subtotals. 
 - a63f0967a699c1889: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a79663cae1e925b05: No per-request token telemetry captured; token values are unavailable.
 - a79663cae1e925b05: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
+- a7b7a2d418d5987b8: No per-request token telemetry captured; token values are unavailable.
+- a7b7a2d418d5987b8: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a7d304b32d27b6884: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a9a4050bbdbbb2193: No per-request token telemetry captured; token values are unavailable.
 - a9a4050bbdbbb2193: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.

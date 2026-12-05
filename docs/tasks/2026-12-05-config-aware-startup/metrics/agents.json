@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-05T17:35:33.239Z",
+  "generated_at": "2026-12-05T17:41:12.962Z",
   "is_provisional": true,
   "scope": {
     "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -11,32 +11,32 @@
   },
   "coverage": {
     "bound_sessions": 1,
-    "event_records": 551,
+    "event_records": 567,
     "unbound_event_records_excluded": 0,
     "identical_event_records_discarded": 0,
     "preserved_sessions": 0
   },
   "summary": {
-    "agent_rows": 24,
-    "unidentified_lifecycle_rows": 17,
+    "agent_rows": 25,
+    "unidentified_lifecycle_rows": 18,
     "coordinator_rows": 1,
     "other_rows": 2,
-    "api_request_count": 484,
+    "api_request_count": 499,
     "tokens": {
-      "input_tokens": 16441,
-      "output_tokens": 618654,
-      "cache_read_tokens": 85946583,
-      "cache_creation_tokens": 4372167
+      "input_tokens": 16977,
+      "output_tokens": 627679,
+      "cache_read_tokens": 90944876,
+      "cache_creation_tokens": 4386626
     },
     "token_field_coverage": {
-      "input_tokens": 484,
-      "output_tokens": 484,
-      "cache_read_tokens": 484,
-      "cache_creation_tokens": 484
+      "input_tokens": 499,
+      "output_tokens": 499,
+      "cache_read_tokens": 499,
+      "cache_creation_tokens": 499
     },
-    "total_tokens": 90953845,
-    "observed_event_span_ms": 8698072,
-    "api_duration_ms": 5730149,
+    "total_tokens": 95976158,
+    "observed_event_span_ms": 9040193,
+    "api_duration_ms": 5838598,
     "duplicate_requests_discarded": 0,
     "conflicting_request_duplicates": 0,
     "requests_without_identity": 0
@@ -109,8 +109,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -163,8 +163,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -217,8 +217,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -271,8 +271,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -332,8 +332,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -386,8 +386,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -440,8 +440,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -494,8 +494,62 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-startup",
+      "session_id": "9110ab9c-7a8c-42c8-b96d-ee0237a172c6",
+      "agent_id": "a7b7a2d418d5987b8",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-05T17:37:02.398Z",
+      "last_observed_at": "2026-12-05T17:37:02.398Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -557,8 +611,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -618,8 +672,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -672,8 +726,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -726,8 +780,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -787,8 +841,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -841,8 +895,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -895,8 +949,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -949,8 +1003,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1012,8 +1066,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1066,8 +1120,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1120,8 +1174,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1181,8 +1235,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1235,8 +1289,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1289,8 +1343,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1343,8 +1397,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1397,8 +1451,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1422,36 +1476,36 @@
       "activations": 0,
       "completed_activations": 0,
       "first_observed_at": "2026-12-05T15:10:39.335Z",
-      "last_observed_at": "2026-12-05T17:35:21.264Z",
-      "observed_span_ms": 8681929,
+      "last_observed_at": "2026-12-05T17:41:03.385Z",
+      "observed_span_ms": 9024050,
       "active_duration_ms": null,
       "observed_closed_interval_ms": null,
       "reported_completed_calls": 0,
       "reported_run_duration_ms": null,
       "reported_tool_count": null,
-      "api_request_count": 110,
-      "api_duration_ms": 937370,
+      "api_request_count": 124,
+      "api_duration_ms": 1043028,
       "tokens": {
-        "input_tokens": 276,
-        "output_tokens": 81860,
-        "cache_read_tokens": 23943775,
-        "cache_creation_tokens": 292771
+        "input_tokens": 306,
+        "output_tokens": 90881,
+        "cache_read_tokens": 28604842,
+        "cache_creation_tokens": 307189
       },
       "token_field_coverage": {
-        "input_tokens": 110,
-        "output_tokens": 110,
-        "cache_read_tokens": 110,
-        "cache_creation_tokens": 110
+        "input_tokens": 124,
+        "output_tokens": 124,
+        "cache_read_tokens": 124,
+        "cache_creation_tokens": 124
       },
-      "total_tokens": 24318682,
+      "total_tokens": 29003218,
       "duplicate_requests_discarded": 0,
       "conflicting_request_duplicates": 0,
       "requests_without_identity": 0,
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "coordinator",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1505,8 +1559,8 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     },
     {
       "task_path": "docs/tasks/2026-12-05-config-aware-startup",
@@ -1530,28 +1584,28 @@
       "activations": 0,
       "completed_activations": 0,
       "first_observed_at": "2026-12-05T16:21:15.639Z",
-      "last_observed_at": "2026-12-05T17:29:30.429Z",
-      "observed_span_ms": 4094790,
+      "last_observed_at": "2026-12-05T17:37:02.105Z",
+      "observed_span_ms": 4546466,
       "active_duration_ms": null,
       "observed_closed_interval_ms": null,
       "reported_completed_calls": 0,
       "reported_run_duration_ms": null,
       "reported_tool_count": null,
-      "api_request_count": 16,
-      "api_duration_ms": 46993,
+      "api_request_count": 17,
+      "api_duration_ms": 49784,
       "tokens": {
-        "input_tokens": 8829,
-        "output_tokens": 68,
-        "cache_read_tokens": 4376079,
-        "cache_creation_tokens": 1903
+        "input_tokens": 9335,
+        "output_tokens": 72,
+        "cache_read_tokens": 4713305,
+        "cache_creation_tokens": 1944
       },
       "token_field_coverage": {
-        "input_tokens": 16,
-        "output_tokens": 16,
-        "cache_read_tokens": 16,
-        "cache_creation_tokens": 16
+        "input_tokens": 17,
+        "output_tokens": 17,
+        "cache_read_tokens": 17,
+        "cache_creation_tokens": 17
       },
-      "total_tokens": 4386879,
+      "total_tokens": 4724656,
       "duplicate_requests_discarded": 0,
       "conflicting_request_duplicates": 0,
       "requests_without_identity": 0,
@@ -1560,17 +1614,17 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-05T17:35:33.239Z",
-      "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03"
+      "source_generated_at": "2026-12-05T17:41:12.962Z",
+      "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761"
     }
   ],
-  "report_id": "5438813a-6e31-47a2-9309-50f813b53f03",
+  "report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761",
   "provenance": {
     "sessions": [
       {
         "session_id": "9110ab9c-7a8c-42c8-b96d-ee0237a172c6",
-        "source_generated_at": "2026-12-05T17:35:33.239Z",
-        "source_report_id": "5438813a-6e31-47a2-9309-50f813b53f03",
+        "source_generated_at": "2026-12-05T17:41:12.962Z",
+        "source_report_id": "9fd9f3d3-1e20-4480-972d-9907460ef761",
         "source_event_ids": [
           "002abd7b-17a5-466f-ae29-f2175e9bad2c",
           "006164b4-1de6-417a-9e57-769b6719178b",
@@ -1608,6 +1662,7 @@
           "0f40d4b9-9c9d-4ee8-9025-75c529919bc3",
           "101dc958-5407-4f4d-a34b-feb776dea9bb",
           "102381d9-b6dd-434b-8b3b-5c8f4d4d0fb3",
+          "10501918-90c6-4e57-85d5-09b7351eb731",
           "1130de8a-dbd5-4f25-94a7-4802f8f613bf",
           "136f0488-9e46-4ef9-8da1-039c3b993192",
           "142c0acb-13a6-4dee-8d78-33eea0901950",
@@ -1622,6 +1677,7 @@
           "1a31d2bd-34e2-482d-a205-919abedb791f",
           "1a565dce-7007-49e0-9318-1a5c7603948f",
           "1a8088b8-3cf5-4589-8ea5-f92cc7bae71c",
+          "1aaed6ae-0581-4961-b5a9-2d580c26d80a",
           "1abc8fa9-0ce2-458e-ab90-c3f951fd1c9d",
           "1c4ec00c-bf10-471c-845d-c07890550feb",
           "1d57ecea-80c0-4cd8-8aa6-c335b3862c17",
@@ -1655,6 +1711,7 @@
           "28a384e5-ea92-4753-a07e-82f0ceb3fa24",
           "28eebd58-e35b-4461-8c71-0cfe9cfbf979",
           "2900d44b-b6ee-4b66-bbd0-7ec407982458",
+          "2935ad26-d649-4411-af16-df35adff3673",
           "29ae2add-298d-4f92-bd1f-5f29cedb9ea6",
           "2a34b3c0-b214-4689-b6e6-380de4980ca7",
           "2a898a5a-9743-4592-a656-1dea8d608cc3",
@@ -1678,6 +1735,7 @@
           "306b7cf8-19c1-4096-968d-338ff0602822",
           "30728eff-418e-4e64-a928-e8ee179c7781",
           "30b6a6ce-54ce-487b-8335-6a6e77872af6",
+          "3101e059-ba4b-4dcb-944c-51722895e876",
           "32d68c0c-12b9-4b25-b6a7-51d60bec515a",
           "33183abc-b1ad-4ae4-96b2-5bee7f8b7eb1",
           "335781ed-2f11-4365-aa5b-c0ddc9982c86",
@@ -1824,6 +1882,7 @@
           "7a0d309e-830a-4fa0-8e27-8ac5484c9ead",
           "7a1ba63f-a28a-4d48-afc3-cbc809eca95a",
           "7a2d5fe5-4bfb-490b-80d4-6867dc9b63c5",
+          "7a85d94b-cdce-46ba-9420-dc6218bca017",
           "7b989a13-4ea0-466a-801a-a0e6e7c5df0a",
           "7c1b884c-7b15-43df-a20d-fa4a18b6b718",
           "7c3c42ca-1b81-4e44-bf6c-b4a5a487f69b",
@@ -1839,6 +1898,7 @@
           "805ddb73-922f-4240-be9a-ab7dfb25275a",
           "8118cf1d-7228-4625-9f77-e173fee0cfd4",
           "81706e51-bddb-47de-95d0-26df6a05ba20",
+          "819c93ee-6c67-407d-b090-37dde2a08bef",
           "824c88d1-6252-42b1-a364-014c80c23979",
           "84ccd5d2-1135-4d14-8c18-014629d770a4",
           "8503c0db-65c4-485a-9996-28bd15eb8616",
@@ -1895,6 +1955,7 @@
           "9a9bba94-77ff-451d-9144-f43da2bc4814",
           "9ad97502-8ec2-4d9a-a5c5-ff060e42e8b1",
           "9b162f82-3ab3-4794-9bad-fae596eda355",
+          "9b63dd1f-17e0-45ec-bbf1-63e664a26fb3",
           "9c71a7d0-037e-41a7-a520-e6739b544685",
           "9cf3fe04-83c7-49d1-8fa8-123102ee7d4d",
           "9d564e14-244c-4c0e-b5e6-6a31d4dc190d",
@@ -1926,6 +1987,7 @@
           "a5983a98-0e76-41de-a51b-084449f66831",
           "a5d16d4e-6c74-464f-8740-59457f46ed62",
           "a5e7597c-8a40-4460-a171-f4197b5963e3",
+          "a5faca90-b43c-4e89-a402-86e838a00a80",
           "a622f125-1220-4ea7-8608-adeee570ba32",
           "a74db54d-9432-40d2-b28a-e168d3b16a4b",
           "a76c4c6e-45a8-4ad5-9bf1-470e6b49e78f",
@@ -1948,6 +2010,7 @@
           "aecda23e-6106-42f9-90ef-f09784982a31",
           "af0ac741-6087-4077-877b-62a3c8882059",
           "af108aca-06db-49ac-8139-d519d4909466",
+          "af903ce3-bc7e-4717-911a-3fafab464706",
           "afd5a371-fe9d-4614-8c2b-e6be19d659db",
           "b1172606-53d4-4267-842c-7bd9bfc8dc98",
           "b1493df9-fadf-4140-a7ac-1b1045c14151",
@@ -1955,6 +2018,7 @@
           "b206087c-2ebc-46fa-ad43-b59a980e6f54",
           "b24159ed-78a5-4cb8-b6c5-fe01add94238",
           "b25a932f-ac87-430f-aab8-db4f21c97640",
+          "b2887652-899e-4177-9ad0-aaab699cce90",
           "b2ab84b5-27dc-4970-a977-df35ac1419a6",
           "b2e7dbc0-bc53-4b18-af33-d40f80958a43",
           "b323170c-bf52-42f3-8808-c53b42341f8b",
@@ -1985,6 +2049,7 @@
           "bd6729a7-8897-42c3-9c14-5e967b7f30fd",
           "bde9e625-05ba-4e84-9823-fcafd5726bc2",
           "bf2b4efa-2a93-4b74-9d28-5d1a3f69acd6",
+          "c04f6b84-83dc-45ac-bca0-b2ff948504fe",
           "c08acc1f-53e3-4786-a27b-0a17901d1c56",
           "c0bfc2a3-daac-4b3f-a394-3fd04ae3b0e4",
           "c0c09268-801d-4de3-99b9-4261b9ec3b68",
@@ -2036,6 +2101,7 @@
           "dbfb2bfd-d3fe-4e5f-adfd-50172c300aaa",
           "dc663ef4-52b7-4475-8e90-8d41ecffe67a",
           "dce465d6-463d-426e-8b07-5a4203d9626b",
+          "de8fef3a-4d5a-4f50-8a94-1e4a74860670",
           "de93e6ec-34f9-45e1-8ba7-9f2db86ba0e5",
           "dea43be5-3cb3-4cf0-b056-374affee1e4a",
           "dea6d447-1b81-48cf-b31b-dcc912c2ce13",
@@ -2048,6 +2114,7 @@
           "e3bba9b7-493d-4d60-ae50-d8976774c8be",
           "e3edf4b5-6837-40d3-8790-71fd34166ba8",
           "e40aeb20-5e72-4f5a-b29e-9206def70b9f",
+          "e44a0b99-beab-4449-8d23-27fd7452b05e",
           "e44e27a4-0bda-4540-b4c4-d30a113308f6",
           "e4a6b518-3221-425e-b339-38acaa1b398a",
           "e5056f62-b771-4412-907b-8d27608747d5",
@@ -2081,12 +2148,14 @@
           "eef49bbe-835b-469e-adf1-c786a0a81a8f",
           "ef2910de-8f86-409a-a9dc-ae615c24a904",
           "ef7f4f50-dc1f-4862-b55b-14b451260fe9",
+          "efffc08b-255d-466e-95e5-c96b19d10d23",
           "f07be0b9-f2e9-4b2d-a129-a957bb2e6ea9",
           "f0d0f44e-d612-4b59-b728-f74f4f46284f",
           "f0dc7ec8-734f-4e9f-9834-e25491e23540",
           "f1570f7e-3397-4fb2-bc0c-70049356e41e",
           "f21d1cb2-63a4-470c-9298-64f35b01d944",
           "f22a71b1-af45-4c6f-9129-1f45ea32c947",
+          "f238f738-33dc-41ee-b55d-d2667f194b5b",
           "f2e3ec7f-abc0-45b5-9381-c37212055da0",
           "f46c3f2e-3b47-4f11-ba1b-2ba361936a1e",
           "f480f6dc-54e5-4b94-b5d3-96638215f80d",
@@ -2099,6 +2168,7 @@
           "f67417ee-bb72-474c-b70d-1ed4c92785d6",
           "f6863d1e-cbe5-4b67-9914-53beaba5d249",
           "f6a23a94-a02e-40d4-bbaf-5786e2f11231",
+          "f7068d8a-bf13-4500-9c49-4bf03a49916b",
           "f7501202-7a5e-4a04-a376-463838412281",
           "f79e5092-8733-4687-986c-be5fa000dcbb",
           "f859629b-5e53-4187-a65d-4e20465bfdc4",
@@ -2125,7 +2195,7 @@
           "fff06980-a06d-4d00-8258-f4e324c6a809"
         ],
         "first_observed_at": "2026-12-05T15:10:23.192Z",
-        "last_observed_at": "2026-12-05T17:35:21.264Z"
+        "last_observed_at": "2026-12-05T17:41:03.385Z"
       }
     ],
     "preserved_session_ids": []

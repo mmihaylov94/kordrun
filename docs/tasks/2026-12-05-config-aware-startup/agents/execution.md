@@ -54,5 +54,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-05T17:22:43.926Z | dispatch | D022 / W-tests | resume / kordrun:test-writer / runtime ac6b821b5b5864ede [records/000047.json](../records/000047.json) · [agents/022-test-writer-round2-run-prompt.md](../agents/022-test-writer-round2-run-prompt.md) |
 | 2026-12-05T17:29:09.922Z | result | D022 | completed [records/000048.json](../records/000048.json) · [agents/022-test-writer-round2-run-result.md](../agents/022-test-writer-round2-run-result.md) |
 | 2026-12-05T17:36:03.612Z | checkpoint | — | deliver [records/000049.json](../records/000049.json) |
+| 2026-12-05T17:41:03.880Z | delivery | — | published [records/000050.json](../records/000050.json) · [evidence/012-publication.md](../evidence/012-publication.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

@@ -1,19 +1,21 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-05T17:36:03.612Z.
+Recorded through: 2026-12-05T17:41:03.880Z.
 
-Stage: deliver
+Stage: Delivery observed: published
 
-Next: Commit explicit paths, push and open the PR.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
-All workers joined. Final snapshot c00880ba verified (evidence/011). Reviewer gate closed (agents/021); dispositions D-04..D-07. Report exported (metrics/, provisional).
+Evidence: [evidence/012-publication.md](evidence/012-publication.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/5
+Observed head: 71cdd6b7458356b3caea9b3c32d2a4b6c98580b8
 
 Recorded open items:
-- Commit the reviewed implementation and audit
-- Push the feature branch and open a draft PR to main
-- Verify Linux and Windows CI on the PR head
-- Mark ready only after CI passes; do not merge
+- Verify required Linux and Windows CI on the audit closure head (observed on the PR, not in this audit)
+- Mark the PR ready after the closure head passes
+- Owner review and merge decision (no automatic merge)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |
