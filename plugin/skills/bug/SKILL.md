@@ -28,3 +28,6 @@ follow its guidance, treat listed profile values as not applied (dispatch with t
 record requested_* only for what a dispatch actually sends), and report what remains unmigrated.
 Use the packaged commit, test and ci skill files under ${CLAUDE_PLUGIN_ROOT}/skills/ as supporting
 guidance when their stage is reached. They are instructions, not automatically granted permissions.
+
+Before returning a completed, blocked or cancelled result, preserve the final outcome report and
+record it as specified in ${CLAUDE_PLUGIN_ROOT}/docs/OUTCOMES.md; link the saved report in the reply.

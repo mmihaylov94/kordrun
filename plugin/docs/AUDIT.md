@@ -66,6 +66,13 @@ runtime ID or null until known. A resume must supply the previously recorded run
 Outcome is completed, partial, failed or cancelled. A completed call is not a passed acceptance gate.
 Save actual results without rewriting them as a coordinator summary.
 
+### Final outcome
+
+Follow [OUTCOMES.md](OUTCOMES.md) before returning a task or follow-up result. Record the exact
+numbered report with an `outcome` event (`follow_up_id`, `outcome`, `evidence_path`). This evidence
+is hashed like worker results and linked in status; it does not change delivery or acceptance.
+Historical records without this additive event remain valid and are not backfilled.
+
 ### Checkpoint
 
     {
@@ -213,13 +220,13 @@ For an interrupted open round use action continue with the same fields, current 
 another immutable prompt file (e.g. resume-002.md). Do not overwrite its start, finish it retroactively,
 or invent an extra round. Reconcile unresolved dispatches from evidence before continuing.
 
-Finish after workers join, with closure evidence containing dispositions, checks/review/doc outcomes,
+Save and record the final report per OUTCOMES.md, then finish after workers join, with that report containing dispositions, checks/review/doc outcomes,
 remaining gates, repair count and what was actually delivered:
 
 ```json
 {
   "type": "follow-up", "action": "finish", "follow_up_id": "F001",
-  "outcome": "completed", "evidence_path": "follow-ups/F001/closure.md"
+  "outcome": "completed", "evidence_path": "follow-ups/F001/outcomes/001.md"
 }
 ```
 

@@ -9,7 +9,7 @@ This roadmap covers the development workflows, their distribution across project
 
 One public dedicated source repository, a versioned Claude plugin plus a locally installable npm-format package, small configuration files in each project, and one local collector per computer/VM feeding a central PostgreSQL service.
 
-Plans, prompts, clarification answers and decisions remain in each project's Git history. The database provides centralized measurement and searchable references. Extraction and packaging come before PostgreSQL integration, so central logging is built in its permanent home.
+Plans, prompts, clarification answers, decisions and final outcome reports remain in each project's Git history. The database provides centralized measurement and searchable references. Extraction and packaging come before PostgreSQL integration, so central logging is built in its permanent home.
 
 ## Ordered work
 
@@ -44,6 +44,10 @@ Items below retain their original order; progress is noted inline. Preserve the 
    *Progress (startup and resume slice).* Delivered in the plugin runtime: configured remote, default and protected branches, new-task base, branch prefixes, task root and scratch directory for `start`; validation of the target base/branch configuration in a temporary worktree, with a refusal when its enforced settings differ from the checkout; immutable `config-resolution` records and raw launch arguments in `task.json`; re-resolution on every resume, with historical-task adoption; custom task root in bind, record, report, hook capture and the fingerprint exclusion; the loader, defaults and schema in the installed plugin artifact; and a coordinator summary of enforced settings, guidance and values that are not applied ([CONFIG_LOADER.md](CONFIG_LOADER.md)). Tests: `tests/config-runtime.test.mjs`; hosted CI results belong to the pull request.
 
    *Not delivered.* Validator profiles, the test/CI skills and the legacy start-task CLI; execution and shell rendering of configured commands; CI readiness; applying configured model, effort or `max_turns` to dispatches; recording user-instruction overrides; machine-local inputs and file format (A-03 deferred); the `.dayflow/agent-audit` store and the `dayflow-*` and `DAYFLOW_*` rename; an active Dayflow `kordrun.config.json` and its resolution-equality checks (E-01 to E-10).
+
+Final outcome preservation is implemented in the portable workflow: numbered task/follow-up reports
+and hashed outcome records, with historical gaps left visible. See [the outcome protocol](../plugin/docs/OUTCOMES.md).
+This does not complete the remaining step 5 migrations.
 
 6. **Package the Claude workflows.**
 

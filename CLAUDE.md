@@ -13,7 +13,9 @@ reconstructed context and replacements honestly. The config loader (docs/CONFIG_
 only by plugin task startup and resume, which enforce a valid kordrun.config.json and record
 config-resolution evidence; other consumers are unmigrated. Do not
 activate the old templates or replace
-the working Dayflow collector. Follow the installed protocol and preserve project-local task audits.
+the working Dayflow collector. Follow the installed protocol and preserve project-local task audits, including numbered final outcome
+reports and their hashed outcome records (plugin/docs/OUTCOMES.md). Do not rewrite older reports
+or claim that the committed snapshot contains its own future CI results.
 
 The source repository is public. npm publication remains disabled by `private: true`; local
 packaging does not authorize publishing a package or release. Follow AGENTS.md for delivery gates.

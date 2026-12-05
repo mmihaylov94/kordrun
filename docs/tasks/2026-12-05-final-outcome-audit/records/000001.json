@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 1,
+  "recorded_at": "2026-12-05T19:58:25.904Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "Locally verified",
+    "next_action": "See the PR for branch feat/final-outcome-audit for later publication, exact-head CI and merge observations.",
+    "open_items": [
+      "Publish and verify exact-head CI",
+      "Merge if green",
+      "Refresh installed plugin and clean merged branches"
+    ],
+    "summary": null
+  },
+  "evidence": null
+}

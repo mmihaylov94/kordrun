@@ -65,6 +65,12 @@ runtime ID or null until known. A resume must supply the previously recorded run
 Outcome is completed, partial, failed or cancelled. A completed call is not a passed acceptance gate.
 Save actual results without rewriting them as a coordinator summary.
 
+### Final outcome reports
+
+The active portable plugin adds hashed `outcome` events for numbered task and follow-up reports.
+See [OUTCOMES.md](../plugin/docs/OUTCOMES.md) for the current schema and required workflow gate.
+Historical records remain valid without backfill. The inactive Dayflow templates are not migrated.
+
 ### Checkpoint
 
     {

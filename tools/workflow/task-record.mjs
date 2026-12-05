@@ -133,6 +133,17 @@ function normalize(input, mode = 'input') {
       : (!['completed', 'blocked', 'cancelled'].includes(event.outcome) || !pathOK(event.evidence_path))) throw new Error('Invalid follow-up evidence/context.');
     const reference = starting ? event.prompt_path : event.evidence_path;
     if (!reference.startsWith('follow-ups/' + event.follow_up_id + '/')) throw new Error('Follow-up evidence must live in its numbered folder.');
+  } else if (type === 'outcome') {
+    keys(input, ['type', 'follow_up_id', 'outcome', 'evidence_path'], ['type', 'follow_up_id', 'outcome', 'evidence_path']);
+    event = { ...input };
+    if ((event.follow_up_id !== null && !/^F[0-9]{3,6}$/.test(event.follow_up_id)) ||
+        !['completed', 'blocked', 'cancelled'].includes(event.outcome) || !pathOK(event.evidence_path)) {
+      throw new Error('Invalid final outcome.');
+    }
+    const prefix = event.follow_up_id === null ? '' : 'follow-ups/' + event.follow_up_id + '/';
+    if (!new RegExp('^' + prefix + 'outcomes/[0-9]{3}\\.md$').test(event.evidence_path)) {
+      throw new Error('Final outcomes must use numbered files in their task or follow-up outcomes folder.');
+    }
   } else if (type === 'checkpoint') {
     keys(input, ['type', 'stage', 'next_action', 'open_items', 'summary'], ['type', 'stage', 'next_action']);
     event = { type, stage: input.stage, next_action: input.next_action, open_items: strings(input.open_items), summary: optionalText(input.summary) };
@@ -181,10 +192,11 @@ function evidence(task, event) {
     if (error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') throw new Error('Audit evidence must be valid UTF-8 text.');
     throw error;
   }
+  if (event.type === 'outcome' && !content.trim()) throw new Error('Final outcome report must not be empty.');
   return { path, algorithm: EVIDENCE_ALGORITHM, sha256: digest(content.replaceAll('\r\n', '\n')) };
 }
 function stateFor(records) {
-  const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null };
+  const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [] };
   for (const record of records) {
     const event = record.event;
     if (event.type === 'follow-up') {
@@ -231,6 +243,16 @@ function stateFor(records) {
       worker.runtime_id = event.runtime_id ?? worker.runtime_id;
       worker.active = false; worker.outcome = event.outcome;
       dispatch.result = event;
+    } else if (event.type === 'outcome') {
+      if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before recording a final outcome.');
+      const scope = state.follow_ups.at(-1)?.id ?? null;
+      if (event.follow_up_id !== scope) throw new Error('Final outcome must name the current task or latest follow-up.');
+      const ordinal = state.outcomes.filter(item => item.follow_up_id === scope).length + 1;
+      const prefix = scope === null ? '' : 'follow-ups/' + scope + '/';
+      if (ordinal > 999 || event.evidence_path !== prefix + 'outcomes/' + String(ordinal).padStart(3, '0') + '.md') {
+        throw new Error('Final outcomes must be sequential, immutable reports within their scope.');
+      }
+      state.outcomes.push(event); // Evidence only: does not confer completion, CI readiness or merge permission.
     } else if (event.type === 'checkpoint') {
       state.checkpoint = event;
       state.open_items = event.open_items;
@@ -347,6 +369,7 @@ function views(records) {
     const e = record.event, reference = evidencePath(e);
     let detail = e.type === 'dispatch' ? e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable')
       : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
+        : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
         : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none') : e.state;
     ledger.push('| ' + [record.recorded_at, e.type, [e.dispatch_id, e.worker_id].filter(Boolean).join(' / ') || '—', detail].map(md).join(' | ') +
       ' ' + link('records/' + String(record.sequence).padStart(6, '0') + '.json', true) + (reference ? ' · ' + link(reference, true) : '') + ' |');
@@ -367,6 +390,11 @@ function views(records) {
       ', latest in record ' + latest.sequence + ' (' + latest.event.phase + '; changed: ' + md(latest.event.changed_sources.join(', ') || 'none') + '): ' +
       link(latest.event.resolution_path) + '.' + (first.sequence > 1 ? ' Records before ' + first.sequence + ': configuration not recorded.' : ''));
   }
+  const outcomeScope = state.follow_ups.at(-1)?.id ?? null;
+  const latestOutcome = state.outcomes.filter(item => item.follow_up_id === outcomeScope).at(-1);
+  status.push('', latestOutcome
+    ? 'Final outcome (' + (outcomeScope ?? 'task') + ', reported ' + latestOutcome.outcome + '): ' + link(latestOutcome.evidence_path) + '. This is not a delivery or acceptance gate.'
+    : 'Final outcome: not recorded for ' + (outcomeScope ?? 'task') + '.');
   if (delivery) status.push('', 'Evidence: ' + link(delivery.evidence_path), ...(delivery.pr_url ? ['', 'PR: ' + delivery.pr_url, 'Observed head: ' + delivery.head_sha] : []));
   else if (state.checkpoint?.summary) status.push('', md(state.checkpoint.summary));
   if (!state.reconciled) status.push('', 'Historical open items (not reconciled at delivery); inspect the evidence and PR:');
@@ -570,7 +598,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
   } });
   if (values.help) {
     console.log('node tools/workflow/task-record.mjs <docs/tasks/task-id> (--input <event.json> | --render) [--adopt-legacy]');
-    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up. Clock times are recording times, not execution measurements.');
+    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome. Clock times are recording times, not execution measurements.');
     console.log('config-resolution records are written only by the runtime. Configured tasks live under tasks.root.');
     return;
   }

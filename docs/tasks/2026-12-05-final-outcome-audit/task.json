@@ -1,0 +1,11 @@
+{
+  "id": "2026-12-05-final-outcome-audit",
+  "created_at": "2026-12-05T19:43:16.913Z",
+  "workflow": "feature",
+  "branch": "feat/final-outcome-audit",
+  "branch_mode": "new",
+  "base_ref": "origin/main",
+  "base_commit": "7fd69f81503b827f4ceac9b4db82c09f2b39e3c7",
+  "execution": "Direct Codex work; no Claude workflow or subagent calls",
+  "delivery": "pull-request"
+}

@@ -126,6 +126,10 @@ Prompts, actual answers, plans, decisions, exact worker handoffs/results and ver
 the consuming repository's task directory (`docs/tasks/<id>/`, or `<tasks.root>/<id>/`). Use the installed recorder; its evidence hash checks remain intact, with additive numbered follow-up and `config-resolution` events. New task metadata records the installed plugin version/hash; a direct source invocation
 has no installed-artifact proof. Source provenance does not prove which runtime model was selected.
 
+Task and follow-up final reports are saved under outcomes/ and recorded with a hashed outcome event.
+See [the outcome protocol](../plugin/docs/OUTCOMES.md) for corrections, historical gaps and the
+separate final-commit/CI observations. This is coordinator-authored evidence, not transcript capture.
+
 Global hooks write nothing for unbound or legacy Dayflow sessions. Binding opts one actual session
 into Kordrun capture. Before binding, SessionStart and any early requests may be absent. Configured,
 requested and observed profiles stay separate. Reports retain missing/partial capture warnings.

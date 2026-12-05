@@ -186,3 +186,11 @@ verification gates. Report their coverage limits and export runtime report befor
 Projects still enabling legacy agent-audit.mjs hooks (including Dayflow) keep their existing workflow
 until explicit migration. Kordrun refuses new task entry/binding there and suppresses its own hook
 capture, preventing duplicate events. User-level discovery does not automatically migrate a project.
+
+## Final output preservation
+
+Before a completed, blocked or cancelled response, follow [OUTCOMES.md](OUTCOMES.md): save and
+record the exact numbered final outcome report, then link it in the user-facing response. Include
+changes, actual verification, review dispositions, limitations and next steps. The commit gate requires
+this artifact; final publication observations remain distinct from the committed snapshot. Do not
+replace original outputs with later summaries or claim automatic full-conversation capture.
