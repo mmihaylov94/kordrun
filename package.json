@@ -18,13 +18,16 @@
     "CLAUDE.md",
     "scripts/*.mjs",
     "tests/*.mjs",
-    ".github/workflows/workflow-tools.yml"
+    ".github/workflows/workflow-tools.yml",
+    "plugin/"
   ],
   "scripts": {
-    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs",
+    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs tests/plugin.test.mjs",
     "validate": "node tools/workflow/validate.mjs",
     "check": "npm run validate && npm test",
     "pack:local": "node scripts/pack.mjs",
-    "test:package": "node --test tests/package.test.mjs"
+    "test:package": "node --test tests/package.test.mjs",
+    "plugin:build": "node scripts/plugin-package.mjs build",
+    "plugin:install": "node scripts/plugin-package.mjs install"
   }
 }

@@ -29,3 +29,10 @@ and exercises the installed report command's help path. That smoke check is not 
 
 Generalization (step 5), plugin wiring (step 6), operational command/service packaging (step 7),
 permissions and supported-platform acceptance (steps 8-9) remain separate work.
+
+## Subsequent user-level bootstrap
+
+The extraction above is historical. The owner subsequently authorized a portable personal plugin
+before the configuration loader. See [USER_WORKFLOWS.md](USER_WORKFLOWS.md). Imported templates and
+provenance hashes remain unchanged; new definitions are separate in plugin/. Shared tools now expose
+the small entrypoint/root adapters required by the bootstrap. Full migration remains future work.

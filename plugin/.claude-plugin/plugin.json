@@ -1,0 +1,8 @@
+{
+  "name": "kordrun",
+  "version": "0.2.0-dev.0",
+  "description": "Audited feature and diagnosis-first bug workflows for local Claude Code projects",
+  "author": {
+    "name": "mmihaylov94"
+  }
+}

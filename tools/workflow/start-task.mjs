@@ -3,7 +3,7 @@
 // Uses native Claude Code on Windows (claude.exe), and claude on Linux/macOS.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -39,6 +39,7 @@ export function launchSpec(taskPath, sessionId, platform = process.platform, env
 export function startTask({
   cwd = process.cwd(), slug, prompt, base, branch: requestedBranch, workflow = 'feature', launch = true,
   fetch = true, now = new Date(), runClaude = spawnSync,
+  requiredEntrypoints, runtime, runtimeArtifact, forbiddenBasePaths = [], defaultBase = 'origin/main',
 }) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug ?? '') || slug.length > 60) {
     throw new Error('Use a lowercase task slug of at most 60 letters/digits/hyphens.');
@@ -114,12 +115,13 @@ export function startTask({
     baseCommit = remoteCommit;
   } else {
     branchMode = 'new';
-    baseRef = base ?? 'origin/main';
+    baseRef = base ?? defaultBase;
     baseCommit = git(root, 'rev-parse', '--verify', '--end-of-options', baseRef + '^{commit}');
   }
 
   const basePaths = new Set(git(root, 'ls-tree', '-r', '--name-only', baseCommit).split('\n'));
-  const entrypoints = [
+  if (forbiddenBasePaths.some(path => basePaths.has(path))) throw new Error('Selected base requires unsupported configuration; nothing was checked out.');
+  const entrypoints = requiredEntrypoints ?? [
     '.claude/skills/dayflow-' + (workflow === 'bug' ? 'bug' : 'task') + '/SKILL.md',
     '.claude/agents/dayflow-' + (workflow === 'bug' ? 'bug-investigator' : 'planner') + '.md',
     'tools/workflow/start-task.mjs',
@@ -149,12 +151,20 @@ export function startTask({
       git(root, 'status', '--porcelain=v1', '-uall')) {
     throw new Error('Checkout changed during startup. Inspect it before retrying; no task record was written.');
   }
+  // Check again after switching: the selected base can introduce linked audit directories.
+  let checked = root;
+  for (const part of taskPath.split('/')) {
+    checked = join(checked, part);
+    try { if (lstatSync(checked).isSymbolicLink()) throw new Error('Task audit directories cannot be symlinks or junctions.'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   const taskDir = join(root, taskPath);
   mkdirSync(join(taskDir, 'prompts'), { recursive: true });
   const task = {
     id, created_at: now.toISOString(), workflow, branch, branch_mode: branchMode,
     base_ref: baseRef, base_commit: baseCommit,
     session_id: sessionId, delivery: 'pull-request', initial_state: 'initialized',
+    ...(runtime ? { runtime, runtime_artifact: runtimeArtifact ?? null, default_branch: defaultBranch } : {}),
   };
   writeFileSync(join(taskDir, 'task.json'), JSON.stringify(task, null, 2) + '\n', { flag: 'wx' });
   writeFileSync(join(taskDir, 'prompts/001.md'), prompt, { flag: 'wx' });
