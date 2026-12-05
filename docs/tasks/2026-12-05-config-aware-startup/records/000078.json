@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "sequence": 78,
+  "recorded_at": "2026-12-05T18:58:22.890Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D036",
+    "worker_id": "W-impl-i1",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "aacb874bf047260bf",
+    "profile": {
+      "model": "opus",
+      "effort": "high"
+    },
+    "phase": "follow-up-repair",
+    "group": "F001-G8",
+    "dependencies": [
+      "D034"
+    ],
+    "ownership": [
+      "tools/workflow/project-context.mjs"
+    ],
+    "snapshot": "WRITING (from 6423cb08 + D033 tests + D035 docs)",
+    "prompt_path": "follow-ups/F001/agents/036-implementer-i1-powershell-prompt.md",
+    "reason": "D034 minor finding accepted in D-09 (recovery safety)."
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/036-implementer-i1-powershell-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "e0a11e7e60f2258629bdb773d34c983ed3137d4201cc5a3473acc6c59ef8f4dd"
+  }
+}

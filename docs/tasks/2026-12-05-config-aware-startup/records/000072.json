@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "sequence": 72,
+  "recorded_at": "2026-12-05T18:49:57.836Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D033",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "ac6b821b5b5864ede",
+    "profile": {
+      "model": "sonnet",
+      "effort": "high"
+    },
+    "phase": "follow-up-verify",
+    "group": "F001-G7",
+    "dependencies": [
+      "D032"
+    ],
+    "ownership": [
+      "tests/runtime-fixtures.mjs",
+      "tests/config-runtime.test.mjs"
+    ],
+    "snapshot": "6423cb0846acd37696e2b00b193b847b8db2e8a54b24ea82a3bdab7c53558c0e + test-only preload fix",
+    "prompt_path": "follow-ups/F001/agents/033-test-writer-preload-fix-prompt.md",
+    "reason": "Test defect in D032: the preload could not rewrite <worktree>/.git on Windows (EPERM)."
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/033-test-writer-preload-fix-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "c14945471bbf6370fef1f1af2abfb3fdc79c349345825c2a1445d164467e07f4"
+  }
+}

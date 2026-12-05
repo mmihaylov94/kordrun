@@ -1,16 +1,11 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-05T17:41:03.880Z.
+Recorded through: 2026-12-05T19:09:46.441Z.
 
-Stage: Delivery observed: published
+Stage: Follow-up F001
 
-Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
-
-Evidence: [evidence/012-publication.md](evidence/012-publication.md)
-
-PR: https://github.com/mmihaylov94/kordrun/pull/5
-Observed head: 71cdd6b7458356b3caea9b3c32d2a4b6c98580b8
+Next: Reconcile scope, context and previous evidence before work.
 
 Recorded open items:
 - Verify required Linux and Windows CI on the audit closure head (observed on the PR, not in this audit)
@@ -26,6 +21,14 @@ Recorded open items:
 | W-tests | kordrun:test-writer | ac6b821b5b5864ede | completed |
 | W-reviewer | kordrun:code-reviewer | a7d304b32d27b6884 | completed |
 | W-docs | kordrun:docs-updater | adc869d6e594eb416 | completed |
+
+## Follow-ups
+
+| Round | Context | Recorded start | Recorded finish | Outcome |
+| --- | --- | --- | --- | --- |
+| F001 | continued | 2026-12-05T18:05:57.111Z | 2026-12-05T19:09:46.441Z | completed |
+
+Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
 
 Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.
 

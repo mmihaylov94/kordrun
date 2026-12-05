@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "sequence": 67,
+  "recorded_at": "2026-12-05T18:38:53.321Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D031",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "ac6b821b5b5864ede",
+    "profile": {
+      "model": "sonnet",
+      "effort": "high"
+    },
+    "phase": "follow-up-repair",
+    "group": "F001-G5",
+    "dependencies": [
+      "D029"
+    ],
+    "ownership": [
+      "tests/config-runtime.test.mjs",
+      "tests/runtime-fixtures.mjs"
+    ],
+    "snapshot": "WRITING (F001 repair round 1 completion)",
+    "prompt_path": "follow-ups/F001/agents/031-test-writer-recovery-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/031-test-writer-recovery-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "df5aa7e28fdaefa4001d1428db1895bda0d26779dd14d7aa301e9ac439ed6215"
+  }
+}

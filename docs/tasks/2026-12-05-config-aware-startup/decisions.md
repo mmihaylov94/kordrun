@@ -95,3 +95,39 @@ after checking them against the code (evidence/008-coordinator-doc-corrections.m
 Minor 6 (the prune-scope tests reach only the remove-succeeds path) is accepted as a recorded test
 limitation. Repair rounds used: 2 of 2. The D022 test-only fix completed round 2's own tests; it was
 not a new finding round.
+
+## D-08 — F001 review dispositions, follow-up repair round 1 (follow-ups/F001/agents/026-reviewer-f001-result.md)
+
+F001 (follow-ups/F001/) replaces the D-06 "prune scope" decision. Repository-wide `git worktree prune` is
+removed entirely, and a cleanup failure now stops start (Issue 2). The D-04 M1 and D-06 entries stay as
+historical record. The coordinator noted one edge case before the review (follow-ups/F001/evidence/003);
+the reviewer found it independently as minor 3.
+
+| Finding | Disposition | Owner | Reason |
+| --- | --- | --- | --- |
+| F1 (major) no path guard before `git worktree remove --force` | Accept | I1 code, T1 test | A link or junction at `<parent>/w` would make git force-remove another worktree. The request requires resolved paths to be validated before any destructive cleanup. |
+| minor 1 entry not re-checked before deletion | Accept | I1 | Re-read `gitdir` immediately before `rmSync`. This removes the window in which the entry name could be reused. |
+| minor 2 false failure on a failed ownership check | Accept | I1 | Report the error only when the fallback was needed or something remains. A clean removal must not fail start. |
+| minor 3 an unproven entry named as a leftover | Accept | I1 | An unrelated entry must never appear as ours. Report only a still-listed registration. |
+| minor 4 test gaps | Accept | T1 | Assert the success outcome, and cover the listing path (missing or rewritten `.git`) and the link guard. Skip on `EPERM` where links cannot be made. |
+
+## D-09 — F001 round 1 completion and re-review (follow-ups/F001/agents/030, 033, 034)
+
+- **Link-case recovery text (coordinator, raised by the test writer in D029).** Accepted as completing F1 in
+  round 1 (D030): the link is removed first, and `git worktree remove --force` is printed only for a missing
+  path. This is part of the same finding, not a new finding round.
+- **Preload rewrite defect (D032).** A test defect, fixed test-only in D033. Production code was unchanged.
+- **Re-review (D034).** Every D026 finding is closed and the code gate is closed at 6423cb08. One new minor
+  finding: on Windows, `rmdir "<w>"` is the `Remove-Item` alias in PowerShell, which can prompt and recurse into
+  a junction target. **Accepted** (owner I1) because it affects recovery safety: print `cmd /c rmdir "<w>"` and
+  warn against `Remove-Item` and `-Recurse`. It is a one-line text change. A final scoped test run on the
+  resulting snapshot verifies it, and the reviewer confirms the change. Follow-up repair rounds used: 1 of 2;
+  this text change is part of the round 1 closure.
+
+## D-10 — F001 confirmation (follow-ups/F001/agents/037-reviewer-confirm-result.md)
+
+The reviewer closed its code gate and docs check at a8506918. Its wording point was accepted and applied
+exactly by the coordinator: three docs implied that the path check runs after `git worktree remove`, but in the
+code it runs first. The change is prose only (evidence/012-compare-009.json), and the doc-reading checks were
+re-run (evidence/011-post-docs.log). Its note that Git Bash rewrites `cmd /c` was recorded as a limitation: the
+command then fails without deleting anything. F001 repair rounds used: 1 of 2.

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "sequence": 66,
+  "recorded_at": "2026-12-05T18:38:52.843Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D030",
+    "worker_id": "W-impl-i1",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "aacb874bf047260bf",
+    "profile": {
+      "model": "opus",
+      "effort": "high"
+    },
+    "phase": "follow-up-repair",
+    "group": "F001-G5",
+    "dependencies": [
+      "D028",
+      "D029"
+    ],
+    "ownership": [
+      "tools/workflow/project-context.mjs"
+    ],
+    "snapshot": "WRITING (F001 repair round 1 completion)",
+    "prompt_path": "follow-ups/F001/agents/030-implementer-i1-recovery-prompt.md",
+    "reason": "Completes F1 within repair round 1: the link-case recovery text still printed a command that would remove the link target."
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/030-implementer-i1-recovery-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f7fc52713186faff91d4dccfe4f4aa2e26dd548bef9fbd1c01e56df8b2562eb8"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "before_fingerprint": "a8506918a1ca4008b2278625970f4091b64397017c25a77f0f852083846fc48d",
+  "after_fingerprint": "71c122aaddda09a9fec39a65292eb7dcf49b468fd705414d3286a749b19eec48",
+  "unchanged": false,
+  "added": [],
+  "removed": [],
+  "changed": [
+    "docs/CONFIG_LOADER.md",
+    "docs/WORKFLOW_CONFIG_CONTRACT.md",
+    "plugin/docs/WORKFLOW.md"
+  ]
+}

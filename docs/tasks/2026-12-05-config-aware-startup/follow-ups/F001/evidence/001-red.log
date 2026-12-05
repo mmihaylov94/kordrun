@@ -1,0 +1,251 @@
+✖ F001 (simulated failing targeted removal) the fallback leaves an unrelated prunable worktree untouched (2743.363ms)
+✖ F001 (real hook) a failing hook that leaves an untracked file does not make cleanup prune an unrelated worktree (2772.8898ms)
+✖ F001 (simulated) validation succeeds, then removal fails: start stops before the switch with a scoped recovery (3953.2566ms)
+✖ F001 (simulated) EBUSY on the temporary directory alone is a startup failure, not a recorded success (3816.567ms)
+▶ F001 (simulated) a failed validation combined with a failed cleanup reports both failures
+  ✖ invalid target configuration (4105.6048ms)
+  ✖ failing post-checkout hook in the validation worktree (2834.3808ms)
+✖ F001 (simulated) a failed validation combined with a failed cleanup reports both failures (6940.8387ms)
+✔ F001 normal cleanup removes the temporary directory, its parent and our worktree registration (3545.5257ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 1
+ℹ fail 7
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 23952.467
+
+✖ failing tests:
+
+test at tests\config-runtime.test.mjs:1449:1
+✖ F001 (simulated failing targeted removal) the fallback leaves an unrelated prunable worktree untouched (2743.363ms)
+  AssertionError [ERR_ASSERTION]: the unrelated administrative entry still exists
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1463:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\config-runtime.test.mjs:1478:1
+✖ F001 (real hook) a failing hook that leaves an untracked file does not make cleanup prune an unrelated worktree (2772.8898ms)
+  AssertionError [ERR_ASSERTION]: the unrelated administrative entry still exists
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1487:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at tests\config-runtime.test.mjs:1496:1
+✖ F001 (simulated) validation succeeds, then removal fails: start stops before the switch with a scoped recovery (3953.2566ms)
+  AssertionError [ERR_ASSERTION]: runtime start f001-removal --prompt-file <temporary path> unexpectedly succeeded:
+  {
+    "branch": "feature/2026-12-05-f001-removal",
+    "taskPath": "work/audit/2026-12-05-f001-removal",
+    "sessionId": null,
+    "workflow": "feature",
+    "branchMode": "new",
+    "configuration": {
+      "status": "recorded",
+      "project_id": "rt-demo",
+      "record": "work/audit/2026-12-05-f001-removal/records/000001.json",
+      "evidence": "work/audit/2026-12-05-f001-removal/config/001-resolution.json",
+      "changed_sources": [],
+      "warnings": [],
+      "notes": [],
+      "enforced": {
+        "remote": "upstream",
+        "default_branch": "trunk",
+        "protected_branches": [
+          "release"
+        ],
+        "new_task_base": "upstream/trunk",
+        "branch_prefixes": {
+          "feature": "feature/",
+          "bug": "fix/"
+        },
+        "tasks_root": "work/audit",
+        "scratch_dir": ".scratch"
+      },
+      "guidance": {
+        "note": "Follow these on top of project instructions. They never relax a shared gate, and the runtime does not enforce them.",
+        "commands": {},
+        "verification_rules": [],
+        "ci_required_checks": [],
+        "manual_acceptance": [],
+        "docs": [],
+        "concurrency": {
+          "max_active_agents": 3,
+          "max_implementers": 2
+        },
+        "delivery_mode": "pull-request"
+      },
+      "profiles": [],
+      "unmigrated": [
+        "machine-local inputs (audit data directory, collector directory, Claude executable) are not passed; deferred (A-03)",
+        "the binding/event store stays at .dayflow/agent-audit and DAYFLOW_* variable names are unchanged",
+        "user-instruction overrides (delivery mode, profiles, caps, extra_verification) are not recorded",
+        "the legacy start-task CLI (tools/workflow/start-task.mjs) ignores configuration",
+        "validator profiles (tools/workflow/validate.mjs) ignore configuration",
+        "CI readiness (ci.required_checks) is not evaluated",
+        "configured commands are neither executed nor shell-rendered"
+      ]
+    }
+  }
+  
+  
+      at Object.fail (file:///<repository root>/tests/runtime-fixtures.mjs:157:14)
+      at Object.startFail (file:///<repository root>/tests/runtime-fixtures.mjs:167:22)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1500:20)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 0,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-runtime.test.mjs:1508:1
+✖ F001 (simulated) EBUSY on the temporary directory alone is a startup failure, not a recorded success (3816.567ms)
+  AssertionError [ERR_ASSERTION]: runtime start f001-ebusy --prompt-file <temporary path> unexpectedly succeeded:
+  {
+    "branch": "feature/2026-12-05-f001-ebusy",
+    "taskPath": "work/audit/2026-12-05-f001-ebusy",
+    "sessionId": null,
+    "workflow": "feature",
+    "branchMode": "new",
+    "configuration": {
+      "status": "recorded",
+      "project_id": "rt-demo",
+      "record": "work/audit/2026-12-05-f001-ebusy/records/000001.json",
+      "evidence": "work/audit/2026-12-05-f001-ebusy/config/001-resolution.json",
+      "changed_sources": [],
+      "warnings": [],
+      "notes": [],
+      "enforced": {
+        "remote": "upstream",
+        "default_branch": "trunk",
+        "protected_branches": [
+          "release"
+        ],
+        "new_task_base": "upstream/trunk",
+        "branch_prefixes": {
+          "feature": "feature/",
+          "bug": "fix/"
+        },
+        "tasks_root": "work/audit",
+        "scratch_dir": ".scratch"
+      },
+      "guidance": {
+        "note": "Follow these on top of project instructions. They never relax a shared gate, and the runtime does not enforce them.",
+        "commands": {},
+        "verification_rules": [],
+        "ci_required_checks": [],
+        "manual_acceptance": [],
+        "docs": [],
+        "concurrency": {
+          "max_active_agents": 3,
+          "max_implementers": 2
+        },
+        "delivery_mode": "pull-request"
+      },
+      "profiles": [],
+      "unmigrated": [
+        "machine-local inputs (audit data directory, collector directory, Claude executable) are not passed; deferred (A-03)",
+        "the binding/event store stays at .dayflow/agent-audit and DAYFLOW_* variable names are unchanged",
+        "user-instruction overrides (delivery mode, profiles, caps, extra_verification) are not recorded",
+        "the legacy start-task CLI (tools/workflow/start-task.mjs) ignores configuration",
+        "validator profiles (tools/workflow/validate.mjs) ignore configuration",
+        "CI readiness (ci.required_checks) is not evaluated",
+        "configured commands are neither executed nor shell-rendered"
+      ]
+    }
+  }
+  
+  
+      at Object.fail (file:///<repository root>/tests/runtime-fixtures.mjs:157:14)
+      at Object.startFail (file:///<repository root>/tests/runtime-fixtures.mjs:167:22)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1512:20)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 0,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\config-runtime.test.mjs:1519:11
+✖ invalid target configuration (4105.6048ms)
+  AssertionError [ERR_ASSERTION]: the output names the cleanup failure:
+  
+  The configuration at the selected base/branch rejects this task; nothing was checked out.
+  kordrun.config.json:/bogus_setting: unknown key 'bogus_setting'; expected one of $schema, $comment, schema_version, project, repository, tasks, commands, verification, ci, manual_acceptance, docs, agents, concurrency; fix remove or rename the key
+  
+      at assertCleanupFailureStopped (file:///<repository root>/tests/config-runtime.test.mjs:1441:10)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1526:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1519:11)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: "\nThe configuration at the selected base/branch rejects this task; nothing was checked out.\nkordrun.config.json:/bogus_setting: unknown key 'bogus_setting'; expected one of $schema, $comment, schema_version, project, repository, tasks, commands, verification, ci, manual_acceptance, docs, agents, concurrency; fix remove or rename the key\n",
+    expected: /clean ?up|could not (?:remove|clean)|still (?:exists|registered|remains)/i,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tests\config-runtime.test.mjs:1529:11
+✖ failing post-checkout hook in the validation worktree (2834.3808ms)
+  AssertionError [ERR_ASSERTION]: the output names the cleanup failure:
+  
+  Could not create the temporary validation worktree for the selected base/branch (hook refused the worktree); nothing was checked out.
+  
+      at assertCleanupFailureStopped (file:///<repository root>/tests/config-runtime.test.mjs:1441:10)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1535:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (file:///<repository root>/tests/config-runtime.test.mjs:1529:11)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '\nCould not create the temporary validation worktree for the selected base/branch (hook refused the worktree); nothing was checked out.\n',
+    expected: /clean ?up|could not (?:remove|clean)|still (?:exists|registered|remains)/i,
+    operator: 'match',
+    diff: 'simple'
+  }

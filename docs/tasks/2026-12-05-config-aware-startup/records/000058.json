@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "sequence": 58,
+  "recorded_at": "2026-12-05T18:26:10.638Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D027",
+    "worker_id": "W-docs",
+    "mode": "resume",
+    "role": "kordrun:docs-updater",
+    "runtime_id": "adc869d6e594eb416",
+    "profile": {
+      "model": "sonnet",
+      "effort": "medium"
+    },
+    "phase": "follow-up-docs-draft",
+    "group": "F001-G3",
+    "dependencies": [
+      "D024"
+    ],
+    "ownership": [],
+    "snapshot": "48345a8bed5495e7cc0241a812485e4e8b4e4ec0952a2c19922285f93f5448a3 (frozen production code)",
+    "prompt_path": "follow-ups/F001/agents/027-docs-draft-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/027-docs-draft-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "b91ab0cfc3af97bbb1c8232938dc09d9d220c207c49d9db4337b6fa2ba863f1c"
+  }
+}
