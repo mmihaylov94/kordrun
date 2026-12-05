@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 41,
+  "recorded_at": "2026-12-05T14:05:03.653Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D018",
+    "outcome": "completed",
+    "result_path": "agents/018-planner-followup-result.md",
+    "runtime_id": "a644d7d8b280c6339"
+  },
+  "evidence": {
+    "path": "agents/018-planner-followup-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f6405b8ee220bfebd9345e0c4d7f1025054dadcccc15c8732aac39e5fdbd50a8"
+  }
+}

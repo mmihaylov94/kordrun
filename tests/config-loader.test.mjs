@@ -2210,6 +2210,23 @@ test('S-08 / S-10 real git: ignore rules and ref-name rules agree with the fake 
     expectDiagnostic(real({ ...minimal(), repository: { ...minimal().repository, default_branch: name } }), { code: 'ref.format', pointer: '/repository/default_branch', contains: 'git check-ref-format' });
   }
   assert.equal(real({ ...minimal(), repository: { ...minimal().repository, default_branch: 'release/1.0-rc.1' } }).ok, true);
+  // FU-AC-10: the recorded base_ref is judged by the same git rules, and the fake used by the tables agrees with real git.
+  writeFileSync(join(world.root, PROJECT_CONFIG_FILE), json(minimal()));
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const bases = [['origin/invalid.lock', false], ['origin/main', true], ['HEAD', true], [sha, true], ['refs/remotes/origin/feat/x', true], ['v1.2.3', true], ['refs/heads/feat/x.lock', false]];
+  for (const [baseRef, accepted] of bases) {
+    const task = makeTask(world.root, { baseRef });
+    const viaReal = loadConfig({ ...options, task: taskOptions(task) });
+    assertResult(viaReal);
+    const viaFake = loadConfig({ repositoryRoot: world.root, platform: 'linux', git: fakeGit(), task: taskOptions(task) });
+    assertResult(viaFake);
+    assert.equal(viaReal.ok, accepted, `real git, base_ref ${baseRef}: ${messages(viaReal).join('\n')}`);
+    assert.equal(viaFake.ok, viaReal.ok, `the fake agrees with real git for base_ref ${baseRef}`);
+    for (const result of [viaReal, viaFake]) {
+      assert.equal(findDiagnostics(result.diagnostics, { code: 'task.record', pointer: '/base_ref' }).length, accepted ? 0 : 1, `base_ref ${baseRef}`);
+    }
+    if (accepted) assert.equal(viaReal.config.task.base, baseRef);
+  }
 });
 
 test('D-f real git: the remote HEAD default is read from refs/remotes/<remote>/HEAD and refuses that branch', t => {
@@ -2521,4 +2538,301 @@ test('F-9 / N-2 on Windows a git.exe or git.com in the repository root is never 
   throwsCode(() => loadConfig({ repositoryRoot: root, platform: 'windows', git: adapter }), 'ERR_KORDRUN_GIT_UNAVAILABLE');
   assert.equal(existsSync(marker), false, 'the git.exe in the repository root was executed');
   assert.equal(existsSync(join(root, 'executed.txt')), false);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Follow-up regressions (PR #3 follow-up, plan revision 4): FU-AC-1 .. FU-AC-11, dispositions F-1, F-2, F-4, F-5, F-7
+// of reviews/004-followup-plan-dispositions.md. Tests that must fail on the unfixed loader are marked (fails before);
+// the others are locks that must pass both before and after the fix.
+// ---------------------------------------------------------------------------------------------------------
+
+const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
+const fuRoot = t => tempDir(t, 'kordrun-config-fu-');
+const absIn = (root, rel) => join(root, ...rel.split('/'));
+const projectWith = (root, scratch) => ({ ...minimal(), tasks: scratch === undefined ? { root } : { root, scratch_dir: scratch } });
+
+/** Create `targetRel` (a directory, before linking) and `alias` pointing at it. Returns tryLink's result. */
+function aliasTo(root, alias, targetRel) {
+  mkdirSync(absIn(root, targetRel), { recursive: true });
+  return tryLink(absIn(root, targetRel), absIn(root, alias), LINK_TYPE);
+}
+
+const resolvedScratchText = (scratch, root) => `tasks.scratch_dir '${scratch}' resolves to a location equal to or inside tasks.root '${root}' (${LABEL}:/tasks/scratch_dir and ${LABEL}:/tasks/root, project)`;
+
+function expectResolvedScratch(result, scratch, root) {
+  const d = expectDiagnostic(result, { code: 'cross.scratch-in-root', pointer: '/tasks/scratch_dir', source: LABEL, detail: 'resolved' });
+  assert.equal(d.problem, resolvedScratchText(scratch, root));
+  assert.equal(d.expected, 'a scratch directory outside tasks.root');
+  assert.equal(d.fix, 'move tasks.scratch_dir outside tasks.root');
+  assert.ok(d.related.some(related => related.source === LABEL && related.pointer === '/tasks/root'), JSON.stringify(d.related));
+  assert.equal(findDiagnostics(result.diagnostics, { code: 'cross.scratch-in-root' }).length, 1, 'exactly one scratch-in-root diagnostic');
+  return d;
+}
+
+function expectAncestor(result, field, value, at) {
+  const d = expectDiagnostic(result, { code: 'path.not-directory', pointer: `/tasks/${field}`, source: LABEL, detail: 'ancestor' });
+  assert.equal(d.problem, `path '${value}' cannot be a directory because '${at}' exists and is not a directory`);
+  assert.equal(d.expected, 'a directory (it need not exist yet) whose existing ancestors are directories');
+  assert.equal(d.fix, 'rename the file or choose another directory');
+  return d;
+}
+
+// --- Finding 1: resolved scratch containment ---------------------------------------------------------------
+
+test('FU-AC-1 (fails before) a scratch alias that resolves to tasks.root itself is cross.scratch-in-root, detail resolved', t => {
+  const root = fuRoot(t);
+  const made = aliasTo(root, 'scratch-alias', 'docs/tasks');
+  if (!made.ok) return t.skip(made.reason);
+  const git = fakeGit({ ignored: ['scratch-alias'] });
+  const result = run(projectWith('docs/tasks', 'scratch-alias'), { root, git });
+  expectResolvedScratch(result, 'scratch-alias', 'docs/tasks');
+  assertGitAllowlisted(git);
+});
+
+test('FU-AC-2 (fails before) a scratch alias inside tasks.root, also through a missing descendant, is cross.scratch-in-root, detail resolved', t => {
+  const root = fuRoot(t);
+  const made = aliasTo(root, 'scratch-alias', 'docs/tasks/scratch');
+  if (!made.ok) return t.skip(made.reason);
+  for (const scratch of ['scratch-alias', 'scratch-alias/new', 'scratch-alias/new/deeper']) {
+    const git = fakeGit({ ignored: [scratch] });
+    expectResolvedScratch(run(projectWith('docs/tasks', scratch), { root, git }), scratch, 'docs/tasks');
+    assertGitAllowlisted(git);
+  }
+});
+
+test('FU-AC-3 (fails before) tasks.root that is itself an alias of the directory holding scratch_dir is flagged, detail resolved', t => {
+  const root = fuRoot(t);
+  const made = aliasTo(root, 'audit-alias', 'docs/tasks');
+  if (!made.ok) return t.skip(made.reason);
+  mkdirSync(absIn(root, 'docs/tasks/scratch'), { recursive: true });
+  for (const scratch of ['docs/tasks/scratch', 'docs/tasks/not-yet/created', 'docs/tasks']) {
+    const git = fakeGit({ ignored: [scratch] });
+    expectResolvedScratch(run(projectWith('audit-alias', scratch), { root, git }), scratch, 'audit-alias');
+  }
+});
+
+test('FU-AC-3 lock: a lexical match through a root alias keeps detail null and the lexical text', t => {
+  const root = fuRoot(t);
+  const made = aliasTo(root, 'audit-alias', 'docs/tasks');
+  if (!made.ok) return t.skip(made.reason);
+  const d = expectDiagnostic(run(projectWith('audit-alias', 'audit-alias/scratch'), { root, git: fakeGit({ ignored: ['audit-alias/scratch'] }) }), { code: 'cross.scratch-in-root', pointer: '/tasks/scratch_dir', source: LABEL, detail: null });
+  assert.equal(d.problem, `tasks.scratch_dir 'audit-alias/scratch' is equal to or inside tasks.root 'audit-alias' (${LABEL}:/tasks/scratch_dir and ${LABEL}:/tasks/root, project)`);
+});
+
+test('FU-AC-4 lock: aliases that resolve outside tasks.root (a sibling, a parent, an unrelated directory) are accepted', t => {
+  const root = fuRoot(t);
+  mkdirSync(absIn(root, 'docs/tasks'), { recursive: true });
+  const sibling = aliasTo(root, 'sibling-alias', '.workflow/scratch');
+  if (!sibling.ok) return t.skip(sibling.reason);
+  assert.equal(aliasTo(root, 'parent-alias', 'docs').ok, true);
+  for (const scratch of ['sibling-alias', 'sibling-alias/new/deeper', 'parent-alias']) {
+    const result = run(projectWith('docs/tasks', scratch), { root, git: fakeGit({ ignored: [scratch] }) });
+    assert.equal(result.ok, true, `${scratch}: ${messages(result).join('\n')}`);
+  }
+  // a root alias with a scratch directory elsewhere
+  const rootAlias = aliasTo(root, 'audit-alias', 'docs/tasks');
+  assert.equal(rootAlias.ok, true);
+  const elsewhere = run(projectWith('audit-alias', '.dayflow'), { root, git: fakeGit({ ignored: ['.dayflow'] }) });
+  assert.equal(elsewhere.ok, true, messages(elsewhere).join('\n'));
+});
+
+test('FU-AC-4 lock: a missing segment below an escaping link whose next segment is a file stays path.outside-repository', t => {
+  const outside = tempDir(t, 'kordrun-config-outside-');
+  put(outside, 'secret.md', 'outside\n');
+  const root = fuRoot(t);
+  const made = tryLink(outside, absIn(root, 'escape-dir'), LINK_TYPE);
+  if (!made.ok) return t.skip(made.reason);
+  for (const value of ['escape-dir/secret.md/tasks', 'escape-dir/secret.md/s', 'escape-dir/secret.md']) {
+    bad(projectWith(value), { code: 'path.outside-repository', pointer: '/tasks/root', source: LABEL, detail: null }, { root });
+    bad(projectWith('docs/tasks', value), { code: 'path.outside-repository', pointer: '/tasks/scratch_dir', source: LABEL, detail: null }, { root, git: fakeGit({ ignored: [value] }) });
+  }
+});
+
+test('FU-AC-4 lock (F-2a): case-variant missing paths without links are accepted on every host', t => {
+  const root = fuRoot(t);
+  for (const [rootValue, scratch] of [['docs/tasks', 'Docs/Tasks/x'], ['Docs/Tasks', 'docs/tasks/x'], ['docs/tasks', 'DOCS/TASKS']]) {
+    const result = run(projectWith(rootValue, scratch), { root, git: fakeGit({ ignored: [scratch] }) });
+    assert.equal(result.ok, true, `${rootValue} / ${scratch}: ${messages(result).join('\n')}`);
+  }
+});
+
+test('FU-AC-4 lock: the lexical rule is unchanged for links-free equal and inside scratch directories', () => {
+  const ignored = ['docs/tasks', 'docs/tasks/scratch/deeper'];
+  for (const scratch of ignored) {
+    const d = bad(projectWith('docs/tasks', scratch), { code: 'cross.scratch-in-root', pointer: '/tasks/scratch_dir', source: LABEL, detail: null }, { git: fakeGit({ ignored }) });
+    assert.equal(d.problem, `tasks.scratch_dir '${scratch}' is equal to or inside tasks.root 'docs/tasks' (${LABEL}:/tasks/scratch_dir and ${LABEL}:/tasks/root, project)`);
+  }
+});
+
+// --- Finding 2: an existing non-directory used as a parent folder ------------------------------------------
+
+test('FU-AC-5 (fails before) a file used as an ancestor of tasks.root or tasks.scratch_dir is path.not-directory, detail ancestor, naming the file', t => {
+  const root = fuRoot(t);
+  put(root, 'file.txt', 'not a directory\n');
+  put(root, 'dir/file.txt', 'not a directory\n');
+  const cases = [['file.txt/tasks', 'file.txt'], ['file.txt/scratch', 'file.txt'], ['file.txt/a/b', 'file.txt'], ['dir/file.txt/x', 'dir/file.txt'], ['dir/file.txt/x/y/z', 'dir/file.txt']];
+  for (const [value, at] of cases) {
+    expectAncestor(run(projectWith(value), { root }), 'root', value, at);
+    expectAncestor(run(projectWith('docs/tasks', value), { root, git: fakeGit({ ignored: [value] }) }), 'scratch_dir', value, at);
+  }
+});
+
+test('FU-AC-5 lock: the direct case keeps detail null and its original text', t => {
+  const root = fuRoot(t);
+  put(root, 'afile.txt', 'not a directory\n');
+  const d = bad(projectWith('afile.txt'), { code: 'path.not-directory', pointer: '/tasks/root', source: LABEL, detail: null }, { root });
+  assert.equal(d.problem, "path 'afile.txt' exists but is not a directory");
+  assert.equal(d.expected, 'a directory (it need not exist yet)');
+  assert.equal(d.fix, 'rename the file or choose another directory');
+});
+
+test('FU-AC-5 (fails before) a path error on tasks.root or scratch_dir suppresses cross.scratch-in-root as before', t => {
+  const root = fuRoot(t);
+  put(root, 'file.txt', 'not a directory\n');
+  const result = run(projectWith('file.txt/tasks', 'file.txt/tasks/s'), { root, git: fakeGit({ ignored: ['file.txt/tasks/s'] }) });
+  expectAncestor(result, 'root', 'file.txt/tasks', 'file.txt');
+  expectAncestor(result, 'scratch_dir', 'file.txt/tasks/s', 'file.txt');
+  assert.deepEqual(findDiagnostics(result.diagnostics, { code: 'cross.scratch-in-root' }), []);
+});
+
+test('FU-AC-6 lock: genuinely absent directories with valid ancestors are accepted for both fields', t => {
+  const root = fuRoot(t);
+  mkdirSync(absIn(root, 'realdir'), { recursive: true });
+  put(root, 'file.txt', 'not a directory\n');
+  for (const value of ['realdir/new/deeper', 'not-yet/created', 'realdir', 'brand-new']) {
+    const asRoot = run(projectWith(value), { root });
+    assert.equal(asRoot.ok, true, `root ${value}: ${messages(asRoot).join('\n')}`);
+    const asScratch = run(projectWith('docs/tasks', value), { root, git: fakeGit({ ignored: [value] }) });
+    assert.equal(asScratch.ok, true, `scratch ${value}: ${messages(asScratch).join('\n')}`);
+  }
+  // a file named like a directory elsewhere does not poison its neighbours
+  assert.equal(run(projectWith('file-txt/tasks'), { root }).ok, true);
+});
+
+test('FU-AC-7 lock: a file ancestor of a docs path, procedure or command cwd stays path.missing', t => {
+  const root = fuRoot(t);
+  put(root, 'file.txt', 'not a directory\n');
+  bad({ ...minimal(), docs: [{ path: 'file.txt/x.md', when: 'always' }] }, { code: 'path.missing', pointer: '/docs/0/path', source: LABEL, detail: null }, { root });
+  bad({ ...minimal(), manual_acceptance: [{ id: 'm', applies_when: 'x', requirement: 'y', procedure: 'file.txt/p.md' }] }, { code: 'path.missing', pointer: '/manual_acceptance/0/procedure', source: LABEL, detail: null }, { root });
+  bad(withCommands({ build: { argv: ['node', 'x'], cwd: 'file.txt/sub' } }), { code: 'path.missing', pointer: '/commands/build/cwd', source: LABEL, detail: null, contains: ['build', 'resolved cwd is not an existing directory'] }, { root });
+});
+
+// --- Finding 3: base_ref ref-format validation -------------------------------------------------------------
+
+const baseOptions = (task, git = fakeGit({ ignored: SCRATCH })) => ({ task: taskOptions(task), git });
+
+test('FU-AC-8 (fails before) a new-task base_ref rejected by git check-ref-format is task.record at /base_ref and nothing is exposed', () => {
+  const task = newTask({ baseRef: 'origin/invalid.lock' });
+  const result = run(minimal(), baseOptions(task));
+  const d = expectDiagnostic(result, { code: 'task.record', pointer: '/base_ref', source: recordLabel(task), layer: 'task' });
+  assert.equal(d.problem, "base_ref 'origin/invalid.lock' is rejected by git check-ref-format");
+  assert.equal(d.expected, 'a name accepted by git check-ref-format');
+  assert.equal(result.config, null);
+  assert.ok(d.message.startsWith(`${recordLabel(task)}:/base_ref: `), d.message);
+  assert.deepEqual(findDiagnostics(result.diagnostics, { code: 'git.unverifiable' }), []);
+});
+
+test('FU-AC-8 (fails before) the same base_ref rule applies to every branch mode', () => {
+  const cases = [
+    ['existing-local', 'refs/heads/feat/x.lock'],
+    ['existing-remote', 'refs/remotes/origin/feat/x.lock'],
+    ['new', 'origin/feat.']
+  ];
+  for (const [branchMode, baseRef] of cases) {
+    const task = newTask({ branch: 'feat/x', branchMode, baseRef });
+    const result = run(minimal(), baseOptions(task));
+    assert.equal(result.ok, false, `${branchMode} ${baseRef}`);
+    assert.equal(result.config, null, `${branchMode} ${baseRef}`);
+    const d = expectDiagnostic(result, { code: 'task.record', pointer: '/base_ref', source: recordLabel(task) });
+    assert.equal(d.problem, `base_ref '${baseRef}' is rejected by git check-ref-format`, branchMode);
+  }
+});
+
+test('FU-AC-9 (fails before) an unexpected check-ref-format status for base_ref only is exactly one git.unverifiable at /base_ref', () => {
+  const inner = fakeGit({ ignored: SCRATCH });
+  const adapter = (args, options) => {
+    if (args.join(' ') === 'check-ref-format refs/heads/origin/unverifiable-base') {
+      inner.calls.push({ args: [...args], cwd: options?.cwd });
+      return { status: 128, stdout: '', stderr: '' };
+    }
+    return inner(args, options);
+  };
+  adapter.calls = inner.calls;
+  adapter.keys = inner.keys;
+  const task = newTask({ baseRef: 'origin/unverifiable-base' });
+  const config = { ...minimal(), tasks: { root: 'docs/tasks', new_task: { base: 'origin/main' } } };
+  const result = run(config, { task: taskOptions(task), git: adapter });
+  expectDiagnostic(result, { code: 'git.unverifiable', pointer: '/base_ref', source: recordLabel(task) });
+  assert.equal(result.config, null);
+  const unverifiable = findDiagnostics(result.diagnostics, { code: 'git.unverifiable' });
+  assert.equal(unverifiable.length, 1, JSON.stringify(unverifiable.map(d => d.pointer)));
+  assert.deepEqual(findDiagnostics(result.diagnostics, { pointer: '/tasks/new_task/base' }), []);
+  assert.deepEqual(findDiagnostics(result.diagnostics, { code: 'task.record' }), [], 'an unexpected status is not a format verdict');
+  assert.ok(adapter.keys().includes('check-ref-format refs/heads/origin/unverifiable-base'), adapter.keys().join('\n'));
+  assertGitAllowlisted(inner);
+});
+
+const ACCEPTED_BASES = ['origin/main', 'prepared-base', 'refs/heads/feat/x', 'refs/remotes/origin/feat/x', 'HEAD', 'v1.2.3', '0123456789abcdef0123456789abcdef01234567'];
+
+test('FU-AC-10 lock: supported bases are accepted; config.task.base is the value for new tasks and null for existing modes', () => {
+  for (const baseRef of ACCEPTED_BASES) {
+    const created = newTask({ branchMode: 'new', baseRef });
+    const viaNew = run(minimal(), baseOptions(created));
+    assert.equal(viaNew.ok, true, `new ${baseRef}: ${messages(viaNew).join('\n')}`);
+    assert.equal(viaNew.config.task.base, baseRef);
+    for (const branchMode of ['existing-local', 'existing-remote']) {
+      const existing = newTask({ branch: 'feat/x', branchMode, baseRef });
+      const viaExisting = run(minimal(), baseOptions(existing));
+      assert.equal(viaExisting.ok, true, `${branchMode} ${baseRef}: ${messages(viaExisting).join('\n')}`);
+      assert.equal(viaExisting.config.task.base, null, `${branchMode} ${baseRef}`);
+    }
+  }
+});
+
+test('FU-AC-11 (fails before) the base_ref is checked through the allowlisted check-ref-format call and no other git call is added', () => {
+  const git = fakeGit({ ignored: SCRATCH });
+  const task = newTask({ branch: 'feat/fu-allowlist', baseRef: 'origin/fu-base-probe' });
+  const result = run(minimal(), baseOptions(task, git));
+  assert.equal(result.ok, true, messages(result).join('\n'));
+  assertGitAllowlisted(git);
+  const keys = git.keys();
+  assert.equal(keys.filter(key => key === 'check-ref-format refs/heads/origin/fu-base-probe').length, 1, keys.join('\n'));
+  assert.equal(keys.filter(key => key === 'check-ref-format refs/heads/feat/fu-allowlist').length, 1, keys.join('\n'));
+  assert.deepEqual([...new Set(git.calls.map(call => call.args[0]))].sort(), ['check-ref-format', 'rev-parse', 'symbolic-ref']);
+});
+
+// --- F-4: redaction at the new message sites ---------------------------------------------------------------
+
+test('FU F-4 a credential-shaped ancestor file name is redacted in the path.not-directory diagnostic', t => {
+  const sample = CREDS['github-classic'];
+  const root = fuRoot(t);
+  put(root, sample, 'not a directory\n');
+  const asRoot = run(projectWith(`${sample}/tasks`), { root });
+  const d = expectDiagnostic(asRoot, { code: 'path.not-directory', pointer: '/tasks/root', source: LABEL, detail: 'ancestor' });
+  assert.ok(d.message.includes('<redacted>'), d.message);
+  assert.ok(!leaked(asRoot).includes(sample), 'tasks.root diagnostic');
+  const asScratch = run(projectWith('docs/tasks', `${sample}/s`), { root, git: fakeGit({ ignored: [`${sample}/s`] }) });
+  const scratchDiagnostic = expectDiagnostic(asScratch, { code: 'path.not-directory', pointer: '/tasks/scratch_dir', source: LABEL, detail: 'ancestor' });
+  assert.ok(scratchDiagnostic.message.includes('<redacted>'), scratchDiagnostic.message);
+  assert.ok(!leaked(asScratch).includes(sample), 'tasks.scratch_dir diagnostic');
+});
+
+test('FU F-4 a credential-shaped scratch alias that resolves into tasks.root is redacted in the resolved scratch-in-root diagnostic', t => {
+  const sample = CREDS['github-classic'];
+  const root = fuRoot(t);
+  const made = aliasTo(root, sample, 'docs/tasks');
+  if (!made.ok) return t.skip(made.reason);
+  const result = run(projectWith('docs/tasks', sample), { root, git: fakeGit({ ignored: [sample] }) });
+  const d = expectDiagnostic(result, { code: 'cross.scratch-in-root', pointer: '/tasks/scratch_dir', source: LABEL, detail: 'resolved' });
+  assert.ok(d.message.includes('<redacted>'), d.message);
+  assert.ok(!leaked(result).includes(sample));
+});
+
+test('FU F-4 a credential-shaped base_ref is redacted in the task.record diagnostic', () => {
+  const sample = CREDS['github-classic'];
+  const task = newTask({ baseRef: `${sample}.lock` });
+  const result = run(minimal(), baseOptions(task));
+  const d = expectDiagnostic(result, { code: 'task.record', pointer: '/base_ref', source: recordLabel(task) });
+  assert.ok(d.message.includes('<redacted>'), d.message);
+  assert.ok(!leaked(result).includes(sample), messages(result).join(' | '));
 });

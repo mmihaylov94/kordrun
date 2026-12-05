@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "sequence": 40,
+  "recorded_at": "2026-12-05T14:00:30.287Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D018",
+    "worker_id": "W-planner",
+    "mode": "replacement",
+    "role": "kordrun:planner",
+    "runtime_id": null,
+    "profile": {
+      "model": "opus",
+      "effort": "high"
+    },
+    "phase": "plan",
+    "group": "G-FU1",
+    "dependencies": [],
+    "ownership": [
+      "READ ONLY"
+    ],
+    "snapshot": "cc45159 (clean tree)",
+    "prompt_path": "agents/018-planner-followup-prompt.md",
+    "reason": "The session-1 runtime a9ec8c11ac359093b belongs to a closed conversation and cannot be resumed by this session's Agent API."
+  },
+  "evidence": {
+    "path": "agents/018-planner-followup-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "c64d616d69d9672e63af03fae56637700ca471a009e741fedb16636c1547855c"
+  }
+}

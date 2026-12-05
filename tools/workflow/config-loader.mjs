@@ -333,34 +333,50 @@ function inside(rootReal, real) {
 }
 
 /** Walks a repository-relative path segment by segment against directory listings. */
-// Kinds: dir | file | other | missing | case-mismatch | outside | unresolvable (with an errno-style reason).
+// Kinds: dir | file | other | missing | case-mismatch | outside | unresolvable (with an errno-style reason) |
+// ancestor-not-directory (with `at`, the repository-relative existing prefix that is not a directory).
+// dir, file, other and missing also carry `resolved` (the real path of the deepest existing entry followed by the
+// remaining segments as written) and `linked` (that real path differs from the lexical path, i.e. a link was crossed).
 // Filesystem errors never escape: configuration content must produce diagnostics, not exceptions.
 function walkPath(rootReal, relative) {
   const parts = relative.split('/');
   const unresolvable = error => ({ kind: 'unresolvable', reason: /^[A-Z0-9_]{1,32}$/u.test(error?.code ?? '') ? error.code : 'EUNKNOWN' });
   let current = rootReal;
   let depth = 0;
+  let listError = null;
   for (const part of parts) {
     let names;
-    try { names = readdirSync(current); } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break;
-      return unresolvable(error);
-    }
+    try { names = readdirSync(current); } catch (error) { listError = error; break; }
     if (names.includes(part)) { current = join(current, part); depth += 1; continue; }
     if (names.some(name => name.toLowerCase() === part.toLowerCase())) return { kind: 'case-mismatch' };
     break;
   }
+  let real = rootReal;
   if (depth > 0) {
     // An entry seen in a directory listing whose real path cannot be resolved is a dangling or looping link
     // (or unreadable). Its containment cannot be established, so it is refused instead of treated as missing.
-    let real;
     try { real = realpathSync.native(current); } catch (error) { return unresolvable(error); }
     if (!inside(rootReal, real)) return { kind: 'outside' };
   }
-  if (depth < parts.length) return { kind: 'missing' };
+  if (listError) {
+    // The repository root itself cannot be listed: keep the original classification.
+    if (depth === 0) return listError.code === 'ENOENT' || listError.code === 'ENOTDIR' ? missingAt(rootReal, parts, 0, rootReal) : unresolvable(listError);
+    // The deepest existing entry could not be listed. Decide by what it is, not by the (host-specific) errno.
+    let stat;
+    try { stat = statSync(current); } catch (error) {
+      return error.code === 'ENOENT' ? missingAt(rootReal, parts, depth, real) : unresolvable(listError);
+    }
+    if (!stat.isDirectory()) return { kind: 'ancestor-not-directory', at: parts.slice(0, depth).join('/') };
+    return unresolvable(listError);
+  }
+  if (depth < parts.length) return missingAt(rootReal, parts, depth, real);
   let stat;
   try { stat = statSync(current); } catch (error) { return unresolvable(error); }
-  return { kind: stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other', absolute: current };
+  return { kind: stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other', absolute: current,
+    resolved: real, linked: real !== join(rootReal, ...parts) };
+}
+function missingAt(rootReal, parts, depth, real) {
+  return { kind: 'missing', resolved: join(real, ...parts.slice(depth)), linked: depth > 0 && real !== join(rootReal, ...parts.slice(0, depth)) };
 }
 
 function readBoundedFile(absolute) {
@@ -627,7 +643,14 @@ function projectPhase(state) {
         expected: 'a path whose real path stays inside the repository', fix: 'remove the dangling or looping link, or use a path inside the repository' });
       return false;
     }
+    if (need === 'directory-if-present' && walk.kind === 'ancestor-not-directory') {
+      add(segments, { code: 'path.not-directory', detail: 'ancestor', problem: `path '${shown}' cannot be a directory because '${echo(walk.at)}' exists and is not a directory`,
+        expected: 'a directory (it need not exist yet) whose existing ancestors are directories', fix: 'rename the file or choose another directory' });
+      return false;
+    }
     if (need === 'file') {
+      // A file below an existing non-directory does not exist: kept as path.missing on purpose.
+      if (walk.kind === 'ancestor-not-directory') { add(segments, { code: 'path.missing', problem: `file '${shown}' does not exist`, expected: 'an existing file', fix: 'create the file or correct the path' }); return false; }
       if (walk.kind === 'missing') { add(segments, { code: 'path.missing', problem: `file '${shown}' does not exist`, expected: 'an existing file', fix: 'create the file or correct the path' }); return false; }
       if (walk.kind !== 'file') { add(segments, { code: 'path.not-file', problem: `'${shown}' is not a regular file`, expected: 'an existing file', fix: 'point to a file' }); return false; }
     }
@@ -638,8 +661,10 @@ function projectPhase(state) {
     if (describe) describe.walk = walk;
     return true;
   };
-  checkPath(['tasks', 'root'], 'directory-if-present');
-  if (checkPath(['tasks', 'scratch_dir'], 'directory-if-present')) {
+  // The walks of both task directories are kept for the resolved scratch-in-root rule (cross phase, rule 6).
+  state.taskWalks = { root: {}, scratch: {} };
+  checkPath(['tasks', 'root'], 'directory-if-present', state.taskWalks.root);
+  if (checkPath(['tasks', 'scratch_dir'], 'directory-if-present', state.taskWalks.scratch)) {
     const scratch = doc.tasks.scratch_dir;
     const result = state.git(['check-ignore', '--quiet', '--no-index', '--', scratch + '/kordrun-probe']);
     if (result.status === 1) {
@@ -693,7 +718,9 @@ function projectPhase(state) {
         if (check && value !== '.') {
           const kind = check.walk.kind;
           if (kind !== 'dir') {
-            add(cwdSegments, { code: kind === 'missing' ? 'path.missing' : 'path.not-directory',
+            // Below an existing non-directory the cwd does not exist: kept as path.missing on purpose.
+            const absent = kind === 'missing' || kind === 'ancestor-not-directory';
+            add(cwdSegments, { code: absent ? 'path.missing' : 'path.not-directory',
               problem: `command '${echo(id)}' on ${platform}: resolved cwd is not an existing directory ('${echo(value)}')`,
               expected: 'an existing directory inside the repository', fix: 'create the directory or correct cwd' });
           }
@@ -914,6 +941,12 @@ function taskPhase(state) {
           const verdict = checkRef(state, fields.branch);
           if (verdict === 'bad') { recordError(['branch'], `branch '${echo(fields.branch)}' is rejected by git check-ref-format`, 'a name accepted by git check-ref-format'); valid = false; }
           else if (verdict !== 'ok') { emit(recordLabel, ['branch'], unverifiable('check-ref-format', verdict.status)); valid = false; }
+        }
+        // The recorded base is judged by the same git rule (refs/heads/<name> form) in every branch mode.
+        if (fields.base_ref !== undefined) {
+          const verdict = checkRef(state, fields.base_ref);
+          if (verdict === 'bad') { recordError(['base_ref'], `base_ref '${echo(fields.base_ref)}' is rejected by git check-ref-format`, 'a name accepted by git check-ref-format'); valid = false; }
+          else if (verdict !== 'ok') { emit(recordLabel, ['base_ref'], unverifiable('check-ref-format', verdict.status)); valid = false; }
         }
         result.recordBytes = bytes;
         if (valid) result.record = fields;
@@ -1243,15 +1276,27 @@ function crossPhase(state, machine, task) {
     }
   }
 
-  // 6. scratch_dir is not equal to or inside tasks.root.
+  // 6. scratch_dir is not equal to or inside tasks.root: lexically, or through resolved paths when a link is crossed.
   const scratch = valueAt(doc, ['tasks', 'scratch_dir']);
   const root = valueAt(doc, ['tasks', 'root']);
-  if (typeof scratch === 'string' && typeof root === 'string' && !isInvalid(state, '/tasks/scratch_dir') && !isInvalid(state, '/tasks/root') &&
-    (scratch === root || scratch.startsWith(root + '/'))) {
-    emit('project', P, ['tasks', 'scratch_dir'], { code: 'cross.scratch-in-root',
-      problem: `tasks.scratch_dir '${echo(scratch)}' is equal to or inside tasks.root '${echo(root)}' (${P}:/tasks/scratch_dir and ${P}:/tasks/root, project)`,
-      expected: 'a scratch directory outside tasks.root', fix: 'move tasks.scratch_dir outside tasks.root',
-      related: [{ layer: 'project', source: P, pointer: '/tasks/root' }] });
+  if (typeof scratch === 'string' && typeof root === 'string' && !isInvalid(state, '/tasks/scratch_dir') && !isInvalid(state, '/tasks/root')) {
+    const both = `(${P}:/tasks/scratch_dir and ${P}:/tasks/root, project)`;
+    const rootWalk = state.taskWalks?.root.walk;
+    const scratchWalk = state.taskWalks?.scratch.walk;
+    let problem = null;
+    let detail = null;
+    if (scratch === root || scratch.startsWith(root + '/')) {
+      problem = `tasks.scratch_dir '${echo(scratch)}' is equal to or inside tasks.root '${echo(root)}' ${both}`;
+    } else if (rootWalk?.resolved !== undefined && scratchWalk?.resolved !== undefined && (rootWalk.linked || scratchWalk.linked) &&
+      inside(rootWalk.resolved, scratchWalk.resolved)) {
+      problem = `tasks.scratch_dir '${echo(scratch)}' resolves to a location equal to or inside tasks.root '${echo(root)}' ${both}`;
+      detail = 'resolved';
+    }
+    if (problem !== null) {
+      emit('project', P, ['tasks', 'scratch_dir'], { code: 'cross.scratch-in-root', detail, problem,
+        expected: 'a scratch directory outside tasks.root', fix: 'move tasks.scratch_dir outside tasks.root',
+        related: [{ layer: 'project', source: P, pointer: '/tasks/root' }] });
+    }
   }
   return { diagnostics, remoteHeadDefault };
 }

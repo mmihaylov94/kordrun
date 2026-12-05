@@ -34,3 +34,19 @@ its attention points (decision C-05):
   AC-20 can pass during the stable verification wave; the docs updater keeps all prose. Everything else as written.
 
 This revision is final. Next: implementer and test writer in parallel (disjoint files).
+
+## Revision 4 — follow-up after delivery (session 2, [prompts/002.md](prompts/002.md))
+
+Revisions 1–3 above are historical and unchanged. Revision 4 covers only the three PR #3 follow-up findings
+(resolved scratch containment, non-directory ancestors, `base_ref` ref format). It is the planner's verbatim
+report [agents/018-planner-followup-result.md](agents/018-planner-followup-result.md) (D018, W-planner replacement
+runtime) as corrected by the critique dispositions
+[reviews/004-followup-plan-dispositions.md](reviews/004-followup-plan-dispositions.md) (D019/D020). Where they
+differ, the dispositions are authoritative: walk kind `ancestor-not-directory` classified after the containment
+check (F-1, F-3); resolved scratch comparison only when a walk crossed a link (F-2a); `echo()` and redaction rows
+(F-4); extra valid bases and required real-git row (F-5); 8.3 short names as a documented limit (F-6); test
+details (F-7).
+
+Sequencing (regressions must fail before the fix): test writer first (tests only, prove RED on the unfixed
+loader), then the implementer (`tools/workflow/config-loader.mjs` only, GREEN by focused runs); the docs drafter
+(`docs/CONFIG_LOADER.md`) works in the verification wave in parallel with the reviewer and the single full check.

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "sequence": 50,
+  "recorded_at": "2026-12-05T14:21:33.480Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D023",
+    "worker_id": "W-test-writer",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "af1e74fa9819d476a",
+    "profile": {
+      "model": "sonnet",
+      "effort": "high"
+    },
+    "phase": "test-green",
+    "group": "G-FU4",
+    "dependencies": [
+      "D022"
+    ],
+    "ownership": [
+      "tests/config-loader.test.mjs (one FU-AC-8 case)"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/023-test-writer-followup-resume-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/023-test-writer-followup-resume-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "caff444418581e170044ea1068eb3203a9acef8da949d0803872d25eb06de7b6"
+  }
+}

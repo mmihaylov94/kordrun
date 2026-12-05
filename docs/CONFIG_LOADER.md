@@ -76,15 +76,17 @@ Sources: `kordrun.config.json`; `shared:<version>`; `machine-local-file`, `env:<
 ### Codes
 
 - Parse and file: `parse.*`, `file.*`, `version.*`, `platform.unsupported`.
-- Schema: `schema.type`, `enum`, `const`, `pattern`, `minimum`, `maximum`, `min-length`, `min-items`, `unique-items`, `required`, `any-of-required`, `unknown-key`, `property-name`. Path-defect `detail` values: `absolute`, `drive-letter`, `backslash`, `dot-segment`, `empty`, `empty-segment`, `trailing-slash`, `control-character`, and for `path.rule`: `colon`, `trailing-dot-or-space`, `reserved-name`. An unknown permission-like key under a command (for example `allowed_tools`) gets the fix "remove the key; configuration grants no permission".
+- Schema: `schema.type`, `enum`, `const`, `pattern`, `minimum`, `maximum`, `min-length`, `min-items`, `unique-items`, `required`, `any-of-required`, `unknown-key`, `property-name`. Path-defect `detail` values: `absolute`, `drive-letter`, `backslash`, `dot-segment`, `empty`, `empty-segment`, `trailing-slash`, `control-character`, and for `path.rule`: `colon`, `trailing-dot-or-space`, `reserved-name`. An unknown permission-like key under a command (for example `allowed_tools`) gets the fix "remove the key; configuration grants no permission". Two codes have a further `detail` value: `ancestor` for `path.not-directory` and `resolved` for `cross.scratch-in-root` (both described below).
 - Project semantics: `id.duplicate`, `ref.format`, `path.rule`, `path.case-mismatch`, `path.outside-repository`, `path.missing`, `path.not-file`, `path.not-directory`, `scratch.not-ignored`, `command.no-argv`, `arg.windows-quote`, `arg.windows-trailing-backslash`, `arg.batch-metachar`, `git.unverifiable`.
   - A path that differs only by case from an existing entry is `path.case-mismatch`.
   - A link or junction leaving the repository, and any entry that cannot be resolved to a real path (dangling or looping link, unreadable directory), is `path.outside-repository`; the latter reads "cannot be resolved to a real path inside the repository (<errno code>)".
-  - An existing `tasks.root` or `tasks.scratch_dir` must be a directory (`path.not-directory`); neither needs to exist.
+  - An existing `tasks.root` or `tasks.scratch_dir` must be a directory (`path.not-directory`); neither needs to exist. If an existing ancestor is not a directory (`file.txt/tasks`, `file.txt/a/b`), the code is also `path.not-directory`, with `detail: ancestor` and the problem naming the existing non-directory prefix. A link that leaves the repository, or that cannot be resolved, is still reported first as `path.outside-repository`. A docs, procedure or command `cwd` path below an existing file stays `path.missing`.
   - For the Windows batch-file rule, trailing dots and spaces are stripped from the basename of `argv[0]` before the extension test (`run.bat.` is treated as `run.bat`).
 - Machine-local: `machine.malformed`, `not-absolute`, `duplicate`, `layer-forbidden`, `unknown-pointer`.
 - Task: `task.record`, `outside-root`, `unknown-field`, `forbidden-field`, `source`, `fixed-field`, `evidence`, `value`, `evidence-mismatch`, `cap-exceeded`.
+  - The recorded `base_ref` is checked with `git check-ref-format refs/heads/<name>`, the same form as `branch` and the project base, in every branch mode. A rejected name is `task.record` at `/base_ref`. An unexpected git status is `git.unverifiable` at `/base_ref`. `config.task.base` is unchanged: `base_ref` for `branch_mode: new`, otherwise null.
 - Cross-field: `cross.concurrency`, `bug-prefix`, `base-reuse`, `branch-refused` (detail: `main`, `master`, `head`, `default-branch`, `protected-branch`, `remote-head-default`, `remote-prefix`, `refs-prefix`), `unknown-command`, `scratch-in-root`. `known ids` in `cross.unknown-command` lists only keys that match the ID pattern.
+  - `scratch-in-root` applies the lexical rule first (`detail: null`). When `tasks.root` or `tasks.scratch_dir` crosses a link or junction, it also compares the resolved paths and reports `detail: resolved` if scratch resolves to a location equal to or inside root. A missing descendant is resolved through its deepest existing ancestor. Without a link the lexical rule alone decides. The message shows the configured values, never a host path. A path error on either field suppresses the rule, as before.
 - Selection: `arg.extra-not-allowed`, `arg.empty`, `arg.control-character` (plus the Windows codes above).
 - Warnings (never block): `credential.suspected`, `git.remote-head-unknown`.
 
@@ -114,7 +116,9 @@ Precedence per value: flag, environment, file, default. Values must be absolute 
 - **Git helpers.** The default adapter pins which `git` executable it starts on Windows, but git itself may still resolve its own helper programs.
 - macOS is not supported. Host case-insensitivity for the root comparison is inferred from the path separator, which is right for Windows and Linux only.
 - Credential detection is a heuristic.
-- A path validated here can still change before a consumer uses it; the loader checks once per call.
+- A path validated here can still change before a consumer uses it; the loader checks once per call. Link resolution, including the resolved `scratch-in-root` comparison, is a load-time snapshot: a link created or changed afterwards is not seen.
+- Mounts that `realpath` does not expose (for example bind mounts) are not detected, so a scratch directory that reaches `tasks.root` through one is not flagged.
+- On Windows the listing-based path walk does not resolve 8.3 short names, so a short-name spelling of an existing entry is not matched. This applies to every path field, not only the new checks.
 
 ## Not delivered
 
