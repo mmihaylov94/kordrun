@@ -29,6 +29,10 @@ unless push/PR was also requested. Respect plan-only, local-only and wait-for-re
    Check the audit includes every task prompt, Q/A, plan revision and material decision, plus exact
    initial/resumed handoffs and reports, dispatch outcomes and replacement reasons in the machine records/generated agents/execution.md. Keep exact reports once and link them from review/decision indexes.
    Do not backfill unknown legacy runtime history; record the gap. A message dispatch is not a passed gate.
+   Require the current task/round's final outcome report and hashed outcome record per
+   ${CLAUDE_PLUGIN_ROOT}/docs/OUTCOMES.md. Confirm it covers the current delivered content and names
+   pending gates; append a correction after repairs rather than editing the earlier report. Historical
+   missing reports are not backfilled. This is a workflow gate, not a recorder certification of prose.
    Export the current agent audit with node "${CLAUDE_PLUGIN_ROOT}/tools/workflow/plugin-runtime.mjs" report <task-dir>; review its
    metrics/ snapshot and coverage warnings. An in-session export is provisional. Missing metrics
    must be stated, never fabricated or used to claim zero usage; they do not erase test/review gates.

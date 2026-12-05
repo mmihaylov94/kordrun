@@ -24,3 +24,6 @@ Follow the shorter continuation sequence; a full planner/critic cycle is conditi
 Resume actual worker IDs when available in this parent session, with compact changed-facts handoffs.
 Preserve independent review, required checks, exact prompt/result evidence and delivery gates.
 Read the packaged test, commit and ci guidance when needed. Never merge automatically.
+
+Before returning a completed, blocked or cancelled result, preserve the final outcome report and
+record it as specified in ${CLAUDE_PLUGIN_ROOT}/docs/OUTCOMES.md; link the saved report in the reply.

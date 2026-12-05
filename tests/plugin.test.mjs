@@ -41,7 +41,7 @@ function cli(runtime,root,args,env={}) {
 test('artifact is deterministic, includes portable components and has no audit/service payload',t=>{
   const dir=fixture(t),a=buildPlugin({output:join(dir,'a')}),b=buildPlugin({output:join(dir,'b')});
   assert.equal(a.digest,b.digest);const meta=verifyPlugin(a.destination);
-  for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','skills/follow-up/SKILL.md','docs/FOLLOW_UP.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs']) assert.ok(meta.files[name]);
+  for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','skills/follow-up/SKILL.md','docs/FOLLOW_UP.md','docs/OUTCOMES.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs']) assert.ok(meta.files[name]);
   for(const name of Object.keys(meta.files)) assert.doesNotMatch(name,/(?:docs\/tasks|collector|\.env|settings\.local|\.git\/)/);
   for(const name of ['tools/workflow/config-loader.mjs','tools/workflow/config-schema.mjs','tools/workflow/config-json.mjs','tools/workflow/project-context.mjs','tools/workflow/config-defaults.v1.json','docs/workflow-config/project-config.v1.schema.json','package.json']) assert.ok(meta.files[name],name+' ships with the loader');
   assert.equal(Object.keys(meta.files).some(name=>/kordrun\.config\.json$/.test(name)),false);
@@ -233,4 +233,32 @@ test('follow-up export is isolated from cumulative totals, retains late requests
  assert.throws(()=>exportReport(f.root,f.taskPath,{followUp:'F001',all:true}),/one task/);
  // A historical window refresh cannot discard earlier source event identities.
  assert.throws(()=>exportReport(f.root,f.taskPath,{followUp:'F001',now:time(150)}),/earlier source events/);
+});
+
+
+test('installed runtime preserves exact final outcome evidence in the consuming repository', t => {
+  const dir = fixture(t), root = repository(dir);
+  const built = buildPlugin({ output: join(dir, 'artifact') });
+  const installed = installPlugin(built.destination, join(dir, 'Claude home'));
+  const runtime = join(installed.target, 'tools/workflow/plugin-runtime.mjs');
+  const prompt = join(dir, 'request.md'); writeFileSync(prompt, 'Build an isolated fixture.');
+  let result = cli(runtime, root, ['start', 'outcome', '--prompt-file', prompt]);
+  assert.equal(result.status, 0, result.stderr);
+  const started = JSON.parse(result.stdout), folder = join(root, started.taskPath, 'outcomes');
+  mkdirSync(folder);
+  const exact = '# Final outcome\n\nFixture complete. CI and publication were not run.\n';
+  writeFileSync(join(folder, '001.md'), exact);
+  const input = join(dir, 'outcome.json');
+  writeFileSync(input, JSON.stringify({ type: 'outcome', follow_up_id: null, outcome: 'completed', evidence_path: 'outcomes/001.md' }));
+  result = cli(runtime, root, ['record', started.taskPath, '--input', input, '--adopt-legacy']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(folder, '001.md'), 'utf8'), exact);
+  assert.match(readFileSync(join(root, started.taskPath, 'status.md'), 'utf8'), /outcomes\/001\.md/);
+  const report = JSON.parse(readFileSync(join(root, started.taskPath, 'records/000001.json')));
+  assert.equal(report.event.type, 'outcome');
+  assert.match(report.evidence.sha256, /^[a-f0-9]{64}$/);
+  writeFileSync(join(folder, '001.md'), 'Rewritten report');
+  result = cli(runtime, root, ['resume', started.taskPath]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /changed audit evidence/);
 });

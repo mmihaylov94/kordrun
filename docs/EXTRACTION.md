@@ -12,7 +12,7 @@ copy paths change to support inactive templates. The seven agents, seven skills 
 under templates/dayflow/.claude, so opening Kordrun does not activate Dayflow hooks or Android rules.
 
 The configuration design and examples now belong here. `kordrun.config.json` is the chosen active
-filename. A loader for it now exists ([CONFIG_LOADER.md](CONFIG_LOADER.md)), but no file is activated and no workflow tool consumes it yet. Imported guides are marked as Dayflow references;
+filename. A loader for it now exists ([CONFIG_LOADER.md](CONFIG_LOADER.md)), and plugin task startup/resume now consume it; no project file is activated in this repository yet. Imported guides are marked as Dayflow references;
 historical task links resolve to the pinned Dayflow revision instead of copying those audits.
 
 Dayflow keeps its working tools, templates and collector until step 10 migration passes.

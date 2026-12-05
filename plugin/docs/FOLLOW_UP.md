@@ -64,8 +64,8 @@ Use the parent's common immutable records and increasing dispatch IDs; do not st
 ledger. Keep exact worker prompts/results under `follow-ups/Fnnn/agents/`, plus plans, actual user
 answers, decisions, findings/dispositions, immutable checks/review evidence and documentation results.
 Hash evidence through recorder dispatch/result/delivery references. Keep old evidence unchanged.
-Record follow-up finish (completed, blocked or cancelled) with immutable closure evidence after joining
-workers. Completed means this round finished, not that CI passed, the task was accepted or PR merged.
+Before returning, save and record the final report per [OUTCOMES.md](OUTCOMES.md) under this round's outcomes/ folder. Record follow-up finish (completed, blocked or cancelled) using that same report as
+immutable closure evidence after joining workers; do not duplicate its text into a separate closure file. Completed means this round finished, not that CI passed, the task was accepted or PR merged.
 
 Export both cumulative `report <task-dir>` and `report <task-dir> --follow-up Fnnn` after final worker
 results and telemetry delivery. The latter is a provisional observed time-window breakdown, not exact

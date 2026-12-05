@@ -26,7 +26,9 @@ Claude sessions, user credentials or external registry access. Changes to packag
 preserve the explicit inclusion list and exclude task audits, telemetry, secrets and local state.
 
 Keep prompts, actual answers, decisions and verification in docs/tasks. Do not fabricate agent calls,
-runtime profiles, tokens, independent review or successful checks. Parallel agents are not required
+runtime profiles, tokens, independent review or successful checks. Preserve the final outcome under
+the task or follow-up outcomes/ folder and record its hash using the outcome event (plugin/docs/OUTCOMES.md).
+Later corrections append reports; historical gaps stay visible. This does not certify delivery or CI. Parallel agents are not required
 for ordinary direct work. Follow a full agent workflow only when explicitly invoked.
 
 Inspect changes and stage explicit paths for authorized commits. Never merge automatically.

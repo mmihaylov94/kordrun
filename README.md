@@ -40,6 +40,8 @@ Run `npm run plugin:install`, then start a fresh Claude conversation in the proj
 as one message; Claude can load the explicitly requested skill without a separate command step. See [setup, audit and bootstrap limits](docs/USER_WORKFLOWS.md).
 For review corrections, use `/kordrun:follow-up docs/tasks/<task-id>` with the full prompt in the
 original conversation. It reuses available agents and appends a numbered audit round.
+Each task and follow-up preserves a [final outcome report](plugin/docs/OUTCOMES.md) with an integrity
+hash, including changes, verification, limitations and next steps. This is not a full chat transcript.
 Without `kordrun.config.json` the workflows use `origin`, its default branch and `docs/tasks/`. A committed, valid
 file is enforced for startup and resume, and an invalid one stops the command instead of falling back. No global
 permission changes or npm publication are needed.
