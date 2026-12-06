@@ -1,0 +1,66 @@
+# Isolated rerun of the two timed-out files on snapshot 5989fca3 (coordinator, nothing else running)
+2026-12-06T09:10:21Z
+✖ private archive installs offline without activating hooks or including audit data (1.9988ms)
+✔ artifact is deterministic, includes portable components and has no audit/service payload (558.5321ms)
+✔ artifact identity ignores checkout CRLF differences and installer refuses foreign folders (733.8612ms)
+✔ installed launcher works in a different repository with no copied workflows and trunk default (4957.368ms)
+✔ bug branches, named branch reuse, protected branches, dirty trees and unsupported config are enforced (4630.2953ms)
+✔ global hooks leave unbound and legacy sessions untouched, capture bound profiles and project-local records (3372.0172ms)
+✔ existing collector store registers exact worktree/session and rejects cross-project binding (4763.8995ms)
+✔ symlinked workflow directories are refused before writing (895.4318ms)
+✔ legacy project hooks prevent mixed workflow capture without altering their settings (963.7487ms)
+✔ follow-up preserves parent evidence, sequences rounds and reuses actual worker identity (1276.3163ms)
+✔ follow-up recovery records reconstructed context and prevents false cross-session reuse (1244.6301ms)
+✔ follow-up windows use explicit sessions and event timestamps, never arrival-time or identity guesses (0.4932ms)
+✔ follow-up export is isolated from cumulative totals, retains late requests and refuses missing raw history (1319.8924ms)
+✔ installed runtime preserves exact final outcome evidence in the consuming repository (3192.7529ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 13
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 28194.1956
+
+✖ failing tests:
+
+test at tests\package.test.mjs:10:1
+✖ private archive installs offline without activating hooks or including audit data (1.9988ms)
+  AssertionError [ERR_ASSERTION]: Run package tests through npm test
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/package.test.mjs:11:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+exit=1
+{
+  "before_fingerprint": "5989fca3983007fa04f300894579ee7c11041e0b346d41cde5513db396e4ed9f",
+  "after_fingerprint": "5989fca3983007fa04f300894579ee7c11041e0b346d41cde5513db396e4ed9f",
+  "unchanged": true,
+  "added": [],
+  "removed": [],
+  "changed": []
+}
+cmp=0
+
+# package.test.mjs through npm exec (sets npm_execpath), same snapshot
+2026-12-06T09:11:01Z
+✔ private archive installs offline without activating hooks or including audit data (7712.7413ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7852.5047
+exit=0
+cmp=0

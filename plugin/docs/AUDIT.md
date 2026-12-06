@@ -51,6 +51,10 @@ Preserve every new prompt/result pair, including partial, failed and cancelled a
 
 For replacement, include a nonempty reason, retain the logical worker ID and role, and use the new
 runtime ID or null until known. A resume must supply the previously recorded runtime ID when known.
+A replacement's result must carry its own runtime ID; the recorder keeps the worker's earlier runtime
+IDs and refuses a result or replacement that reuses one (historical records stay readable). The rule
+also covers resumes (a resume or its result may not return to a retired runtime ID) and applies in
+configured and unconfigured tasks.
 
 Run `runtime dispatch-profile` first (WORKFLOW.md, Dispatch profiles) and take `mode` from its output.
 In a configured task a `kordrun:` dispatch must carry its `profile_evidence` verbatim instead of
@@ -292,13 +296,25 @@ unavailable. The cumulative report includes all captured parent task observation
 cumulative reports or present window totals as exact savings. Raw events remain unchanged.
 
 When at least one exported dispatch carries `profile_evidence`, the task and follow-up exports add a
-`dispatches` list to agents.json and a "Dispatch profiles" section to summary.md; other exports are
-unchanged. A follow-up export lists only dispatches recorded inside the round. Each entry joins the
-dispatch to its observed runtime row and shows configured, to-send (runtime-computed) and installed
-definition file values beside hook-sent values, observed models, request effort, stop-hook effort,
-observed requests (not proof of cap enforcement) and the outcome, with sent-vs-prescribed and
-observed-vs-expected comparisons. Resumes share one runtime row. If the task records fail verification,
-the task export omits the section with a note. The CSV, --all and --saved exports are unchanged.
+`dispatches` list and a `dispatch_shared_runtime` list to agents.json and a "Dispatch profiles"
+section to summary.md; other exports are unchanged. A follow-up export lists only dispatches recorded
+inside the round. Each entry shows configured, to-send (runtime-computed) and installed definition
+file values beside hook-sent values, observed models, request effort, stop-hook effort, observed
+requests (not proof of cap enforcement) and the outcome, with sent-vs-prescribed and
+observed-vs-expected comparisons. Telemetry is attributed to a dispatch (`observation_attribution:
+dispatch`) only when it is not a resume and its runtime ID belongs to no other dispatch in the whole
+task, whatever the export scope. A resume is never attributed: it continues an earlier run on the
+same row. An original call and its resumes share one runtime ID (`shared_runtime`): their observed
+values are null (unknown) and their observed comparisons read `unknown (shared runtime telemetry)`,
+while the row's values appear once, counted once, in `dispatch_shared_runtime` and a "Shared runtime
+telemetry" table (an entry for every runtime ID used by several dispatches or by any resume).
+Hook-sent values stay with the single new or replacement dispatch of that ID; with no runtime ID
+they are null (unknown). A resume shows "nothing sent": this follows from the mechanism, because
+SendMessage carries no model or effort parameter; it is not an observation. A dispatch without a
+runtime ID or observed row is `not_joined` (`unknown (no attributable telemetry)`). Telemetry is
+never split by timing, record order or lifecycle counts, and a recorded dispatch or result does not
+establish what ran. If the task records fail verification, the task export omits the section with a
+note. The CSV, --all and --saved exports are unchanged.
 A preserved (immutable, referenced) snapshot keeps the `dispatches` section it was saved with; a new
 export regenerates it from the current verified records.
 

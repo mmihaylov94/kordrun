@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 75,
+  "recorded_at": "2026-12-06T09:11:45.028Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D031",
+    "worker_id": "W-impl-a",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "aa67670503b5bc773",
+    "profile": null,
+    "phase": "F001-repair-1",
+    "group": "F001-G5",
+    "dependencies": [
+      "D030"
+    ],
+    "ownership": [
+      "tools/workflow/task-record.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "follow-ups/F001/agents/031-implementer-a-repair1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/031-implementer-a-repair1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "767ab6d3fffb75e58dd9cda0406da0585ad79f341188bb1a2ac119a2c5b3a301"
+  }
+}

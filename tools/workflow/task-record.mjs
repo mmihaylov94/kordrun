@@ -307,7 +307,11 @@ function stateFor(records) {
       // The anchor is the most recent new/replacement dispatch; a resume never moves it.
       const anchor = event.mode === 'resume' ? prior.anchor
         : { dispatch_id: event.dispatch_id, sequence: record.sequence, profile_evidence: evidence ?? null, legacy_profile: event.profile ?? null };
-      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor };
+      // Runtime IDs retired by replacements accumulate; a resume or a result never clears them. Replay never rejects on them
+      // (historical records stay readable); new events are checked in enforceRuntimeIdentity.
+      const retired = [...(prior?.retired_runtime_ids ?? [])];
+      if (event.mode === 'replacement' && prior.runtime_id !== null && !retired.includes(prior.runtime_id)) retired.push(prior.runtime_id);
+      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor, retired_runtime_ids: retired };
       state.workers.set(event.worker_id, worker);
       state.dispatches.set(event.dispatch_id, { event, result: null });
       state.delivery = null;
@@ -437,7 +441,8 @@ export function workerState(records) {
   const workers = {};
   for (const [workerId, worker] of state.workers) {
     workers[workerId] = { role: worker.role, runtime_id: worker.runtime_id, active: worker.active, outcome: worker.outcome, runtime_session_id: worker.runtime_session_id,
-      anchor: worker.anchor ? { dispatch_id: worker.anchor.dispatch_id, sequence: worker.anchor.sequence,
+      retired_runtime_ids: [...worker.retired_runtime_ids],
+      anchor:worker.anchor ? { dispatch_id: worker.anchor.dispatch_id, sequence: worker.anchor.sequence,
         profile_evidence: worker.anchor.profile_evidence ? structuredClone(worker.anchor.profile_evidence) : null,
         legacy_profile: worker.anchor.legacy_profile ? { ...worker.anchor.legacy_profile } : null } : null };
   }
@@ -445,6 +450,33 @@ export function workerState(records) {
   return { workers,
     reuse_context: { follow_up_id: state.active_follow_up?.id ?? null, session_id: context?.session_id ?? null, context_mode: context?.context_mode ?? null },
     config_records: [...state.config_records], latest_config_record: state.config_records.at(-1) ?? null };
+}
+/**
+ * New-event-only runtime identity check (configured and unconfigured tasks; never applied to historical records): a runtime ID
+ * retired by an earlier replacement of the same worker may not be supplied by a later replacement or resume dispatch, or by a result.
+ */
+function enforceRuntimeIdentity(records, event) {
+  if (!['dispatch', 'result'].includes(event.type) || event.runtime_id === null) return;
+  const state = stateFor(records);
+  if (event.type === 'dispatch') {
+    const prior = state.workers.get(event.worker_id);
+    // Every non-new dispatch (replacement and resume). The current ID is exempt: the replay reports a replacement reusing it
+    // ('A replacement must not reuse the previous runtime ID.'), and a resume of it only continues a pre-fix stored history.
+    if (event.mode !== 'new' && prior && !state.dispatches.has(event.dispatch_id) && event.runtime_id !== prior.runtime_id &&
+        prior.retired_runtime_ids.includes(event.runtime_id)) {
+      throw new Error(event.mode === 'resume'
+        ? 'A resume must not reuse a previous runtime ID of ' + event.worker_id + ' (' + event.runtime_id + '); a replaced runtime is not resumable.'
+        : 'A replacement must not reuse a previous runtime ID of ' + event.worker_id + ' (' + event.runtime_id + '); record the replacement\'s own runtime ID.');
+    }
+    return;
+  }
+  const dispatch = state.dispatches.get(event.dispatch_id);
+  if (!dispatch || dispatch.result) return; // the replay reports the existing error
+  const worker = state.workers.get(dispatch.event.worker_id);
+  if (event.runtime_id !== worker.runtime_id && worker.retired_runtime_ids.includes(event.runtime_id)) {
+    throw new Error('A ' + (dispatch.event.mode === 'replacement' ? 'replacement ' : '') + 'result must not reuse a previous runtime ID of ' + worker.worker_id +
+      ' (' + event.runtime_id + '); record the replacement\'s own runtime ID.');
+  }
 }
 const PROFILE_ROLE = new RegExp('^kordrun:(' + PROFILE_ROLES.join('|') + ')$');
 /**
@@ -630,6 +662,7 @@ export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRo
   if (event.type === 'delivery' && !Object.hasOwn(event, 'open_items')) {
     throw new Error('New delivery records require explicit open_items; use [] only when no gates remain.');
   }
+  enforceRuntimeIdentity(records, event);
   if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles);
   const record = { schema_version: 1, sequence: records.length + 1, recorded_at: new Date().toISOString(), event, evidence: evidence(task, event) };
   stateFor([...records, record]);

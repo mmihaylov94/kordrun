@@ -1,0 +1,415 @@
+# F001 reproduction (coordinator rerun on unchanged production code)
+# git diff --stat tools/ plugin/ (expected empty):
+# HEAD 793c6ae0903556acc312dfd43a148b17364f39c9; node v26.13.1; 2026-12-06T08:11:46Z
+# command: node --test tests/profile-record.test.mjs tests/profile-report.test.mjs
+✔ REC (fixture) a runtime-computed dispatch is stored verbatim; the stored shape keeps requested, in_effect and the config record (10707.9851ms)
+✔ REC (fixture) a dispatch keeps its original config_record after a later resolution, and the task still verifies and renders (13949.8692ms)
+▶ REC (fixture) the recorder rejects a blocked role, a stale config_record, a mismatched fragment and a mode mismatch
+  ✔ a role blocked by its profile (8820.7883ms)
+  ✔ installed definitions that changed between dispatch-profile and record (7936.141ms)
+  ✔ a fragment naming an older configuration record than the latest (10728.6095ms)
+  ✔ a fragment that differs from the recomputation, or is malformed (16462.2716ms)
+  ✔ a mode that does not match the runtime decision (14924.4846ms)
+✔ REC (fixture) the recorder rejects a blocked role, a stale config_record, a mismatched fragment and a mode mismatch (58874.1274ms)
+✔ REC (fixture) a replacement made for another reason is accepted with the fresh fragment; a resume fragment is not accepted as a replacement (11770.4141ms)
+▶ REC (fixture) profile and profile_evidence together, and evidence on unconfigured tasks or non-kordrun roles, are rejected
+  ✔ profile together with profile_evidence (5901.6377ms)
+  ✔ a non-kordrun role in a configured task (6466.2948ms)
+  ✔ an unconfigured task (7425.8269ms)
+✔ REC (fixture) profile and profile_evidence together, and evidence on unconfigured tasks or non-kordrun roles, are rejected (19794.6283ms)
+▶ REC (fixture) a configured kordrun dispatch without profile_evidence is rejected; missing installed definitions are refused
+  ✔ through the runtime: no profile_evidence (5746.6863ms)
+  ✔ library and direct CLI without installedProfiles (5600.2956ms)
+✔ REC (fixture) a configured kordrun dispatch without profile_evidence is rejected; missing installed definitions are refused (11347.5059ms)
+▶ REC (fixture) stored-mode checks are structural: a tampered config_record or resume anchor is reported on replay
+  ✔ a config_record that is not the latest preceding resolution (12880.526ms)
+  ✔ a resume that does not name its anchor (16379.6513ms)
+  ✔ an untouched task replays (11223.109ms)
+✔ REC (fixture) stored-mode checks are structural: a tampered config_record or resume anchor is reported on replay (40484.0412ms)
+✔ REC (fixture) a configured task with a legacy profile dispatch after config-resolution still renders, reports and verifies (AC21) (14234.5103ms)
+✔ REC (fixture) the recorder never re-checks historical records: a profile_evidence dispatch stays valid after the installed definition changes (11690.1132ms)
+✔ VIEW (fixture) the ledger and status show configuration, to-send values, installed definition values, warnings, anchors and replacement reasons (30736.4905ms)
+✔ VIEW (fixture) an unconfigured task renders exactly the previous ledger caveat and worker table (6077.8638ms)
+▶ REC (fixture) a required replacement records the generated reason verbatim; a replacement chosen for another reason keeps free text (D-19)
+  ✔ replacement-required: a different reason is rejected, the generated reason is accepted (25611.498ms)
+  ✔ decision resume: a replacement for another reason accepts free text (14655.3293ms)
+✔ REC (fixture) a required replacement records the generated reason verbatim; a replacement chosen for another reason keeps free text (D-19) (40267.6044ms)
+✔ REC (fixture) a duplicate dispatch ID and mode new for an existing worker report the structural error, not a profile mismatch (D-21) (9306.1492ms)
+✖ F001 F1 (fixture) a replacement result carrying the previous runtime ID is rejected and the records, status and ledger are byte-identical (14833.1883ms)
+✔ F001 F1 (fixture) a corrected replacement result with its own runtime ID is recorded, the worker ID stays, and resumes follow the new ID only (16840.1668ms)
+▶ F001 F1 (fixture) every runtime ID retired by earlier replacements stays refused for later replacement results and dispatches
+  ✖ a second replacement result may not name the first or the second runtime ID, and the third is accepted (18624.3428ms)
+  ✖ a second replacement dispatch may not supply any retired runtime ID (22057.6527ms)
+✖ F001 F1 (fixture) every runtime ID retired by earlier replacements stays refused for later replacement results and dispatches (40682.5992ms)
+✔ F001 F1 (fixture) a stored record set where a replacement result reused the old runtime ID is still read, rendered and reported (14954.8013ms)
+✔ REPORT (fixture) aggregate, CSV and Markdown of a report without dispatches are byte-identical to the pre-task output (pinned report_id) (11.4793ms)
+▶ REPORT (fixture) unconfigured and legacy-only exports have no dispatches, no section and the previous top-level keys
+  ✔ unconfigured task with a legacy profile dispatch (3016.1655ms)
+  ✔ a configured task whose dispatches are all legacy records (4015.0939ms)
+✔ REPORT (fixture) unconfigured and legacy-only exports have no dispatches, no section and the previous top-level keys (7032.2237ms)
+✔ REPORT (fixture) a configured export carries a dispatches array and a Dispatch profiles section; requests are labelled as not proof of cap enforcement (4968.5352ms)
+✔ REPORT (fixture) configured, to-send, installed-definition and sent values are separate columns with the mechanism named (0.6768ms)
+✔ REPORT (fixture) sent, observed-model and effort comparisons follow the stated rules and never invent a difference (0.5032ms)
+✔ REPORT (fixture) a sent model on a definition-supplied dispatch, and an exact full-ID mismatch, are flagged (5277.0633ms)
+✔ REPORT (fixture) missing telemetry is "not observed", never a pass or a failure (4612.9897ms)
+✔ REPORT (fixture) a resume shares its worker row: nothing sent, in effect from the anchor, and the sharing is noted without splitting observations (0.6074ms)
+✔ REPORT (fixture) a partial result is reported as partial with the hooks caveat, and the outcome is the recorded one (0.4041ms)
+✔ REPORT (fixture) the hook-time configured values note appears only when they differ from the recorded configuration (0.3578ms)
+✔ REPORT (fixture) warnings, replacement reasons and profile changes are carried into the report (6158.0592ms)
+✔ REPORT (fixture) a follow-up export covers only the dispatches recorded between that round's start and finish (5427.8272ms)
+✔ REPORT (fixture) a round without a profile_evidence dispatch has no section even in a configured task (5090.823ms)
+✔ REPORT (fixture) the section is regenerated from the current records on every export and never merged from a saved snapshot (5037.307ms)
+✔ REPORT (fixture) saved-snapshot aggregation and CSV ignore dispatches; snapshots from before this change still load (5089.5541ms)
+✔ REPORT (fixture) records that fail verification degrade the export with a note; follow-up exports still fail (4634.3052ms)
+✔ REPORT (fixture) the runtime report command writes the section for a configured task (5012.8194ms)
+✖ F001 F2 (a) (fixture) a recorded resume that never ran does not inherit the original call's model, effort or requests (JSON and Markdown) (4322.6605ms)
+✖ F001 F2 (b) (fixture) a completed resume with telemetry only for the original call shows unknown observations and comparisons, never an effort match (4464.9513ms)
+✖ F001 F2 (c) (fixture) a call whose runtime ID belongs to one dispatch keeps its observations, comparisons and hook values (4128.9007ms)
+✖ F001 F2 (d) (fixture) shared request counts are reported once: the attributable dispatch counts plus the shared counts equal the agent-row total (4640.8873ms)
+▶ F001 F2 (e) (fixture) a follow-up export of a resume whose runtime ID an earlier dispatch also used treats it as shared, with or without in-window telemetry
+  ✖ no telemetry inside the window (6722.2762ms)
+  ✖ telemetry for the shared runtime ID inside the window (4507.2749ms)
+✖ F001 F2 (e) (fixture) a follow-up export of a resume whose runtime ID an earlier dispatch also used treats it as shared, with or without in-window telemetry (11230.3718ms)
+✖ F001 F2 (f) (fixture) when several new or replacement dispatches share one runtime ID (historical data), the hook-sent values are unknown as well (6018.0119ms)
+✖ F001 F2 (g) (fixture) a dispatch without a runtime ID or without an observed row has unknown observations and keeps its join notes (4598.2567ms)
+ℹ tests 62
+ℹ suites 0
+ℹ pass 49
+ℹ fail 13
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 366805.6116
+
+✖ failing tests:
+
+test at tests\profile-record.test.mjs:522:1
+✖ F001 F1 (fixture) a replacement result carrying the previous runtime ID is rejected and the records, status and ledger are byte-identical (14833.1883ms)
+  AssertionError [ERR_ASSERTION]: record unexpectedly succeeded:
+  Recorded audit views: work/audit/2026-12-06-profiles
+  
+  
+      at Object.reject (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:97:14)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:528:22)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 0,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-record.test.mjs:569:11
+✖ a second replacement result may not name the first or the second runtime ID, and the third is accepted (18624.3428ms)
+  AssertionError [ERR_ASSERTION]: record unexpectedly succeeded:
+  Recorded audit views: work/audit/2026-12-06-profiles
+  
+  
+      at Object.reject (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:97:14)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:575:9)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:569:11)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 0,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-record.test.mjs:580:11
+✖ a second replacement dispatch may not supply any retired runtime ID (22057.6527ms)
+  AssertionError [ERR_ASSERTION]: record unexpectedly succeeded:
+  Recorded audit views: work/audit/2026-12-06-profiles
+  
+  
+      at Object.reject (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:97:14)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:585:9)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-record.test.mjs:580:11)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: 0,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:543:1
+✖ F001 F2 (a) (fixture) a recorded resume that never ran does not inherit the original call's model, effort or requests (JSON and Markdown) (4322.6605ms)
+  AssertionError [ERR_ASSERTION]: D002: null means unknown, an empty array would mean joined but nothing seen
+  + actual - expected
+  
+    {
+  +   models: [
+  +     'claude-sonnet-5-5'
+  +   ],
+  +   request_efforts: [
+  +     'low'
+  +   ],
+  +   requests: 2,
+  +   stop_hook_efforts: [
+  +     'medium'
+  +   ]
+  -   models: null,
+  -   request_efforts: null,
+  -   requests: null,
+  -   stop_hook_efforts: null
+    }
+  
+      at assertUnattributed (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:536:10)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:549:3)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { models: [ 'claude-sonnet-5-5' ], request_efforts: [ 'low' ], stop_hook_efforts: [ 'medium' ], requests: 2 },
+    expected: { models: null, request_efforts: null, stop_hook_efforts: null, requests: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:578:1
+✖ F001 F2 (b) (fixture) a completed resume with telemetry only for the original call shows unknown observations and comparisons, never an effort match (4464.9513ms)
+  AssertionError [ERR_ASSERTION]: D002: null means unknown, an empty array would mean joined but nothing seen
+  + actual - expected
+  
+    {
+  +   models: [
+  +     'claude-sonnet-5-5'
+  +   ],
+  +   request_efforts: [
+  +     'low'
+  +   ],
+  +   requests: 2,
+  +   stop_hook_efforts: [
+  +     'medium'
+  +   ]
+  -   models: null,
+  -   request_efforts: null,
+  -   requests: null,
+  -   stop_hook_efforts: null
+    }
+  
+      at assertUnattributed (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:536:10)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:583:3)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { models: [ 'claude-sonnet-5-5' ], request_efforts: [ 'low' ], stop_hook_efforts: [ 'medium' ], requests: 2 },
+    expected: { models: null, request_efforts: null, stop_hook_efforts: null, requests: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:602:1
+✖ F001 F2 (c) (fixture) a call whose runtime ID belongs to one dispatch keeps its observations, comparisons and hook values (4128.9007ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + undefined
+  - 'dispatch'
+  
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:611:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: 'dispatch',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:625:1
+✖ F001 F2 (d) (fixture) shared request counts are reported once: the attributable dispatch counts plus the shared counts equal the agent-row total (4640.8873ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + undefined
+  - 'dispatch'
+  
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:642:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: 'dispatch',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:685:11
+✖ no telemetry inside the window (6722.2762ms)
+  AssertionError [ERR_ASSERTION]: D002: null means unknown, an empty array would mean joined but nothing seen
+  + actual - expected
+  
+    {
+  +   models: [],
+  +   request_efforts: [],
+  -   models: null,
+  -   request_efforts: null,
+      requests: null,
+  +   stop_hook_efforts: []
+  -   stop_hook_efforts: null
+    }
+  
+      at assertUnattributed (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:536:10)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:688:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:685:11)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { models: [], request_efforts: [], stop_hook_efforts: [], requests: null },
+    expected: { models: null, request_efforts: null, stop_hook_efforts: null, requests: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:691:11
+✖ telemetry for the shared runtime ID inside the window (4507.2749ms)
+  AssertionError [ERR_ASSERTION]: D002: null means unknown, an empty array would mean joined but nothing seen
+  + actual - expected
+  
+    {
+  +   models: [
+  +     'claude-sonnet-5-5'
+  +   ],
+  +   request_efforts: [
+  +     'low'
+  +   ],
+  +   requests: 1,
+  +   stop_hook_efforts: []
+  -   models: null,
+  -   request_efforts: null,
+  -   requests: null,
+  -   stop_hook_efforts: null
+    }
+  
+      at assertUnattributed (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:536:10)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:694:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:691:11)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { models: [ 'claude-sonnet-5-5' ], request_efforts: [ 'low' ], stop_hook_efforts: [], requests: 1 },
+    expected: { models: null, request_efforts: null, stop_hook_efforts: null, requests: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:708:1
+✖ F001 F2 (f) (fixture) when several new or replacement dispatches share one runtime ID (historical data), the hook-sent values are unknown as well (6018.0119ms)
+  AssertionError [ERR_ASSERTION]: D001: null means unknown, an empty array would mean joined but nothing seen
+  + actual - expected
+  
+    {
+  +   models: [
+  +     'claude-sonnet-5-5'
+  +   ],
+  +   request_efforts: [
+  +     'low'
+  +   ],
+  +   requests: 2,
+  +   stop_hook_efforts: [
+  +     'medium'
+  +   ]
+  -   models: null,
+  -   request_efforts: null,
+  -   requests: null,
+  -   stop_hook_efforts: null
+    }
+  
+      at assertUnattributed (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:536:10)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:728:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { models: [ 'claude-sonnet-5-5' ], request_efforts: [ 'low' ], stop_hook_efforts: [ 'medium' ], requests: 2 },
+    expected: { models: null, request_efforts: null, stop_hook_efforts: null, requests: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\profile-report.test.mjs:738:1
+✖ F001 F2 (g) (fixture) a dispatch without a runtime ID or without an observed row has unknown observations and keeps its join notes (4598.2567ms)
+  AssertionError [ERR_ASSERTION]: D001: null means unknown, an empty array would mean joined but nothing seen
+  + actual - expected
+  
+    {
+  +   models: [],
+  +   request_efforts: [],
+  -   models: null,
+  -   request_efforts: null,
+      requests: null,
+  +   stop_hook_efforts: []
+  -   stop_hook_efforts: null
+    }
+  
+      at assertUnattributed (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:536:10)
+      at TestContext.<anonymous> (file:///C:/Users/mmiha/Programming/kordrun/tests/profile-report.test.mjs:750:5)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { models: [], request_efforts: [], stop_hook_efforts: [], requests: null },
+    expected: { models: null, request_efforts: null, stop_hook_efforts: null, requests: null },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+exit=1

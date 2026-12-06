@@ -489,3 +489,160 @@ test('REC (fixture) a duplicate dispatch ID and mode new for an existing worker 
   const again = h.reject(h.eventFor(fresh, 'D002', 'W-plan'), /Invalid worker creation\/resume\/replacement/);
   assert.doesNotMatch(again.out, /differs from the runtime-computed|does not match the runtime decision/);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// F001 F1: a replacement result must not reuse a runtime ID the worker has already retired
+
+const RETIRED = /(?:previous|retired|earlier|prior)[^.\n]*runtime ID|runtime ID[^.\n]*(?:previous|retired|earlier|prior|reuse)/i;
+const PLANNER_EFFORT = effort => mergeConfig(PROFILE_CONFIG, { agents: { profiles: { planner: { effort } } } });
+
+/**
+ * A real configuration change then `resume`, so dispatch-profile answers replacement-required; the replacement is recorded
+ * exactly as the runtime printed it (runtime ID not yet known). Returns the harness, the replacement ID and the result input.
+ */
+function replacedPlanner(t, { finishFirst = 'agent-plan-1' } = {}) {
+  const h = harness(t);
+  h.start();
+  h.dispatch('D001', 'W-plan', 'planner');
+  h.finish('D001', finishFirst);
+  h.p.commitConfig(PLANNER_EFFORT('xhigh'));
+  h.resume();
+  const required = h.dp('planner', 'W-plan').out;
+  assert.equal(required.decision, 'replacement-required');
+  assert.ok(!required.runtime_id, 'a replacement carries no runtime ID until the result');
+  h.dispatch('D002', 'W-plan', 'planner', { out: required });
+  assert.equal(dispatchRecords(h.p, h.taskPath)[1].runtime_id, null);
+  return h;
+}
+const resultEvent = (h, id, runtimeId, outcome = 'completed') => {
+  h.p.write(`${h.taskPath}/agents/${id}-result.md`, 'Result.\n');
+  return { type: 'result', dispatch_id: id, outcome, result_path: `agents/${id}-result.md`, ...(runtimeId ? { runtime_id: runtimeId } : {}) };
+};
+
+test('F001 F1 (fixture) a replacement result carrying the previous runtime ID is rejected and the records, status and ledger are byte-identical', t => {
+  const h = replacedPlanner(t);
+  const event = resultEvent(h, 'D002', 'agent-plan-1');
+  const status = h.read('status.md'), ledger = h.read('agents/execution.md');
+  const recordCount = h.p.records(h.taskPath).length;
+  // reject() proves the old ID is refused and that not one byte below the task directory changed.
+  const rejected = h.reject(event, RETIRED);
+  assert.match(rejected.out, /runtime ID/i);
+  assert.equal(h.p.records(h.taskPath).length, recordCount, 'no record file was appended');
+  assert.equal(h.read('status.md'), status);
+  assert.equal(h.read('agents/execution.md'), ledger);
+  // The replacement is still unfinished and its runtime identity still unknown.
+  const worker = workerState(readTaskRecords(h.p.root, h.taskPath, { tasksRoot: TASKS_ROOT })).workers['W-plan'];
+  assert.deepEqual([worker.active, worker.runtime_id, worker.outcome], [true, null, null]);
+});
+
+test('F001 F1 (fixture) a corrected replacement result with its own runtime ID is recorded, the worker ID stays, and resumes follow the new ID only', t => {
+  const h = replacedPlanner(t);
+  h.finish('D002', 'agent-plan-2');
+  const records = readTaskRecords(h.p.root, h.taskPath, { tasksRoot: TASKS_ROOT });
+  const results = records.filter(record => record.event.type === 'result').map(record => [record.event.dispatch_id, record.event.runtime_id]);
+  assert.deepEqual(results, [['D001', 'agent-plan-1'], ['D002', 'agent-plan-2']]);
+  const worker = workerState(records).workers['W-plan'];
+  assert.deepEqual([worker.role, worker.runtime_id, worker.active, worker.outcome], ['kordrun:planner', 'agent-plan-2', false, 'completed']);
+  assert.match(h.read('status.md'), /\| W-plan \| kordrun:planner \| agent-plan-2 \|/);
+
+  // A legitimate resume names the replacement's own ID, as before.
+  const resume = h.dp('planner', 'W-plan').out;
+  assert.equal(resume.decision, 'resume');
+  assert.equal(resume.runtime_id, 'agent-plan-2');
+  // ... and the retired ID is refused for the resume dispatch and for its result.
+  h.reject(h.eventFor({ ...resume, runtime_id: 'agent-plan-1' }, 'D003', 'W-plan'), /runtime ID/i);
+  h.dispatch('D003', 'W-plan', 'planner', { out: resume });
+  assert.equal(dispatchRecords(h.p, h.taskPath)[2].runtime_id, 'agent-plan-2');
+  h.reject(resultEvent(h, 'D003', 'agent-plan-1'), /runtime ID/i);
+  h.finish('D003', 'agent-plan-2');
+  assert.equal(workerState(readTaskRecords(h.p.root, h.taskPath, { tasksRoot: TASKS_ROOT })).workers['W-plan'].runtime_id, 'agent-plan-2');
+});
+
+test('F001 F1 (fixture) every runtime ID retired by earlier replacements stays refused for later replacement results and dispatches', async t => {
+  const second = sub => {
+    const h = replacedPlanner(sub);
+    h.finish('D002', 'agent-plan-2');
+    h.p.commitConfig(PLANNER_EFFORT('high'));
+    h.resume();
+    return h;
+  };
+  await t.test('a second replacement result may not name the first or the second runtime ID, and the third is accepted', sub => {
+    const h = second(sub);
+    const required = h.dp('planner', 'W-plan').out;
+    assert.equal(required.decision, 'replacement-required');
+    h.dispatch('D003', 'W-plan', 'planner', { out: required });
+    for (const retired of ['agent-plan-2', 'agent-plan-1']) {
+      h.reject(resultEvent(h, 'D003', retired), RETIRED);
+    }
+    h.finish('D003', 'agent-plan-3');
+    assert.equal(workerState(readTaskRecords(h.p.root, h.taskPath, { tasksRoot: TASKS_ROOT })).workers['W-plan'].runtime_id, 'agent-plan-3');
+  });
+  await t.test('a second replacement dispatch may not supply any retired runtime ID', sub => {
+    const h = second(sub);
+    const required = h.dp('planner', 'W-plan').out;
+    assert.equal(required.decision, 'replacement-required');
+    for (const retired of ['agent-plan-2', 'agent-plan-1']) {
+      h.reject(h.eventFor(required, 'D003', 'W-plan', { runtime_id: retired }), /runtime ID/i);
+    }
+    h.dispatch('D003', 'W-plan', 'planner', { out: required });
+  });
+});
+
+test('F001 F1 (fixture) a stored record set where a replacement result reused the old runtime ID is still read, rendered and reported', t => {
+  const h = replacedPlanner(t);
+  h.finish('D002', 'agent-plan-2');
+  // Rewrite the stored D002 result to the shape recorded before this fix: the replacement result carries the old runtime ID.
+  const sequence = h.p.records(h.taskPath).find(record => record.event.type === 'result' && record.event.dispatch_id === 'D002').sequence;
+  const file = join(h.p.root, h.taskPath, 'records', String(sequence).padStart(6, '0') + '.json');
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  stored.event.runtime_id = 'agent-plan-1';
+  writeFileSync(file, JSON.stringify(stored, null, 2) + '\n');
+
+  h.ok(['record', h.taskPath, '--render']);
+  const records = readTaskRecords(h.p.root, h.taskPath, { tasksRoot: TASKS_ROOT });
+  assert.deepEqual(records.filter(record => record.event.type === 'result').map(record => record.event.runtime_id), ['agent-plan-1', 'agent-plan-1']);
+  assert.match(h.read('agents/execution.md'), /D002/);
+  assert.match(h.read('status.md'), /\| W-plan \| kordrun:planner \| agent-plan-1 \|/);
+  const worker = workerState(records).workers['W-plan'];
+  assert.deepEqual([worker.active, worker.outcome], [false, 'completed']);
+  h.ok(['report', h.taskPath]);
+  const decision = h.dp('planner', 'W-plan');
+  assert.ok(decision.out, 'dispatch-profile still evaluates the historical task:\n' + decision.raw);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// F001 repair round 1, m1: a resume must not reinstate a retired runtime ID (paths enforceProfile does not cover)
+
+test('F001 R1 m1 (fixture) a resume naming a runtime ID retired by a replacement whose result had no ID is rejected untouched; a fresh ID is accepted', async t => {
+  const ROLE = 'reviewer-x'; // not kordrun:, so no profile evidence is involved
+  const scenario = (sub, { bootstrap }) => {
+    const h = harness(sub, { bootstrap });
+    h.start(bootstrap ? 'historic' : 'profiles');
+    const adopt = bootstrap;
+    const tasksRoot = bootstrap ? 'docs/tasks' : TASKS_ROOT;
+    const free = (mode, extra = {}) => ({ mode, agent_type: ROLE, profile_evidence: null, ...extra });
+    h.dispatch('D001', 'W1', 'planner', { out: free('new'), adopt });
+    h.finish('D001', 'agent-A');
+    h.dispatch('D002', 'W1', 'planner', { out: free('replacement', { reason: 'a fresh worker was requested' }), adopt });
+    assert.equal(dispatchRecords(h.p, h.taskPath)[1].runtime_id, null, 'the replacement carries no runtime ID yet');
+    h.finish('D002', null); // the replacement's result did not report a runtime ID either
+    const worker = () => workerState(readTaskRecords(h.p.root, h.taskPath, { tasksRoot })).workers.W1;
+    assert.equal(worker().runtime_id, null, 'the worker has no known runtime ID: the replay resume check does not apply');
+    return { h, adopt, free, worker };
+  };
+  for (const [name, bootstrap] of [['a configured task, non-kordrun role', false], ['an unconfigured task', true]]) {
+    await t.test(name, sub => {
+      const { h, adopt, free, worker } = scenario(sub, { bootstrap });
+      // The retired ID: rejected before anything is written (reject() compares every byte below the task directory).
+      const rejected = h.reject(h.eventFor(free('resume', { runtime_id: 'agent-A' }), 'D003', 'W1'), /runtime ID/i, { adopt });
+      assert.match(rejected.out, RETIRED);
+      assert.ok(worker().retired_runtime_ids.includes('agent-A'), JSON.stringify(worker().retired_runtime_ids));
+      // A resume naming a fresh ID is accepted, and its result with the same ID too; the old ID stays refused for the result.
+      h.dispatch('D003', 'W1', 'planner', { out: free('resume', { runtime_id: 'agent-B' }), adopt });
+      h.reject(resultEvent(h, 'D003', 'agent-A'), /runtime ID/i, { adopt });
+      h.finish('D003', 'agent-B');
+      assert.equal(worker().runtime_id, 'agent-B');
+      assert.ok(worker().retired_runtime_ids.includes('agent-A'));
+    });
+  }
+});

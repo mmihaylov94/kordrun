@@ -1,0 +1,89 @@
+# Repair round 1 scoped run (coordinator, sole runner; all writers joined)
+2026-12-06T09:13:52Z
+## node --test tests/profile-record.test.mjs tests/profile-report.test.mjs
+✔ REC (fixture) a runtime-computed dispatch is stored verbatim; the stored shape keeps requested, in_effect and the config record (12840.076ms)
+✔ REC (fixture) a dispatch keeps its original config_record after a later resolution, and the task still verifies and renders (13507.1418ms)
+▶ REC (fixture) the recorder rejects a blocked role, a stale config_record, a mismatched fragment and a mode mismatch
+  ✔ a role blocked by its profile (8453.1619ms)
+  ✔ installed definitions that changed between dispatch-profile and record (8097.2262ms)
+  ✔ a fragment naming an older configuration record than the latest (30448.5387ms)
+  ✔ a fragment that differs from the recomputation, or is malformed (37408.9421ms)
+  ✔ a mode that does not match the runtime decision (20440.9006ms)
+✔ REC (fixture) the recorder rejects a blocked role, a stale config_record, a mismatched fragment and a mode mismatch (104851.3937ms)
+✔ REC (fixture) a replacement made for another reason is accepted with the fresh fragment; a resume fragment is not accepted as a replacement (21046.8179ms)
+▶ REC (fixture) profile and profile_evidence together, and evidence on unconfigured tasks or non-kordrun roles, are rejected
+  ✔ profile together with profile_evidence (8561.3621ms)
+  ✔ a non-kordrun role in a configured task (27925.6989ms)
+  ✔ an unconfigured task (21375.2191ms)
+✔ REC (fixture) profile and profile_evidence together, and evidence on unconfigured tasks or non-kordrun roles, are rejected (57865.6942ms)
+▶ REC (fixture) a configured kordrun dispatch without profile_evidence is rejected; missing installed definitions are refused
+  ✔ through the runtime: no profile_evidence (10522.4347ms)
+  ✔ library and direct CLI without installedProfiles (10414.9307ms)
+✔ REC (fixture) a configured kordrun dispatch without profile_evidence is rejected; missing installed definitions are refused (20938.2425ms)
+▶ REC (fixture) stored-mode checks are structural: a tampered config_record or resume anchor is reported on replay
+  ✔ a config_record that is not the latest preceding resolution (17063.3155ms)
+  ✔ a resume that does not name its anchor (15251.628ms)
+  ✔ an untouched task replays (12037.6767ms)
+✔ REC (fixture) stored-mode checks are structural: a tampered config_record or resume anchor is reported on replay (44353.5541ms)
+✔ REC (fixture) a configured task with a legacy profile dispatch after config-resolution still renders, reports and verifies (AC21) (13034.7676ms)
+✔ REC (fixture) the recorder never re-checks historical records: a profile_evidence dispatch stays valid after the installed definition changes (11511.0401ms)
+✔ VIEW (fixture) the ledger and status show configuration, to-send values, installed definition values, warnings, anchors and replacement reasons (16537.0221ms)
+✔ VIEW (fixture) an unconfigured task renders exactly the previous ledger caveat and worker table (3472.7289ms)
+▶ REC (fixture) a required replacement records the generated reason verbatim; a replacement chosen for another reason keeps free text (D-19)
+  ✔ replacement-required: a different reason is rejected, the generated reason is accepted (14080.8442ms)
+  ✔ decision resume: a replacement for another reason accepts free text (62255.0768ms)
+✔ REC (fixture) a required replacement records the generated reason verbatim; a replacement chosen for another reason keeps free text (D-19) (76336.6169ms)
+✔ REC (fixture) a duplicate dispatch ID and mode new for an existing worker report the structural error, not a profile mismatch (D-21) (82489.4073ms)
+✔ F001 F1 (fixture) a replacement result carrying the previous runtime ID is rejected and the records, status and ledger are byte-identical (43867.9769ms)
+✔ F001 F1 (fixture) a corrected replacement result with its own runtime ID is recorded, the worker ID stays, and resumes follow the new ID only (50131.9978ms)
+▶ F001 F1 (fixture) every runtime ID retired by earlier replacements stays refused for later replacement results and dispatches
+  ✔ a second replacement result may not name the first or the second runtime ID, and the third is accepted (52859.1635ms)
+  ✔ a second replacement dispatch may not supply any retired runtime ID (23580.643ms)
+✔ F001 F1 (fixture) every runtime ID retired by earlier replacements stays refused for later replacement results and dispatches (76440.5277ms)
+✔ F001 F1 (fixture) a stored record set where a replacement result reused the old runtime ID is still read, rendered and reported (12828.9733ms)
+▶ F001 R1 m1 (fixture) a resume naming a runtime ID retired by a replacement whose result had no ID is rejected untouched; a fresh ID is accepted
+  ✔ a configured task, non-kordrun role (11604.4747ms)
+  ✔ an unconfigured task (8357.3469ms)
+✔ F001 R1 m1 (fixture) a resume naming a runtime ID retired by a replacement whose result had no ID is rejected untouched; a fresh ID is accepted (19962.5784ms)
+✔ REPORT (fixture) aggregate, CSV and Markdown of a report without dispatches are byte-identical to the pre-task output (pinned report_id) (13.9729ms)
+▶ REPORT (fixture) unconfigured and legacy-only exports have no dispatches, no section and the previous top-level keys
+  ✔ unconfigured task with a legacy profile dispatch (3632.0437ms)
+  ✔ a configured task whose dispatches are all legacy records (5325.3338ms)
+✔ REPORT (fixture) unconfigured and legacy-only exports have no dispatches, no section and the previous top-level keys (8958.4355ms)
+✔ REPORT (fixture) a configured export carries a dispatches array and a Dispatch profiles section; requests are labelled as not proof of cap enforcement (5411.7487ms)
+✔ REPORT (fixture) configured, to-send, installed-definition and sent values are separate columns with the mechanism named (0.8763ms)
+✔ REPORT (fixture) sent, observed-model and effort comparisons follow the stated rules and never invent a difference (4602.6266ms)
+✔ REPORT (fixture) a sent model on a definition-supplied dispatch, and an exact full-ID mismatch, are flagged (4789.7836ms)
+✔ REPORT (fixture) missing telemetry is "unknown" for the observed values and "not observed" for the hook-sent values, never a pass or a failure (4858.8008ms)
+✔ REPORT (fixture) a resume shares its worker row: nothing sent, in effect from the anchor, and the sharing is noted without splitting observations (0.7665ms)
+✔ REPORT (fixture) a partial result is reported as partial with the hooks caveat, and the outcome is the recorded one (0.2859ms)
+✔ REPORT (fixture) the hook-time configured values note appears only when they differ from the recorded configuration (4499.5195ms)
+✔ REPORT (fixture) warnings, replacement reasons and profile changes are carried into the report (6851.9375ms)
+✔ REPORT (fixture) a follow-up export covers only the dispatches recorded between that round's start and finish (6812.4189ms)
+✔ REPORT (fixture) a round without a profile_evidence dispatch has no section even in a configured task (16347.4812ms)
+✔ REPORT (fixture) the section is regenerated from the current records on every export and never merged from a saved snapshot (15660.1468ms)
+✔ REPORT (fixture) saved-snapshot aggregation and CSV ignore dispatches; snapshots from before this change still load (16947.8918ms)
+✔ REPORT (fixture) records that fail verification degrade the export with a note; follow-up exports still fail (6143.8896ms)
+✔ REPORT (fixture) the runtime report command writes the section for a configured task (7545.0157ms)
+✔ F001 F2 (a) (fixture) a recorded resume that never ran does not inherit the original call's model, effort or requests (JSON and Markdown) (8094.7075ms)
+✔ F001 F2 (b) (fixture) a completed resume with telemetry only for the original call shows unknown observations and comparisons, never an effort match (7045.1033ms)
+✔ F001 F2 (c) (fixture) a call whose runtime ID belongs to one dispatch keeps its observations, comparisons and hook values (6608.0894ms)
+✔ F001 F2 (d) (fixture) shared request counts are reported once: the attributable dispatch counts plus the shared counts equal the agent-row total (6727.7811ms)
+▶ F001 F2 (e) (fixture) a follow-up export of a resume whose runtime ID an earlier dispatch also used treats it as shared, with or without in-window telemetry
+  ✔ no telemetry inside the window (8429.931ms)
+  ✔ telemetry for the shared runtime ID inside the window (8638.8492ms)
+✔ F001 F2 (e) (fixture) a follow-up export of a resume whose runtime ID an earlier dispatch also used treats it as shared, with or without in-window telemetry (17069.7236ms)
+✔ F001 F2 (f) (fixture) when several new or replacement dispatches share one runtime ID (historical data), the hook-sent values are unknown as well (8112.2691ms)
+✔ F001 F2 (g) (fixture) a dispatch without a runtime ID or without an observed row has unknown observations and keeps its join notes (16833.7982ms)
+✔ F001 R1 m2 (fixture) a resume is never attributable, even when it is the only dispatch with a recorded runtime ID (the original call has none) (13400.8883ms)
+✔ F001 R1 m3 (fixture) a resume still reports "nothing sent" from the mechanism, not from an observation (10047.8677ms)
+✔ F001 R1 m3 (fixture) a non-resume dispatch without a runtime ID has unknown hook-sent values in JSON and Markdown (8708.5991ms)
+ℹ tests 68
+ℹ suites 0
+ℹ pass 68
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 682353.6041
+exit=0

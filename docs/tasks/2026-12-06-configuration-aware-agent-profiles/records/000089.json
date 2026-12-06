@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 89,
+  "recorded_at": "2026-12-06T10:01:08.195Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "F001 deliver",
+    "next_action": "Review gate closed (agents/036) on final snapshot 85c12e17 (1080/1061/0/19). Reports refreshed. Save F001 outcome, finish round, commit, draft, push, CI, recheck head, ready",
+    "open_items": [
+      "commit and push without force to the PR branch",
+      "update PR description",
+      "required Linux and Windows CI on the final head",
+      "recheck head and mark ready",
+      "owner merge decision"
+    ],
+    "summary": null
+  },
+  "evidence": null
+}
