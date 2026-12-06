@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 81,
+  "recorded_at": "2026-12-06T09:25:57.578Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "F001 verify-1",
+    "next_action": "Full npm run check on repaired snapshot 3c7715b3 (coordinator, sole runner) and W-reviewer re-review of repair round 1",
+    "open_items": [
+      "round-1 full check result",
+      "reviewer re-review and gate",
+      "outcome, reports and delivery"
+    ],
+    "summary": null
+  },
+  "evidence": null
+}

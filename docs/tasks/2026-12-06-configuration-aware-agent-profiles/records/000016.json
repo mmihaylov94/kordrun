@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 16,
+  "recorded_at": "2026-12-06T05:52:00.624Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D008",
+    "worker_id": "W-planner",
+    "mode": "resume",
+    "role": "kordrun:planner",
+    "runtime_id": "a899487db97019639",
+    "profile": null,
+    "phase": "plan",
+    "group": "G2",
+    "dependencies": [
+      "D007"
+    ],
+    "ownership": [
+      "READ ONLY"
+    ],
+    "snapshot": "ef38c6205cd07d1a5a6dfd6e41086d3b7e5877ac",
+    "prompt_path": "agents/008-planner-revision-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/008-planner-revision-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "34036f798d6bd7c95d9e739ba88cd9de69a4334bec3a2f29fcba08047b86cca3"
+  }
+}

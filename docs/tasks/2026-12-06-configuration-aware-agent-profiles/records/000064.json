@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "sequence": 64,
+  "recorded_at": "2026-12-06T08:18:09.375Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "F001 fix",
+    "next_action": "W-impl-a fixes F1 in task-record.mjs and W-impl-b fixes F2 in audit-report.mjs in parallel; reproduction saved at follow-ups/F001/evidence/001-reproduction.log (62 tests, 49 pass, 13 fail, all F001)",
+    "open_items": [
+      "F1 retired runtime ID rejection",
+      "F2 shared runtime telemetry attribution",
+      "update five superseded report assertions",
+      "full check, independent review, delivery"
+    ],
+    "summary": null
+  },
+  "evidence": null
+}

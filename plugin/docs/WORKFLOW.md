@@ -108,14 +108,59 @@ raw file and with no absolute path. Read it before delegating.
   instructions; they never relax a shared gate. Commands, verification rules, manual acceptance and
   docs are consumed by `verify`, required CI checks by `ci-readiness` and the remote and branch values
   by `delivery-context` (below); concurrency and delivery mode remain guidance.
-- `profiles`: each configured model, effort or max_turns that differs from the installed agent
-  definition, marked "not applied; installed value used". Dispatch with the installed profile. Record
-  requested_* only for values the dispatch actually sent, and never claim a listed value was applied.
-  For a configured task the hook records configured_* from the latest verified config-resolution record,
-  or null when it cannot be read; observed_* is unchanged.
+- `profiles`: per role, the fresh-dispatch evaluation of model, effort and max_turns (configured,
+  installed, value, via and status: "to send as parameter", "installed definition file", "installed
+  definition file; cap lower (warning)" or "blocked", with diagnostics), plus `blocked_roles`. Bring
+  blocked roles and lower-cap warnings to the user at clarification. A blocked role does not stop start
+  or resume. Dispatch as described in Dispatch profiles. For a configured task the hook records
+  configured_* from the latest verified config-resolution record, or null when it cannot be read;
+  observed_* is unchanged.
 - `unmigrated`: what the configuration does not yet control (see docs/CONFIG_LOADER.md, Not delivered).
 - `notes`: for example a platform that differs from the latest record (reported, not recorded) and
   "launch arguments not recorded; --base/reuse consistency not verifiable" for adopted tasks.
+
+### Dispatch profiles
+
+Before every `kordrun:` Agent call or SendMessage resume, in configured and unconfigured tasks:
+
+1. Run `runtime dispatch-profile <task-dir> --role <role> --worker <worker-id>`. The decision is
+   `dispatch`, `resume`, `replacement-required` (with a generated `reason`) or `blocked` (exit 1).
+   Exit 2 is invalid input; exit 3 is a precondition (`config-changed-unresolved`: run `resume` first).
+2. Before dispatching, raise any `env.*` or `max_turns.installed-lower` warning not yet shown to the
+   user in this session. Environment warnings name only the variable: `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`
+   and `CLAUDE_CODE_EFFORT_LEVEL` override parameters and definitions (documented), while
+   `CLAUDE_CODE_SUBAGENT_MODEL` ranks below a sent alias. They are read from the runtime's inherited
+   environment; a missing variable there does not prove it is absent from Claude's own process.
+3. Record the dispatch with the output's `mode` and verbatim `profile_evidence` (a replacement also
+   records its `reason`; for `replacement-required`, including a legacy anchor, that is the generated
+   `reason` verbatim). This is the gate: the recorder recomputes the evidence and rejects a blocked
+   role, a mismatch or a mode that does not match the decision. Unconfigured tasks record no evidence.
+4. Immediately call Agent with exactly `agent_parameters` (`{}` when unconfigured), or for `resume`
+   SendMessage to `runtime_id` with no settings. A resume sends nothing; its anchor's settings persist.
+
+Never record a dispatch after the call. A rejected record means no dispatch: rerun dispatch-profile
+(after `resume` if the configuration changed) and, if it still fails, record a checkpoint with the
+error. A call not made, or one that fails before the agent starts, gets a `cancelled` or `failed`
+result. `blocked` means no record and no dispatch: record a checkpoint whose open item quotes the
+diagnostic and report it. The remedy is a committed configuration change followed by `resume`, or a
+user-installed plugin update; a gate that needs the role cannot pass. A replacement made for another
+reason uses `fresh_agent_parameters` and `fresh_profile_evidence` and keeps its own free-text reason.
+Profile-driven replacements are new identities and never reset repair-round limits.
+
+Meanings: configured values come from the verified config-resolution record in use. Requested values
+(`profile_evidence.requested`) are runtime-computed values to send (model alias sonnet, opus, haiku or
+fable, and effort) or values read from the installed definition file (`via: definition`: maxTurns
+always; a full model ID or `inherit` only when that file declares it exactly). A resume records
+`requested: null` with the anchor's `in_effect`. The hook shows what the call actually sent and
+observed values come from telemetry; runtime report shows them side by side.
+
+Turn limit (two live samples): one turn was one model request. At the cap the Agent returns a partial
+result through its completion notification ("SendMessage to continue"); no hook carries a turn count
+or stop reason. Record outcome `partial` and continue by resume under the rules above. The cap applies
+per run, including each resumed run; a resumed run and an automatic continuation were not refused by
+the earlier count, but a full fresh budget for a resumed run was not exercised. Whether the running session reloaded a changed installed
+definition cannot be verified; the installed artifact's agents/<role>.md is the evidence used. The
+Agent `model` parameter overriding a definition is documented, not live-observed for kordrun agents.
 
 ### Configured verification, delivery and CI
 
@@ -153,9 +198,9 @@ Record user decisions separately from agent choices. Never infer consent from si
 with a reason. No hidden chain-of-thought, fabricated calls, effective profiles, timing or tokens.
 
 Resume actual same-task worker IDs; a new agent with the same role name is not reuse. Use named
-kordrun agents with their own model/effort. Observe runtime settings separately from requested ones.
-Keep critic and reviewer independent. If an API cannot resume/parallelize or select a profile,
-record the fallback; preserve the gates. Three active agents maximum, two implementers maximum.
+kordrun agents dispatched through Dispatch profiles. Observe runtime settings separately from requested
+ones. Keep critic and reviewer independent. If an API cannot resume or parallelize, record the
+fallback; a profile that cannot be honored blocks the role. Preserve the gates. Three active agents maximum, two implementers maximum.
 Every handoff identifies task/plan, changed facts/files, ownership, acceptance, evidence, blockers
 and join condition. Do not resend unchanged background or reload unrelated specifications.
 

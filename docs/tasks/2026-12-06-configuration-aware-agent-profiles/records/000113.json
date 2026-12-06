@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 113,
+  "recorded_at": "2026-12-06T11:27:52.169Z",
+  "event": {
+    "type": "follow-up",
+    "action": "finish",
+    "follow_up_id": "F002",
+    "outcome": "completed",
+    "evidence_path": "follow-ups/F002/outcomes/001.md"
+  },
+  "evidence": {
+    "path": "follow-ups/F002/outcomes/001.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "a8624f0d85e6f4499ac92ea469b038b506c34d982ab5f00b1be07ca3170ed3d2"
+  }
+}

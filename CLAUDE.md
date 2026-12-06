@@ -12,7 +12,8 @@ reuse actual agents when available and append a numbered audit round. A new-sess
 reconstructed context and replacements honestly. The config loader (docs/CONFIG_LOADER.md) is consumed
 by plugin task startup and resume, which enforce a valid kordrun.config.json and record
 config-resolution evidence, and by the runtime's verify, delivery-context and ci-readiness commands
-for configured tasks (commands are rendered, never executed); other consumers are unmigrated. Do not
+for configured tasks (commands are rendered, never executed), and by the runtime's dispatch-profile command for
+kordrun: agent dispatches (fixture-tested only); other consumers are unmigrated. Do not
 activate the old templates or replace
 the working Dayflow collector. Follow the installed protocol and preserve project-local task audits, including numbered final outcome
 reports and their hashed outcome records (plugin/docs/OUTCOMES.md). Do not rewrite older reports

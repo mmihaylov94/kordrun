@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "sequence": 6,
+  "recorded_at": "2026-12-06T05:34:07.867Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D004",
+    "worker_id": "W-probe",
+    "mode": "new",
+    "role": "general-purpose",
+    "runtime_id": null,
+    "profile": {
+      "model": "haiku",
+      "effort": "low"
+    },
+    "phase": "plan",
+    "group": "P1",
+    "dependencies": [],
+    "ownership": [
+      "READ ONLY"
+    ],
+    "snapshot": "ef38c6205cd07d1a5a6dfd6e41086d3b7e5877ac",
+    "prompt_path": "agents/004-probe-fresh-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/004-probe-fresh-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "0913ea2d546d2780a7c8bb6f02f6e6df29ee7c937a9d4b5894ffa7a4cf746773"
+  }
+}

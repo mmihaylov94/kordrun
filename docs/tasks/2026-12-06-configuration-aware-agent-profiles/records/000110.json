@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 110,
+  "recorded_at": "2026-12-06T11:26:19.612Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D043",
+    "outcome": "completed",
+    "result_path": "follow-ups/F002/agents/043-reviewer-f002-gate-result.md",
+    "runtime_id": "aab9f6d584c52ab38"
+  },
+  "evidence": {
+    "path": "follow-ups/F002/agents/043-reviewer-f002-gate-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "1912d2f87766938c673f104f853e99aaeb4621d77e2fa934830180ee9c792f3b"
+  }
+}

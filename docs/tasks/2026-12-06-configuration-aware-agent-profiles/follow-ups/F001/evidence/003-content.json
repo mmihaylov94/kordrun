@@ -1,0 +1,630 @@
+{
+  "schema_version": 1,
+  "fingerprint": "5989fca3983007fa04f300894579ee7c11041e0b346d41cde5513db396e4ed9f",
+  "files": [
+    {
+      "path": ".gitattributes",
+      "type": "file",
+      "mode": 0,
+      "sha256": "e7f9ee554c0f22ea40a09af61be9ff03dd0ac61c76fdbdeb866d262bd255224b"
+    },
+    {
+      "path": ".github/workflows/workflow-tools.yml",
+      "type": "file",
+      "mode": 0,
+      "sha256": "418a57bf6574eaa44a9d8c567e72c411027e41e6d9c7e451c8ad687410d7bfa8"
+    },
+    {
+      "path": ".gitignore",
+      "type": "file",
+      "mode": 0,
+      "sha256": "6d2f0ef622fb5a1f38da92eb93f52c5a31761b0b1318f796f66287c30d79b078"
+    },
+    {
+      "path": "AGENTS.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "44816fd481c6ac0955ed6bd348d5aa661e49fc9bad08f21cba5609e40676bd2b"
+    },
+    {
+      "path": "CLAUDE.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "41437a2c18f99169670aee42c3d7eb78a57601b3bb7f0847fdf50f6838e75f25"
+    },
+    {
+      "path": "README.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "e1950734925c060670838542d2c028f04d08f789494f6f1a133d7b0fe06ac1f0"
+    },
+    {
+      "path": "docs/AGENT_AUDIT.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "0ac5cfccd367ce434b9d9ab3f0a6a7d08127d8bbfe6138f1b60d66b1dfb81b12"
+    },
+    {
+      "path": "docs/CI.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d74d90cf3ae0442c25f1428065af7118f2afc32961a67de6da8af6814e274b13"
+    },
+    {
+      "path": "docs/CLAUDE_WORKFLOW.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "5b6d1ab709441b8646e682cc4b46281e57c956d5759894122e78b0cb55ed43ae"
+    },
+    {
+      "path": "docs/CONFIG_LOADER.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "b5f604a21c31bb2574602115e7d3b121172dddcc494ccd66f962cc62cec0a7dd"
+    },
+    {
+      "path": "docs/EXTRACTION.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "591db1fd508666fc46629e2b70b7b9c03dc3f9a124973f1ad96f237b71c11663"
+    },
+    {
+      "path": "docs/USER_WORKFLOWS.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "19615d309069257d8639eda3e6a5df15c7a916356580524cb5a2cf29322bfcb0"
+    },
+    {
+      "path": "docs/WORKFLOW_AUDIT_RECORDS.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "4f3061633fb9c1cbdc14948d3512eb27db482bbb87b44e93e3433a98d276d69c"
+    },
+    {
+      "path": "docs/WORKFLOW_CONFIG_CONTRACT.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "12c05bd23f6e3be8ab419440ab69c4d268f49d0cb56aa7539b5e0e59323e1272"
+    },
+    {
+      "path": "docs/WORKFLOW_EXECUTION.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "56360bcc015d6608d1153f2140ada145b67e32d36840a51c56b843ef4d2243e8"
+    },
+    {
+      "path": "docs/WORKFLOW_PLATFORM_ROADMAP.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "b94bf08a939329803194b78e3047eebcad8a3d461f78d1b12e0d934fd86e1e43"
+    },
+    {
+      "path": "docs/WORKFLOW_SOURCES.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "6e06202c2708fd8840aa43add2b601fc19510e85389c5e086a1a89436aa5f758"
+    },
+    {
+      "path": "docs/workflow-config/VALIDATION_CASES.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "00d2453fb08a0c75311e655942cc87188c994bf4cedbf47329267fbb2a122125"
+    },
+    {
+      "path": "docs/workflow-config/examples/dayflow.example.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "b8296cc2f5139c41dfde439136f57117cf6c6f752494a1080cbba4e5b5ec4f22"
+    },
+    {
+      "path": "docs/workflow-config/examples/hypothetical-notes-cli.example.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "0192e6e4f2351d854a57dd0ee6256d6c6089177b980e84977ae4ae65df5d875f"
+    },
+    {
+      "path": "docs/workflow-config/project-config.v1.schema.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "0cb9533fb5221bf4672e5ddbaad6ca380ce0ab868ef72ff83fdff258d97430b6"
+    },
+    {
+      "path": "package.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "e88840de2891625293a410f86b46419083520d15394f26722a215fdeb0466249"
+    },
+    {
+      "path": "plugin/.claude-plugin/plugin.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "2142910deec627ce872364fc0fee979ae92c52b8e22d97410e541fab09350d83"
+    },
+    {
+      "path": "plugin/README.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "aca46e7a3795e3812591b9c66d74f6667c09329c6c540e6f63fe97c5ae3e4c63"
+    },
+    {
+      "path": "plugin/agents/bug-investigator.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "5db3d2f8eff47e7f57e9bf9ca3886957ce6b3a2bbbbcaf7a6f59d5323ae4c1c1"
+    },
+    {
+      "path": "plugin/agents/code-reviewer.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "df76e22e15b0269f262b3b16008e85ecda163709be04dc91b76209a3e3bbf250"
+    },
+    {
+      "path": "plugin/agents/docs-updater.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "10338e33373f2ceffbf54c3a50b744b83fa4714b0bcc773989beb08a853479da"
+    },
+    {
+      "path": "plugin/agents/implementer.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "37e27ce1dab1a414beb4b0b1b39216145b6bdb5abb5afbf05e48b11f259e692e"
+    },
+    {
+      "path": "plugin/agents/plan-critic.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "0b92ca3d8052c882a7160e6b1650a6edee54b566661e87ff207a4d3f61dcd943"
+    },
+    {
+      "path": "plugin/agents/planner.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "59bf2cf3fae6a65118ccc2be6e7d9965a20bd0176565054bc985de06d0977814"
+    },
+    {
+      "path": "plugin/agents/test-writer.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "42598cd94dafb59e60c7dc1cf60b9e6c86eded523803e38c9b83ac6244f2a3f0"
+    },
+    {
+      "path": "plugin/docs/AUDIT.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "6f8f350329346ea24136b236c7ce3f9d4cfd67ea2e2b782ca7dad5c0dd4cfb40"
+    },
+    {
+      "path": "plugin/docs/FOLLOW_UP.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d0e99d86bc52cebd99dabd5e8bebbe59e90f89c58191dcb40ace2c3e20ca4378"
+    },
+    {
+      "path": "plugin/docs/OUTCOMES.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "ce4f65dd4fdd00912594c08d8d8a400cf628edf110c242db6ff14068a3b0c75a"
+    },
+    {
+      "path": "plugin/docs/WORKFLOW.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "7fe4acb0300880bed6d39a21bed2e5d447f4dd6384103bcbb0b4c612cbb9d0dd"
+    },
+    {
+      "path": "plugin/hooks/hooks.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "ee2a7b8c268e6ccb599eae00beef5b1b4f0ec72eb2371b518195ef9f3b9d382b"
+    },
+    {
+      "path": "plugin/skills/bug/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "2582388b60c0ed621603fa69862d44dd5265cab6c3fb867e0fdd00c3cd7b7081"
+    },
+    {
+      "path": "plugin/skills/ci/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "2f606bf2c31a8e3689df7a1472a864e4c6be6036575dfd8f3bdb2466bd6752fd"
+    },
+    {
+      "path": "plugin/skills/commit/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "79e8cc08b96adee41e80041f4ec852c2059c32daef36587bac3f7f154aaddc3b"
+    },
+    {
+      "path": "plugin/skills/follow-up/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "904711161d688aaf589e677a4bd2c7903abecb06fa410b7b7146a046407f1c3a"
+    },
+    {
+      "path": "plugin/skills/task/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d2cacf7ef963d6b3be33a17a1e86ce2e2ee02119983b0385e5fc00c57264c070"
+    },
+    {
+      "path": "plugin/skills/test/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "34bc4223bc46f2be30140c4a08be311d8c26db99ce166f522bec3d1b18a96a84"
+    },
+    {
+      "path": "provenance/dayflow-extraction.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "00b47311f1a6e56da22e74c58562c872afa7fbb5e6e75761af86f715c86d6fde"
+    },
+    {
+      "path": "scripts/pack.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "b0cd57c1bf71184884c636d214c8b74ae6f58aa7dd1b8f171f362980f835337b"
+    },
+    {
+      "path": "scripts/plugin-package.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "2ecc056818ff8008dfd2c73516541edac475c44c31cbfb612f4899420af6b03e"
+    },
+    {
+      "path": "templates/dayflow/.claude/agents/dayflow-bug-investigator.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "07fb4c86cd14eec689a53fdaaa7d25204e433fbbdb3c5725f9f8145f674039ca"
+    },
+    {
+      "path": "templates/dayflow/.claude/agents/dayflow-code-reviewer.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "c03e6d1916feefb8a77a9de827a1ca09b7f5065a29a07b643df745124b80eaeb"
+    },
+    {
+      "path": "templates/dayflow/.claude/agents/dayflow-docs-updater.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "64eb1b44faa989f3dbb4c814d26ac55709cb6a59c1f9810bde8178b325af8728"
+    },
+    {
+      "path": "templates/dayflow/.claude/agents/dayflow-implementer.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "497ad1cac2520a8db2ee8dfe99992753cbb0f923cd462d92090efdc42f047b54"
+    },
+    {
+      "path": "templates/dayflow/.claude/agents/dayflow-plan-critic.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "e9a15931cd3c19e50d8f964c2f5bcb009491e05b78cd4ce2a22fcdad9d86d542"
+    },
+    {
+      "path": "templates/dayflow/.claude/agents/dayflow-planner.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "23b40a7769f6e163dc3db32c16beed8a54dd47e92e81b47e033e58d0c481a97d"
+    },
+    {
+      "path": "templates/dayflow/.claude/agents/dayflow-test-writer.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "3bbc58a94545fc9bb4685cbe2f6ecfee680f4831ce96efd0fc81b21b61f88203"
+    },
+    {
+      "path": "templates/dayflow/.claude/settings.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "ff9533943f7365c2fbc1d5f2dbab2f13a858afd657dd82c319fa4e043526c121"
+    },
+    {
+      "path": "templates/dayflow/.claude/skills/dayflow-audit/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "3594d80cf6c3f27bcc92df40babf012cf338b629aaaa4b13fa6134807cfac098"
+    },
+    {
+      "path": "templates/dayflow/.claude/skills/dayflow-bug/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "23053dd757a5707a8f702a673e49e52be1e206b3911528343ae6319e633f3a02"
+    },
+    {
+      "path": "templates/dayflow/.claude/skills/dayflow-ci/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "68fb8f83390faedb0126d8ad24819e7f68dfcaf203634e2d3550376384b882fd"
+    },
+    {
+      "path": "templates/dayflow/.claude/skills/dayflow-commit/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "9628ee97a24cef5ece6cb6b49431a1e18a0b9bca3c1721d702824ba332dadc26"
+    },
+    {
+      "path": "templates/dayflow/.claude/skills/dayflow-task/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "4d84c1455aff7cee617c699e6ed206196b95d00f4d459efd896d21a32c9b2c35"
+    },
+    {
+      "path": "templates/dayflow/.claude/skills/dayflow-test/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "ffd20bb5a508ee8295d6999ed4ac9c3ace5bc2ae7e525f9e1260909bf195bac9"
+    },
+    {
+      "path": "templates/dayflow/.claude/skills/dayflow-ui-review/SKILL.md",
+      "type": "file",
+      "mode": 0,
+      "sha256": "94cb5f9ac2d62e084c9f0772b900cfcf232f3808b77e3aea2456bd1ca3705bfe"
+    },
+    {
+      "path": "tests/ci-fixtures.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "6916847a0b05e270698b6bf4d4f1938e6fcc676e9656512538c07bdf39e624ee"
+    },
+    {
+      "path": "tests/ci-readiness.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "675ad209d42b63dfdeba671c206e123cf870ed2cc81017bb3660a213954df606"
+    },
+    {
+      "path": "tests/command-render.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "1dd423790c06d6df9afef36ec6feeb2a069e5736101f2075740d1eedbe49eb52"
+    },
+    {
+      "path": "tests/config-contract.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "afa9632e2acea3a81b3bec5eec57c346e7e8c88e4df6cac6261a3ae3d145430d"
+    },
+    {
+      "path": "tests/config-fixtures.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "0494d1024ce5f47ea2c00cdc75e1a9782488323309372374428952a7c21b7a72"
+    },
+    {
+      "path": "tests/config-json.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "a7b24b1bde1cc3bfa111374c43ec31de42eca4cf25623bfc6b0c0d867c2c3907"
+    },
+    {
+      "path": "tests/config-loader.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "eae7ed594a00327100263864fef7d40361b45656648251346ea145af5238cd92"
+    },
+    {
+      "path": "tests/config-runtime.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "b59de97e49c4a08eb3d92319a54fafcae0a4339b6de8035a7525e2623ae8eff3"
+    },
+    {
+      "path": "tests/delivery-context.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "8d861af128fe469e7f5d7c58f8e0c80f52f72c9a725d72a6bef38f510b42a356"
+    },
+    {
+      "path": "tests/dispatch-profile.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "f14732bd388c98a54c293136f827e057afc3c0351bc7241ec7135e84eca19626"
+    },
+    {
+      "path": "tests/outcome-record.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "a357bdbfd74b11c8b4ae237f4d708df39a0777e651afac852121d4ccb70b0041"
+    },
+    {
+      "path": "tests/package.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "fcca3e0e3514f7a6234e6b74408321f6b66b7f2b535eb29f5ae88e4253787c9e"
+    },
+    {
+      "path": "tests/plugin.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "9567c48719d5aea287c814c2929660eb73c9fb9bfa6e01839a59f0d47143bf89"
+    },
+    {
+      "path": "tests/profile-record.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "1e7706206d81c28ee59ef70a79c6203a956e640068a4526321fc17e48acd78fd"
+    },
+    {
+      "path": "tests/profile-report.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d6e8325e614f4ce2bc0e525fdb642c6de37d0795a42124b2cc4b280aad19000c"
+    },
+    {
+      "path": "tests/runtime-fixtures.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "5e8cd495f2f5ab7ae33495cc1f99b0ca84a01a01b065e65ba3e3c00019538d1f"
+    },
+    {
+      "path": "tests/shell-probe.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "a10618400f2c7ad34a553059b152df713b18c2ce61e7dafe5710911a7b90788e"
+    },
+    {
+      "path": "tests/verification-fixtures.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "ac73a887ea247f9611c669641f71ba58c2a24735aa458a81396fd286c224066f"
+    },
+    {
+      "path": "tests/verification.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "5713067d2521c9faa4ceb62222e3c688934a75babbd87ed3080ae8d3be8e748f"
+    },
+    {
+      "path": "tools/workflow/agent-audit.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "0679d404db10b8ba56ce6c109216f5ab500fc408edd376e4cc0eaeb404bbb092"
+    },
+    {
+      "path": "tools/workflow/agent-audit.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "8607512f58b708f2d51eaf26bd49161953574f512bfdc444b2a79c1e7b6d4cd4"
+    },
+    {
+      "path": "tools/workflow/audit-report.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "1eb08408dcad478f3962eab5d9f361194cb4ab145dfb8968af4d9f7dd1a6d43e"
+    },
+    {
+      "path": "tools/workflow/audit-store.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "8dd90c20510a0f9ab4cf1e890258bcc14ccc876b40b0e3cb83fd6e2090b1e7ea"
+    },
+    {
+      "path": "tools/workflow/ci-readiness.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "1e9b577c35acca79f4c1b86765390394931f66b4cccb5e479b97fc16e11f8bb0"
+    },
+    {
+      "path": "tools/workflow/claude-settings.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "1989dddcf59877769a288c1124ea570d2dbd4e2473747a683efd57b49465fb73"
+    },
+    {
+      "path": "tools/workflow/collector-lifecycle.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "428c5b566ff815b909e2f8c71e59c3f142eda2fcf94e54e32caa21e2f9910c6c"
+    },
+    {
+      "path": "tools/workflow/collector-windows.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "e86bba8c48299d590cddba7a020dcb5e3b9beb3f0372f6c94aa953fe49ad6ae2"
+    },
+    {
+      "path": "tools/workflow/collector.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d579a74e9040211e7776f0d17d9b40907ef1393985d3a3e67c1296abc89ecd06"
+    },
+    {
+      "path": "tools/workflow/collector.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "ff083850dfcce969d1b3956a4aa86c0c52f114b968c588e514a7a6542a1b93d9"
+    },
+    {
+      "path": "tools/workflow/command-render.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "7a76b9c41b629886f0fbc4cc0eb1bfcde76d4f6a892f12f5474d8ab2c4d17455"
+    },
+    {
+      "path": "tools/workflow/config-defaults.v1.json",
+      "type": "file",
+      "mode": 0,
+      "sha256": "16f0421ae139b606425244fa916662d53d44ddfda6b9f691481bea86e2e65bde"
+    },
+    {
+      "path": "tools/workflow/config-json.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "86433bc69303b4c3aa611ebcfdffff01839af1e4e172d8c8988ae358246a7309"
+    },
+    {
+      "path": "tools/workflow/config-loader.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d6812b0cf96497a5c3b10bc24f6284aea100c4626556cdf8a64aa4a150ce6f55"
+    },
+    {
+      "path": "tools/workflow/config-schema.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "a52b6ea06a6885a18e68440683e34746292ecb140315f570c676b0c37bfc9ea2"
+    },
+    {
+      "path": "tools/workflow/delivery.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d88a657f191b9cd4c17b8a8301db45ea2a26a86d2956b1a95dd64319ef1e9342"
+    },
+    {
+      "path": "tools/workflow/dispatch-profile.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "1c32fac249cd70821d834da2f8ebb4edf883e7be025b64d9191bcd3b3870e8b5"
+    },
+    {
+      "path": "tools/workflow/fingerprint.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "900c605b62a2e0a1ecf008ce5fb1ec7660f089cded0e65f16c5b45d40cdd8211"
+    },
+    {
+      "path": "tools/workflow/plugin-runtime.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "0c419c90aa0d517b275879afddadd0b70443206447ffb23d52ca7645d1f9dd0d"
+    },
+    {
+      "path": "tools/workflow/project-context.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "d15f3ab9b05694b93edcc2826af1cffe5207df00aa1a4c5558b6863270bbb007"
+    },
+    {
+      "path": "tools/workflow/start-task.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "9576bd2b660c375a268a2b2793c8601589c9e9e43edd8c2ec9aaaccd5686a5a2"
+    },
+    {
+      "path": "tools/workflow/task-record.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "ed962fa4712a43cf84379d270e9e88016187179913f99063ee4e6c20afae143b"
+    },
+    {
+      "path": "tools/workflow/validate.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "39de22375d1cb244f40d57e08d4c3e4db3e4dce770404f58dcec06525fa70ad7"
+    },
+    {
+      "path": "tools/workflow/verification.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "75ee95c9c9b7edf7599a6d83987c2cb6586bd1f3b5deffbc1d0e0f557a693924"
+    },
+    {
+      "path": "tools/workflow/workflow.test.mjs",
+      "type": "file",
+      "mode": 0,
+      "sha256": "a38b2668591c947753c3acb860a25ebefb72a432edf02329c22089ea25200187"
+    }
+  ]
+}

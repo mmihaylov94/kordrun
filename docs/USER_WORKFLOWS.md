@@ -122,8 +122,31 @@ merge automatically. Default tool permissions still apply.
   (Windows PowerShell 5.1 redirection writes UTF-16). If the task edits `kordrun.config.json`, commit
   that change first so verification runs on the committed configuration. Unconfigured tasks use
   project guidance; `ci-readiness` also works for them.
-- Not enforced or not migrated: concurrency, delivery mode and the configured model, effort and
-  `max_turns` (listed as not applied); the runtime never executes a configured command. User-instruction
+- Agent profiles (configured tasks): before every `kordrun:` dispatch the coordinator runs
+  `runtime dispatch-profile`, records the dispatch with its `profile_evidence`, and only then calls
+  Agent or SendMessage. The configured model alias and effort are sent as Agent parameters. `max_turns`
+  cannot be sent, so the installed definition's `maxTurns` applies when it is no higher than the
+  configured cap (lower is a warning with the cap in effect recorded). A role is blocked when its
+  configured model is a full ID or `inherit` that the installed definition does not declare exactly,
+  or when the installed cap is higher than the configured one or cannot be read. A blocked role gets no
+  dispatch and no record; a gate that needs it cannot pass. Remedy: change the committed
+  configuration (for example set a sendable alias or a cap at or above the installed one) and
+  `resume`, or install an updated plugin. Start and resume do not stop for a blocked role; they list
+  it for clarification. The hypothetical Python CLI example (test-writer `max_turns: 40`, installed 60)
+  would be blocked, and the example file is unchanged. A changed model alias, effort, definition-supplied
+  model or installed cap on a worker that would be resumed causes an automatic replacement with the
+  generated reason. A worker whose last fresh dispatch has no `profile_evidence` (recorded before this
+  change or before configuration was adopted) is also replaced once; expect that cost in in-flight
+  configured tasks and older follow-ups. Environment overrides (`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`,
+  `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_MODEL`) produce warnings only.
+- Turn limit: in two live samples one turn was one model request. At the cap the Agent returns a
+  partial result through its completion notification; no hook carries a turn count or stop reason, so
+  record outcome `partial` and continue by resume. The cap applies per run: a resumed run and an
+  automatic continuation were not refused by the earlier count. Whether a resumed run gets a full fresh
+  budget was not exercised. That the Agent `model` parameter overrides a definition for kordrun agents
+  is documented, not live-observed; whether a running session reloads a changed installed definition is
+  not verified. The profile path is covered by fixture tests only.
+- Not enforced or not migrated: concurrency and delivery mode; the runtime never executes a configured command. User-instruction
   overrides, machine-local inputs, the `.dayflow/agent-audit` store and `DAYFLOW_*` names, the legacy
   start-task CLI, validator profiles, YAML-based workflow discovery and any
   active Dayflow configuration remain unmigrated. Hosted CI results belong to the pull request.
@@ -146,7 +169,7 @@ separate final-commit/CI observations. This is coordinator-authored evidence, no
 
 Global hooks write nothing for unbound or legacy Dayflow sessions. Binding opts one actual session
 into Kordrun capture. Before binding, SessionStart and any early requests may be absent. Configured,
-requested and observed profiles stay separate. Reports retain missing/partial capture warnings.
+requested and observed profiles stay separate. When a task has profile evidence, the report adds a "Dispatch profiles" section comparing to-send, installed, hook-sent and observed values. Observations are attributed to a dispatch only when its runtime ID belongs to that dispatch alone. An original call and its resumes, or a call that Claude continued automatically (several activations under one runtime ID), show unknown per-dispatch observations, and their shared telemetry appears once under "Shared runtime telemetry". Reports retain missing/partial capture warnings.
 
 Binding registers the project/session with an existing compatible local collector store when present.
 It never installs, starts or changes the collector service or telemetry settings. Without that store,

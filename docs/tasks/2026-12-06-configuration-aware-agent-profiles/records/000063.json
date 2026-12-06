@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 63,
+  "recorded_at": "2026-12-06T08:12:18.575Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D026",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/026-test-writer-regressions-result.md",
+    "runtime_id": "a43ece68445bb4717"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/026-test-writer-regressions-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "9cbe71b8d0d759ce5ce1801f3f226a91c284f3cdbeb92dc7369b09b1a4f62383"
+  }
+}

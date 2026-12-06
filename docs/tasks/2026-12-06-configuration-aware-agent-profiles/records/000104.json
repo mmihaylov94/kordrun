@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 104,
+  "recorded_at": "2026-12-06T10:56:26.078Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D041",
+    "worker_id": "W-impl-b",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "ab03ef0f7eb958e1f",
+    "profile": null,
+    "phase": "F002-repair-1",
+    "group": "F002-R1",
+    "dependencies": [
+      "D039"
+    ],
+    "ownership": [
+      "plugin/docs/AUDIT.md"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "follow-ups/F002/agents/041-implementer-b-repair1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F002/agents/041-implementer-b-repair1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "73847e1e28c93da02d244492cfd2d8e04094cc7b63478dee3ec9ae5165888da5"
+  }
+}

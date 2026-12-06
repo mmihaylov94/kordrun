@@ -6,6 +6,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSy
 import { basename, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { evaluateProfile, evaluationInput, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
 
 const MARKER = '<!-- dayflow-generated-task-record:1 -->';
 const MAX = 2 * 1024 * 1024;
@@ -81,6 +82,63 @@ function taskDirectory(root, taskPath, tasksRoot) {
 function optionalText(value) { return value === undefined || value === null ? null : value; }
 function strings(value) { return value === undefined ? [] : value; }
 function validStrings(value) { return Array.isArray(value) && value.length <= 100 && value.every(item => text(item)); }
+const positiveInt = value => Number.isSafeInteger(value) && value >= 1;
+const nullableText = value => value === null || text(value, 200);
+// Canonical JSON (sorted keys) for the deep-equality check between supplied and recomputed profile evidence.
+function canonical(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+  if (object(value)) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
+  return JSON.stringify(value);
+}
+function settings(value) {
+  const fail = () => { throw new Error('Invalid profile_evidence settings.'); };
+  keys(value, PROFILE_FIELDS, PROFILE_FIELDS);
+  for (const field of PROFILE_FIELDS) keys(value[field], ['value', 'via'], ['value', 'via']);
+  if (!text(value.model.value, 200) || !['parameter', 'definition'].includes(value.model.via)) fail();
+  if (!EFFORT_LEVELS.includes(value.effort.value) || value.effort.via !== 'parameter') fail();
+  if (!positiveInt(value.max_turns.value) || value.max_turns.via !== 'definition') fail();
+  return Object.fromEntries(PROFILE_FIELDS.map(field => [field, { value: value[field].value, via: value[field].via }]));
+}
+/** Shape-only checks of the optional dispatch profile_evidence fragment (no record context). */
+function profileEvidence(value, event) {
+  const fail = message => { throw new Error('Invalid profile_evidence: ' + message + '.'); };
+  const fields = ['schema', 'role', 'config_record', 'configured', 'effective', 'installed', 'requested', 'in_effect_from', 'in_effect', 'warnings', 'profile_change'];
+  keys(value, fields, fields);
+  if (!/^kordrun:/.test(event.role)) fail('it is recorded only for kordrun: roles');
+  if (value.schema !== 1) fail('unknown schema');
+  if (!PROFILE_ROLES.includes(value.role) || 'kordrun:' + value.role !== event.role) fail('role must equal the dispatch role without kordrun:');
+  if (!positiveInt(value.config_record)) fail('config_record must be a record sequence');
+  const profile = (entry, label) => {
+    keys(entry, PROFILE_FIELDS, PROFILE_FIELDS);
+    if (!nullableText(entry.model) || !nullableText(entry.effort) || (entry.max_turns !== null && !positiveInt(entry.max_turns))) fail(label + ' values');
+    return { model: entry.model, effort: entry.effort, max_turns: entry.max_turns };
+  };
+  const configured = profile(value.configured, 'configured'), effective = profile(value.effective, 'effective'), installed = profile(value.installed, 'installed');
+  if (!positiveInt(installed.max_turns)) fail('installed max_turns must be a verified integer');
+  if (!Array.isArray(value.warnings) || value.warnings.length > 10) fail('warnings');
+  const warnings = value.warnings.map(item => {
+    keys(item, ['code', 'configured', 'in_effect'], ['code', 'configured', 'in_effect']);
+    if (item.code !== 'max_turns.installed-lower' || !positiveInt(item.configured) || !positiveInt(item.in_effect)) fail('warnings');
+    return { code: item.code, configured: item.configured, in_effect: item.in_effect };
+  });
+  let change = null;
+  if (value.profile_change !== null) {
+    if (event.mode !== 'replacement' || !Array.isArray(value.profile_change) || !value.profile_change.length || value.profile_change.length > 3) fail('profile_change is recorded only on a replacement');
+    change = value.profile_change.map(item => {
+      keys(item, ['field', 'from', 'to'], ['field', 'from', 'to']);
+      if (!PROFILE_FIELDS.includes(item.field) || [item.from, item.to].some(v => v !== null && !text(v, 200) && !positiveInt(v))) fail('profile_change');
+      return { field: item.field, from: item.from, to: item.to };
+    });
+  }
+  const resume = event.mode === 'resume';
+  if (resume ? (value.requested !== null || !id(value.in_effect_from) || value.in_effect === null)
+    : (value.requested === null || value.in_effect_from !== null || value.in_effect !== null)) {
+    fail(resume ? 'a resume records requested null with in_effect_from and in_effect' : 'a new or replacement dispatch records requested and no in_effect');
+  }
+  return { schema: 1, role: value.role, config_record: value.config_record, configured, effective, installed,
+    requested: resume ? null : settings(value.requested), in_effect_from: resume ? value.in_effect_from : null, in_effect: resume ? settings(value.in_effect) : null,
+    warnings, profile_change: change };
+}
 // Input mode validates coordinator-supplied events; stored mode also accepts runtime-only event types.
 function normalize(input, mode = 'input') {
   if (!object(input)) throw new Error('Supply one structured audit event.');
@@ -102,7 +160,7 @@ function normalize(input, mode = 'input') {
     }
     event.changed_sources = [...event.changed_sources];
   } else if (type === 'dispatch') {
-    keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason'],
+    keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'profile_evidence', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason'],
       ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
     event = { type, dispatch_id: input.dispatch_id, worker_id: input.worker_id, mode: input.mode, role: input.role,
       runtime_id: optionalText(input.runtime_id), profile: input.profile ?? null, phase: optionalText(input.phase), group: optionalText(input.group),
@@ -114,6 +172,11 @@ function normalize(input, mode = 'input') {
     if (event.profile !== null) {
       keys(event.profile, ['model', 'effort'], ['model', 'effort']);
       if ([event.profile.model, event.profile.effort].some(value => value !== null && !text(value, 200))) throw new Error('Invalid requested profile.');
+    }
+    // Optional; omitted when absent or null so unconfigured and historical records keep their exact shape.
+    if (input.profile_evidence !== undefined && input.profile_evidence !== null) {
+      if (event.profile !== null) throw new Error('profile_evidence and the legacy profile are mutually exclusive.');
+      event.profile_evidence = profileEvidence(input.profile_evidence, event);
     }
   } else if (type === 'result') {
     keys(input, ['type', 'dispatch_id', 'outcome', 'result_path', 'runtime_id'], ['type', 'dispatch_id', 'outcome', 'result_path']);
@@ -196,7 +259,8 @@ function evidence(task, event) {
   return { path, algorithm: EVIDENCE_ALGORITHM, sha256: digest(content.replaceAll('\r\n', '\n')) };
 }
 function stateFor(records) {
-  const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [] };
+  const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [],
+    config_records: [] };
   for (const record of records) {
     const event = record.event;
     if (event.type === 'follow-up') {
@@ -231,7 +295,23 @@ function stateFor(records) {
       if (event.mode === 'resume' && context && (prior.runtime_session_id ? prior.runtime_session_id !== context.session_id : context.context_mode === 'reconstructed')) {
         throw new Error('Agent reuse across parent sessions is not established; record a replacement.');
       }
-      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null };
+      // Structure only (never required here): evidence names the latest preceding resolution, and a resume names the tracked anchor.
+      const evidence = event.profile_evidence;
+      if (evidence) {
+        if (evidence.config_record !== state.config_records.at(-1)) throw new Error('profile_evidence must name the latest preceding configuration resolution record.');
+        if (event.mode === 'resume' && (evidence.in_effect_from !== prior.anchor?.dispatch_id || !prior.anchor?.profile_evidence ||
+            canonical(evidence.in_effect) !== canonical(prior.anchor.profile_evidence.requested))) {
+          throw new Error('A resume must name the settings in effect from the worker\'s anchor dispatch.');
+        }
+      }
+      // The anchor is the most recent new/replacement dispatch; a resume never moves it.
+      const anchor = event.mode === 'resume' ? prior.anchor
+        : { dispatch_id: event.dispatch_id, sequence: record.sequence, profile_evidence: evidence ?? null, legacy_profile: event.profile ?? null };
+      // Runtime IDs retired by replacements accumulate; a resume or a result never clears them. Replay never rejects on them
+      // (historical records stay readable); new events are checked in enforceRuntimeIdentity.
+      const retired = [...(prior?.retired_runtime_ids ?? [])];
+      if (event.mode === 'replacement' && prior.runtime_id !== null && !retired.includes(prior.runtime_id)) retired.push(prior.runtime_id);
+      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor, retired_runtime_ids: retired };
       state.workers.set(event.worker_id, worker);
       state.dispatches.set(event.dispatch_id, { event, result: null });
       state.delivery = null;
@@ -259,6 +339,7 @@ function stateFor(records) {
       state.reconciled = true;
     } else if (event.type === 'config-resolution') {
       // Provenance only: no worker, follow-up, checkpoint or delivery transition, and valid during active work.
+      state.config_records.push(record.sequence);
     } else {
       if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before recording delivery.');
       if (event.state === 'ready' || event.state === 'merged') {
@@ -351,6 +432,94 @@ export function readFollowUp(root, taskPath, followUpId, { tasksRoot } = {}) {
   if (!round) throw new Error('Unknown follow-up round.');
   return round;
 }
+/**
+ * Worker map with explicit anchors, the active follow-up reuse context and the configuration record sequences,
+ * from already verified records (readTaskRecords). Used by dispatch-profile and the recorder.
+ */
+export function workerState(records) {
+  const state = stateFor(records);
+  const workers = {};
+  for (const [workerId, worker] of state.workers) {
+    workers[workerId] = { role: worker.role, runtime_id: worker.runtime_id, active: worker.active, outcome: worker.outcome, runtime_session_id: worker.runtime_session_id,
+      retired_runtime_ids: [...worker.retired_runtime_ids],
+      anchor:worker.anchor ? { dispatch_id: worker.anchor.dispatch_id, sequence: worker.anchor.sequence,
+        profile_evidence: worker.anchor.profile_evidence ? structuredClone(worker.anchor.profile_evidence) : null,
+        legacy_profile: worker.anchor.legacy_profile ? { ...worker.anchor.legacy_profile } : null } : null };
+  }
+  const context = state.active_follow_up?.continuations.at(-1)?.event ?? state.active_follow_up?.start.event ?? null;
+  return { workers,
+    reuse_context: { follow_up_id: state.active_follow_up?.id ?? null, session_id: context?.session_id ?? null, context_mode: context?.context_mode ?? null },
+    config_records: [...state.config_records], latest_config_record: state.config_records.at(-1) ?? null };
+}
+/**
+ * New-event-only runtime identity check (configured and unconfigured tasks; never applied to historical records): a runtime ID
+ * retired by an earlier replacement of the same worker may not be supplied by a later replacement or resume dispatch, or by a result.
+ */
+function enforceRuntimeIdentity(records, event) {
+  if (!['dispatch', 'result'].includes(event.type) || event.runtime_id === null) return;
+  const state = stateFor(records);
+  if (event.type === 'dispatch') {
+    const prior = state.workers.get(event.worker_id);
+    // Every non-new dispatch (replacement and resume). The current ID is exempt: the replay reports a replacement reusing it
+    // ('A replacement must not reuse the previous runtime ID.'), and a resume of it only continues a pre-fix stored history.
+    if (event.mode !== 'new' && prior && !state.dispatches.has(event.dispatch_id) && event.runtime_id !== prior.runtime_id &&
+        prior.retired_runtime_ids.includes(event.runtime_id)) {
+      throw new Error(event.mode === 'resume'
+        ? 'A resume must not reuse a previous runtime ID of ' + event.worker_id + ' (' + event.runtime_id + '); a replaced runtime is not resumable.'
+        : 'A replacement must not reuse a previous runtime ID of ' + event.worker_id + ' (' + event.runtime_id + '); record the replacement\'s own runtime ID.');
+    }
+    return;
+  }
+  const dispatch = state.dispatches.get(event.dispatch_id);
+  if (!dispatch || dispatch.result) return; // the replay reports the existing error
+  const worker = state.workers.get(dispatch.event.worker_id);
+  if (event.runtime_id !== worker.runtime_id && worker.retired_runtime_ids.includes(event.runtime_id)) {
+    throw new Error('A ' + (dispatch.event.mode === 'replacement' ? 'replacement ' : '') + 'result must not reuse a previous runtime ID of ' + worker.worker_id +
+      ' (' + event.runtime_id + '); record the replacement\'s own runtime ID.');
+  }
+}
+const PROFILE_ROLE = new RegExp('^kordrun:(' + PROFILE_ROLES.join('|') + ')$');
+/**
+ * New-event-only enforcement for configured tasks (never applied to historical records): kordrun:<role> dispatches need
+ * profile_evidence equal to the runtime recomputation from the latest resolution, the worker's anchor and the installed definitions.
+ */
+function enforceProfile(task, records, event, installedProfiles) {
+  const resolutions = records.filter(record => record.event.type === 'config-resolution');
+  if (!resolutions.length) {
+    if (event.profile_evidence) throw new Error('profile_evidence is recorded only for configured tasks (no configuration resolution record exists).');
+    return;
+  }
+  const match = PROFILE_ROLE.exec(event.role);
+  if (!match) return;
+  const role = match[1];
+  if (!object(installedProfiles)) throw new Error('record configured-task dispatches through the plugin runtime (installed agent definitions are needed to verify profile_evidence).');
+  if (!event.profile_evidence) throw new Error('Configured-task dispatches of ' + event.role + ' need profile_evidence from runtime dispatch-profile; record before the Agent or SendMessage call.');
+  const state = workerState(records);
+  const prior = Object.hasOwn(state.workers, event.worker_id) ? state.workers[event.worker_id] : null;
+  // The replay below reports the existing structural error (active worker, role change, new on an existing worker, duplicate ID).
+  if (prior && (prior.active || prior.role !== event.role || event.mode === 'new')) return;
+  if (records.some(record => record.event.type === 'dispatch' && record.event.dispatch_id === event.dispatch_id)) return;
+  const latest = resolutionEvidence(task, resolutions.at(-1)).resolution;
+  const { anchor, reuseContext } = evaluationInput(state, event.worker_id);
+  const result = evaluateProfile({ role, configured: latest.configured_profiles?.[role] ?? null, effective: latest.effective?.profiles?.effective?.[role] ?? {},
+    installed: installedProfiles[role] ?? null, anchor, reuseContext });
+  if (result.decision === 'blocked') {
+    throw new Error(event.role + ' is blocked by its profile: ' + result.diagnostics.filter(item => item.severity === 'error').map(item => item.message).join(' ') +
+      ' Do not dispatch; record a checkpoint with this diagnostic.');
+  }
+  const allowed = { new: ['dispatch'], resume: ['resume'], replacement: ['resume', 'replacement-required'] }[event.mode];
+  if (!allowed.includes(result.decision)) {
+    throw new Error('Dispatch mode ' + event.mode + ' does not match the runtime decision ' + result.decision + (result.reason ? ' (' + result.reason + ')' : '') + '.');
+  }
+  const expected = event.mode === 'replacement' ? result.fresh_profile_evidence : result.profile_evidence;
+  if (canonical(event.profile_evidence) !== canonical(expected)) {
+    throw new Error('profile_evidence differs from the runtime-computed profile; rerun dispatch-profile (the configuration or installed definitions may have changed) and record its output verbatim.');
+  }
+  // A required replacement records the generated reason verbatim; a replacement chosen for another reason keeps free text.
+  if (event.mode === 'replacement' && result.decision === 'replacement-required' && event.reason !== result.reason) {
+    throw new Error('A required replacement must record the generated reason from dispatch-profile verbatim: ' + result.reason);
+  }
+}
 
 function viewTargets(task, adoptLegacy) {
   // Preflight every existing component/output before preserving or replacing any view.
@@ -373,14 +542,46 @@ function viewTargets(task, adoptLegacy) {
   return targets;
 }
 function link(path, fromLedger = false) { return '[' + md(path) + '](' + (fromLedger ? '../' : '') + path.split('/').map(encodeURIComponent).join('/') + ')'; }
+const settingText = (field, setting) => (field === 'max_turns' ? 'maxTurns ' : field + ' ') + setting.value;
+/** Ledger detail for a configured task's dispatch: runtime-computed values to send, installed definition file values, anchor, reason. */
+function profileDetail(e) {
+  const evidence = e.profile_evidence;
+  if (!evidence) return e.profile ? ['profile (coordinator-reported, legacy): model ' + (e.profile.model ?? 'unavailable') + ', effort ' + (e.profile.effort ?? 'unavailable')] : [];
+  const parts = ['config r' + evidence.config_record];
+  if (evidence.requested) {
+    const send = PROFILE_FIELDS.filter(field => evidence.requested[field].via === 'parameter').map(field => settingText(field, evidence.requested[field]));
+    const definition = ['max_turns', 'model'].filter(field => evidence.requested[field].via === 'definition').map(field => settingText(field, evidence.requested[field]));
+    parts.push('to send (runtime-computed): ' + (send.join(', ') || 'nothing'), 'installed definition file: ' + definition.join(', '));
+  } else parts.push('nothing sent (resume); in effect from ' + evidence.in_effect_from);
+  for (const warning of evidence.warnings) {
+    parts.push('warning: installed maxTurns ' + warning.in_effect + ' lower than configured ' + warning.configured + ' (cap in effect ' + warning.in_effect + ')');
+  }
+  if (evidence.profile_change) parts.push('profile change: ' + evidence.profile_change.map(item => item.field + ' ' + (item.from ?? 'none') + '→' + (item.to ?? 'none')).join(', '));
+  if (e.mode === 'replacement' && e.reason) parts.push('replacement reason: ' + e.reason);
+  return parts;
+}
+/** Status "Settings in effect" for a configured task's worker, from its anchor. */
+function settingsInEffect(worker) {
+  const anchor = worker.anchor;
+  if (anchor?.profile_evidence?.requested) {
+    const requested = anchor.profile_evidence.requested;
+    return PROFILE_FIELDS.map(field => settingText(field, requested[field]) + ' (' + (requested[field].via === 'parameter' ? 'to send, runtime-computed' : 'installed definition file') + ')').join(', ') +
+      ' — from ' + anchor.dispatch_id + ', config r' + anchor.profile_evidence.config_record;
+  }
+  if (anchor?.legacy_profile) return 'profile (coordinator-reported, legacy): model ' + (anchor.legacy_profile.model ?? 'unavailable') + ', effort ' + (anchor.legacy_profile.effort ?? 'unavailable');
+  return 'not recorded';
+}
 function views(records) {
   const state = stateFor(records);
   const last = records.at(-1);
-  const ledger = [MARKER, '# Execution ledger', '', 'Generated from immutable records. Recording times are not runtime start/finish times; profiles and outcomes are coordinator-reported.', '',
+  const configured = records.some(record => record.event.type === 'config-resolution');
+  const caveat = 'Generated from immutable records. Recording times are not runtime start/finish times; profiles and outcomes are coordinator-reported.' +
+    (configured ? ' Profile values are runtime-computed to send or read from the installed definition file; the act of sending is coordinator-reported; hook-observed sent values are in the report.' : '');
+  const ledger = [MARKER, '# Execution ledger', '', caveat, '',
     '| Recorded at (UTC) | Event | Dispatch / worker | Details |', '| --- | --- | --- | --- |'];
   for (const record of records) {
     const e = record.event, reference = evidencePath(e);
-    let detail = e.type === 'dispatch' ? e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable')
+    let detail = e.type === 'dispatch' ? [e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable'), ...(configured ? profileDetail(e) : [])].join(' · ')
       : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
         : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
         : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none') : e.state;
@@ -413,8 +614,15 @@ function views(records) {
   if (!state.reconciled) status.push('', 'Historical open items (not reconciled at delivery); inspect the evidence and PR:');
   else status.push('', state.open_items.length ? 'Recorded open items:' : 'Recorded open items: none.');
   status.push(...state.open_items.map(item => '- ' + md(item)));
-  status.push('', '| Worker | Role | Runtime ID | Reported state |', '| --- | --- | --- | --- |');
-  for (const worker of state.workers.values()) status.push('| ' + [worker.worker_id, worker.role, worker.runtime_id, worker.active ? 'active / awaiting result' : worker.outcome].map(md).join(' | ') + ' |');
+  if (configured) {
+    status.push('', '| Worker | Role | Runtime ID | Reported state | Settings in effect |', '| --- | --- | --- | --- | --- |');
+    for (const worker of state.workers.values()) {
+      status.push('| ' + [worker.worker_id, worker.role, worker.runtime_id, worker.active ? 'active / awaiting result' : worker.outcome, settingsInEffect(worker)].map(md).join(' | ') + ' |');
+    }
+  } else {
+    status.push('', '| Worker | Role | Runtime ID | Reported state |', '| --- | --- | --- | --- |');
+    for (const worker of state.workers.values()) status.push('| ' + [worker.worker_id, worker.role, worker.runtime_id, worker.active ? 'active / awaiting result' : worker.outcome].map(md).join(' | ') + ' |');
+  }
   if (state.follow_ups.length) {
     status.push('', '## Follow-ups', '', '| Round | Context | Recorded start | Recorded finish | Outcome |', '| --- | --- | --- | --- | --- |');
     for (const round of state.follow_ups) status.push('| ' + [round.id, round.start.event.context_mode,
@@ -449,11 +657,13 @@ export function renderTask(root, taskPath, { adoptLegacy = false, tasksRoot } = 
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
   return { records, ...writeViews(task, records, viewTargets(task, adoptLegacy)) };
 }
-export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRoot } = {}) {
+export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles } = {}) {
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task), event = normalize(input);
   if (event.type === 'delivery' && !Object.hasOwn(event, 'open_items')) {
     throw new Error('New delivery records require explicit open_items; use [] only when no gates remain.');
   }
+  enforceRuntimeIdentity(records, event);
+  if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles);
   const record = { schema_version: 1, sequence: records.length + 1, recorded_at: new Date().toISOString(), event, evidence: evidence(task, event) };
   stateFor([...records, record]);
   const targets = viewTargets(task, adoptLegacy);
@@ -605,7 +815,7 @@ export function latestConfigResolution(root, taskPath, { tasksRoot } = {}) {
   return null;
 }
 
-export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot } = {}) {
+export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     input: { type: 'string' }, render: { type: 'boolean' }, 'adopt-legacy': { type: 'boolean' }, help: { type: 'boolean' },
   } });
@@ -617,7 +827,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
-  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot };
+  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles };
   if (values.render) renderTask(root, positionals[0], options);
   else {
     const source = resolve(cwd, values.input), stat = lstatSync(source);

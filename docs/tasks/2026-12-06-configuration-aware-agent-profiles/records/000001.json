@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 1,
+  "recorded_at": "2026-12-06T05:30:38.481Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D001",
+    "worker_id": "W-runtime-research",
+    "mode": "new",
+    "role": "claude-code-guide",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "plan",
+    "group": "G1",
+    "dependencies": [],
+    "ownership": [
+      "READ ONLY"
+    ],
+    "snapshot": "ef38c6205cd07d1a5a6dfd6e41086d3b7e5877ac",
+    "prompt_path": "agents/001-runtime-research-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/001-runtime-research-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "648f34a87859d532ab6211ab3d9ce284d9337d018d48d2ce11ccca65b7e069d6"
+  }
+}

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { git } from './start-task.mjs';
 import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode } from './config-loader.mjs';
+import { evaluateProfile } from './dispatch-profile.mjs';
 
 export const CONFIG_FILE = PROJECT_CONFIG_FILE;
 export const BOOTSTRAP_POLICY = Object.freeze({
@@ -295,15 +296,31 @@ export function changedSources(previous, next) {
   return changed;
 }
 
-/** Installed agent definitions (frontmatter model, effort, maxTurns); missing files give nulls. */
+/** The leading YAML frontmatter block of an agent definition as raw key/value text; null without a closed block. */
+function frontmatter(source) {
+  const lines = String(source).replace(/^﻿/, '').split(/\r?\n/);
+  if (lines[0] !== '---') return null;
+  const end = lines.indexOf('---', 1);
+  if (end < 0) return null;
+  const values = {};
+  for (const line of lines.slice(1, end)) {
+    const match = /^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$/.exec(line);
+    if (match && !Object.hasOwn(values, match[1])) values[match[1]] = match[2].trim() || null;
+  }
+  return values;
+}
+/**
+ * Installed agent definitions, read from the frontmatter block only (model, effort, maxTurns); missing files or keys give nulls.
+ * max_turns is a positive integer only when the raw value matches ^[1-9]\d*$, else null; max_turns_raw keeps the raw text.
+ */
 export function installedProfiles(agentsDirectory) {
   const profiles = {};
   for (const role of ROLES) {
-    let source = null;
-    try { source = readFileSync(join(agentsDirectory, role + '.md'), 'utf8'); } catch { /* not installed */ }
-    const field = name => source?.match(new RegExp('^' + name + ':[ \\t]*(.+)$', 'm'))?.[1].trim() ?? null;
-    const turns = field('maxTurns');
-    profiles[role] = { model: field('model'), effort: field('effort'), max_turns: turns === null || !/^\d+$/.test(turns) ? turns : Number(turns) };
+    let values = null;
+    try { values = frontmatter(readFileSync(join(agentsDirectory, role + '.md'), 'utf8')); } catch { /* not installed */ }
+    const raw = values?.maxTurns ?? null;
+    const turns = raw !== null && /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+    profiles[role] = { model: values?.model ?? null, effort: values?.effort ?? null, max_turns: turns, max_turns_raw: raw };
   }
   return profiles;
 }
@@ -329,14 +346,15 @@ export function summary({ resolution, warnings = [], latest = null, installedPro
   }
   if (status === 'unchanged' && latest) allNotes.unshift('unchanged since record ' + latest.sequence);
   const prefix = path => (path && taskPath && !path.startsWith(taskPath + '/') ? taskPath + '/' + path : path);
-  const profiles = [];
-  const configuredProfiles = effective.profiles?.effective ?? {};
+  // Fresh evaluation per role (no worker): what a new dispatch would send or take from the installed definition file.
+  const profiles = {}, blockedRoles = [];
   for (const role of ROLES) {
-    for (const field of ['model', 'effort', 'max_turns']) {
-      const configured = configuredProfiles[role]?.[field] ?? null;
-      const current = installed[role]?.[field] ?? null;
-      if (configured !== null && configured !== current) profiles.push({ role, field, configured, installed: current, status: 'not applied; installed value used' });
-    }
+    const evaluated = evaluateProfile({ role, configured: resolution.configured_profiles?.[role] ?? null, effective: effective.profiles?.effective?.[role] ?? {},
+      installed: installed?.[role] ?? null, anchor: null, reuseContext: {} });
+    const fields = {};
+    for (const row of evaluated.fields) fields[row.field] = { configured: row.configured, installed: row.installed, value: row.value, via: row.via, status: row.status };
+    profiles[role] = { decision: evaluated.decision, fields, diagnostics: evaluated.diagnostics };
+    if (evaluated.decision === 'blocked') blockedRoles.push(role);
   }
   const commands = {};
   for (const [id, command] of Object.entries(effective.resolved_commands ?? {})) commands[id] = { argv: [...command.argv], cwd: command.cwd };
@@ -368,6 +386,7 @@ export function summary({ resolution, warnings = [], latest = null, installedPro
       delivery_mode: effective.task?.delivery_mode ?? null,
     },
     profiles,
+    blocked_roles: blockedRoles,
     unmigrated: [...UNMIGRATED],
   };
 }
