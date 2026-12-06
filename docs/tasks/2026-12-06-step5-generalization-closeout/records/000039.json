@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 39,
+  "recorded_at": "2026-12-06T18:12:18.661Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D018",
+    "outcome": "completed",
+    "result_path": "agents/018-docs-draft-result.md",
+    "runtime_id": "ac4a126eac3256562"
+  },
+  "evidence": {
+    "path": "agents/018-docs-draft-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "b1b0774b0bb467d946069875e3a04d2dbf538f492f3a013e85a93d682c5df7c0"
+  }
+}

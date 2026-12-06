@@ -39,7 +39,11 @@ export function pathKey(p) {
   return process.platform === 'win32' ? value.toLowerCase() : value;
 }
 
-/** Pure default location; never creates anything. Only CLI entry points may use it. */
+/**
+ * Pure legacy (Dayflow) default location; never creates anything. Consumers resolve the user store through
+ * machine-local.mjs (resolveAuditDataDir), which keeps this location while only it exists and otherwise uses the
+ * Kordrun default; this function stays for compatibility and equals that rule's legacy location.
+ */
 export function defaultDataDir({ env = process.env, platform = process.platform, home = homedir() } = {}) {
   if (platform === 'win32') {
     const local = env.LOCALAPPDATA && win32.isAbsolute(env.LOCALAPPDATA) ? env.LOCALAPPDATA : win32.join(home, 'AppData', 'Local');

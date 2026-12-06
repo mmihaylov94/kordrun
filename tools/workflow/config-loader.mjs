@@ -24,7 +24,13 @@ const REDACTED = '<redacted>';
 const ROLES = ['planner', 'plan-critic', 'implementer', 'test-writer', 'code-reviewer', 'docs-updater', 'bug-investigator'];
 const MACHINE_POINTERS = ['/machine/audit_data_dir', '/machine/collector_install_dir', '/machine/claude_executable'];
 const FLAGS = [['--data-dir', '/machine/audit_data_dir'], ['--install-dir', '/machine/collector_install_dir']];
-const ENVS = [['DAYFLOW_AUDIT_HOME', '/machine/audit_data_dir'], ['DAYFLOW_COLLECTOR_HOME', '/machine/collector_install_dir']];
+// Canonical KORDRUN_* name first, legacy name second (same names and rule as machine-local.mjs ENV_NAMES).
+const ENVS = [
+  ['KORDRUN_AUDIT_HOME', 'DAYFLOW_AUDIT_HOME', '/machine/audit_data_dir'],
+  ['KORDRUN_COLLECTOR_HOME', 'DAYFLOW_COLLECTOR_HOME', '/machine/collector_install_dir'],
+  ['KORDRUN_CLAUDE_EXECUTABLE', 'DAYFLOW_CLAUDE_BIN', '/machine/claude_executable'],
+];
+const MACHINE_SOURCE_ORDER = ['flag:--data-dir', 'flag:--install-dir', ...ENVS.flatMap(([canonical, legacy]) => ['env:' + canonical, 'env:' + legacy]), 'machine-local-file', 'default'];
 const ID_PATTERN = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/u;
 const BRANCH_PATTERN = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}$/u;
@@ -776,6 +782,18 @@ function nativeAbsolute(platform, value) {
   return value.startsWith('/');
 }
 
+// The shared same-path rule for a KORDRUN_* / DAYFLOW_* pair, a copy of machine-local.mjs lexicalPathKey (the loader
+// may import only config-* modules): lexical only, no filesystem access, normalized, trailing separators removed,
+// case-insensitive on Windows. tests/machine-local.test.mjs pins that both copies agree.
+function lexicalPathKey(platform, value) {
+  const windows = platform === 'win32' || platform === 'windows';
+  const api = windows ? win32 : posix;
+  let text = api.normalize(value);
+  const root = api.parse(text).root;
+  while (text.length > root.length && /[\\/]$/u.test(text)) text = text.slice(0, -1);
+  return windows ? text.toLowerCase() : text;
+}
+
 function machinePhase(state) {
   const { opts, platform } = state;
   const diagnostics = [];
@@ -821,11 +839,26 @@ function machinePhase(state) {
       if (checkValue('machine-local-file', entry.pointer, entry.value)) candidates.get(entry.pointer).file = entry.value;
     });
   }
-  for (const [name, pointer] of ENVS) {
-    if (!Object.hasOwn(opts.env, name)) continue;
-    const value = opts.env[name];
-    if (value === undefined || value === '') continue;
-    if (checkValue(`env:${name}`, pointer, value)) candidates.get(pointer).env = { name, value };
+  // KORDRUN_* is read before DAYFLOW_*. Both set: the same path uses the KORDRUN_* label; different paths are
+  // machine.env-conflict (variables named, values never echoed). An empty value counts as unset.
+  for (const [canonical, legacy, pointer] of ENVS) {
+    const valid = {};
+    for (const name of [canonical, legacy]) {
+      if (!Object.hasOwn(opts.env, name)) continue;
+      const value = opts.env[name];
+      if (value === undefined || value === '') continue;
+      valid[name] = checkValue(`env:${name}`, pointer, value) ? value : null;
+    }
+    const names = Object.keys(valid);
+    if (names.length === 2) {
+      if (valid[canonical] === null || valid[legacy] === null) continue;
+      if (lexicalPathKey(platform, valid[canonical]) !== lexicalPathKey(platform, valid[legacy])) {
+        emit(`env:${canonical}`, splitPointer(pointer), { code: 'machine.env-conflict', problem: `${canonical} and ${legacy} are both set to different paths`,
+          expected: 'at most one of them, or both naming the same path', fix: `unset ${legacy} or set both to the same path` });
+        continue;
+      }
+      candidates.get(pointer).env = { name: canonical, value: valid[canonical] };
+    } else if (names.length === 1 && valid[names[0]] !== null) candidates.get(pointer).env = { name: names[0], value: valid[names[0]] };
   }
   for (const [flag, pointer] of FLAGS) {
     if (!Object.hasOwn(opts.flags, flag) || opts.flags[flag] === undefined) continue;
@@ -852,8 +885,7 @@ function machinePhase(state) {
       if (chosen.applied) applied.push({ layer: 'machine-local', pointer, value: REDACTED, source: chosen.label, evidence: null });
     }
   }
-  const order = ['flag:--data-dir', 'flag:--install-dir', 'env:DAYFLOW_AUDIT_HOME', 'env:DAYFLOW_COLLECTOR_HOME', 'machine-local-file', 'default'];
-  const sources = order.filter(label => used.has(label)).map(label => ({ layer: 'machine-local', label, algorithm: null, sha256: null }));
+  const sources = MACHINE_SOURCE_ORDER.filter(label => used.has(label)).map(label => ({ layer: 'machine-local', label, algorithm: null, sha256: null }));
   return { diagnostics, values, applied, sources };
 }
 

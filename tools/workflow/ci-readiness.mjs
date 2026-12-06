@@ -1,6 +1,9 @@
 // CI readiness (AC11-AC13, R3.5, R3.6). normalize() and evaluateReadiness() are pure; ciReadinessMain()
 // reads the saved gh outputs named by the bundle through the injected deps and writes nothing.
 // Exit codes: 0 ready, 1 not ready, 2 invalid bundle, 3 precondition. No process spawning: git only via deps.
+// The workflow inventory is derived from the workflow files at the intended head (ci-inventory.mjs); the bundle
+// supplies audited decisions only for facts the scanner cannot determine.
+import { deriveInventory, applyDecisions, validateDecisionShapes } from './ci-inventory.mjs';
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -11,8 +14,10 @@ const NON_CHECK_RULES = new Set(['deletion', 'creation', 'update', 'non_fast_for
   'branch_name_pattern', 'tag_name_pattern']);
 const SOURCES = ['pr_view', 'head_recheck', 'run_list', 'rulesets', 'branch', 'branch_protection', 'check_runs'];
 const REQUIRED_SOURCES = new Set(['pr_view', 'run_list']);
-const TOP_KEYS = new Set(['schema_version', 'intended_head', 'base_branch', ...SOURCES, 'workflow_inventory', 'exclusions',
+const TOP_KEYS = new Set(['schema_version', 'intended_head', 'base_branch', ...SOURCES, 'decisions', 'exclusions',
   'manual_acceptance', 'carried_gates', 'verification', 'note']);
+const REPLACED_INVENTORY_KEYS = ['workflow_inventory', 'inventory'];
+export const LOCAL_COMMIT_NOTE = 'committed locally; CI not run; not ready';
 const RANK = { ready: 0, pending: 1, unverified: 2, blocked: 3 };
 // Windows PowerShell 5.1 `2>` wraps native stderr as "gh : gh: <message> (HTTP NNN)" followed by
 // "At line:..." and CategoryInfo lines; the optional "gh : " prefix accepts that form.
@@ -116,6 +121,12 @@ export function classifyApiCheckRun(run) {
 export function validateBundle(bundle) {
   const out = [];
   if (!isObject(bundle)) return [diag('bundle-shape', '', 'the bundle must be a JSON object')];
+  for (const key of REPLACED_INVENTORY_KEYS) {
+    if (Object.hasOwn(bundle, key)) {
+      return [diag('bundle-inventory-replaced', '/' + key, key + ' is no longer accepted: the inventory is derived from the workflow files at the intended head; ' +
+        'remove it and record decisions[] only for facts reported as undeterminable')];
+    }
+  }
   for (const key of Object.keys(bundle)) if (!TOP_KEYS.has(key)) out.push(diag('bundle-unknown-key', '/' + key, 'unknown bundle key ' + key));
   if (bundle.schema_version !== 1) out.push(diag('bundle-schema-version', '/schema_version', 'schema_version must be 1'));
   if (typeof bundle.intended_head !== 'string' || !SHA.test(bundle.intended_head)) out.push(diag('bundle-intended-head', '/intended_head', 'intended_head must be a full lower-case commit SHA'));
@@ -134,23 +145,7 @@ export function validateBundle(bundle) {
     }
     if (entry.exit_status === 0 && !entry.path) out.push(diag('bundle-source-shape', '/' + key + '/path', 'a successful call needs its saved stdout path'));
   }
-  const inventory = bundle.workflow_inventory;
-  if (!isObject(inventory) || !Array.isArray(inventory.workflows)) out.push(diag('bundle-inventory', '/workflow_inventory', 'workflow_inventory must be {workflows: [...]}'));
-  else {
-    const seen = new Set();
-    inventory.workflows.forEach((wf, index) => {
-      const at = '/workflow_inventory/workflows/' + index;
-      if (!isObject(wf)) { out.push(diag('bundle-inventory', at, 'workflow entries must be objects')); return; }
-      if (typeof wf.file !== 'string' || !/^\.github\/workflows\/[^/]+\.ya?ml$/.test(wf.file)) out.push(diag('bundle-inventory', at + '/file', 'file must be .github/workflows/<name>.yml or .yaml'));
-      else if (seen.has(wf.file)) out.push(diag('bundle-inventory', at + '/file', 'duplicate workflow file ' + wf.file));
-      else seen.add(wf.file);
-      if (!text(wf.name)) out.push(diag('bundle-inventory', at + '/name', 'name must be the workflow name shown by gh run list'));
-      if (typeof wf.applicable !== 'boolean') out.push(diag('bundle-inventory', at + '/applicable', 'applicable must be true or false'));
-      if (!Array.isArray(wf.expected_checks) || !wf.expected_checks.every(text)) out.push(diag('bundle-inventory', at + '/expected_checks', 'expected_checks must be an array of exact check names'));
-      if (wf.note !== undefined && wf.note !== null && typeof wf.note !== 'string') out.push(diag('bundle-inventory', at + '/note', 'note must be text'));
-      else if (wf.applicable === false && !text(wf.note)) out.push(diag('bundle-inventory', at + '/note', 'a non-applicable workflow needs a note explaining why it does not apply to this change'));
-    });
-  }
+  out.push(...validateDecisionShapes(bundle.decisions));
   const list = (key, check) => {
     const value = bundle[key];
     if (value === undefined) return;
@@ -186,11 +181,11 @@ function parseJson(source, key, diagnostics) {
 /**
  * Pure normalization of saved observations.
  * @param {{ bundle, sources: Record<string, {exit_status, stdout: string|null, stderr: string|null}|null>,
- *   workflow_files: string[], local_head: string|null, evidence_exists?: Record<string, boolean>,
+ *   inventory: object (deriveInventory output at the intended head), local_head: string|null, evidence_exists?: Record<string, boolean>,
  *   verification_check?: object|null, branch_tasks?: object[] }} input
  * @returns {{ diagnostics: object[], observed: object }}
  */
-export function normalize({ bundle, sources = {}, workflow_files: workflowFiles = [], local_head: localHead = null,
+export function normalize({ bundle, sources = {}, inventory = null, local_head: localHead = null,
   evidence_exists: evidenceExists = {}, verification_check: verificationCheck = null, branch_tasks: branchTasks = [] }) {
   const diagnostics = validateBundle(bundle);
   if (diagnostics.length) return { diagnostics, observed: null };
@@ -299,16 +294,10 @@ export function normalize({ bundle, sources = {}, workflow_files: workflowFiles 
     };
   }
 
-  // m6: inventory must equal the .yml/.yaml files at the intended head exactly.
-  const treeFiles = [...new Set(workflowFiles.filter(file => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file)))].sort();
-  const inventoryFiles = bundle.workflow_inventory.workflows.map(wf => wf.file).sort();
-  const missing = treeFiles.filter(file => !inventoryFiles.includes(file));
-  const extra = inventoryFiles.filter(file => !treeFiles.includes(file));
-  if (missing.length || extra.length) {
-    diagnostics.push(diag('inventory-mismatch', '/workflow_inventory/workflows',
-      'the inventory must list exactly the workflow files at the intended head' +
-      (missing.length ? '; missing: ' + missing.join(', ') : '') + (extra.length ? '; not in the tree: ' + extra.join(', ') : '')));
-  }
+  // The inventory is derived from the workflow files at the intended head; decisions apply only to undeterminable facts.
+  const derived = inventory ?? { kind: 'kordrun-ci-inventory', head: intended, workflows: [] };
+  const applied = applyDecisions(derived, bundle.decisions ?? []);
+  diagnostics.push(...applied.diagnostics);
 
   const withEvidence = item => ({ ...item, evidence_path: item.evidence_path ?? null, evidence_exists: item.evidence_path ? evidenceExists[item.evidence_path] === true : false });
   return {
@@ -316,7 +305,7 @@ export function normalize({ bundle, sources = {}, workflow_files: workflowFiles 
     observed: {
       intended_head: intended, base_branch: bundle.base_branch, local_head: localHead,
       pr, head_recheck: headRecheck, rollup, runs, rulesets, branch, branch_protection: protection, check_runs: checkRuns,
-      inventory: { files: treeFiles, workflows: bundle.workflow_inventory.workflows.map(wf => ({ file: wf.file, name: wf.name, applicable: wf.applicable, expected_checks: [...wf.expected_checks], note: wf.note ?? null })) },
+      inventory: { files: derived.workflows.map(wf => wf.file), workflows: applied.workflows, unresolved: applied.unresolved, decisions: applied.decisions, derived },
       exclusions: (bundle.exclusions ?? []).map(item => (item.workflow !== undefined ? { workflow: item.workflow, reason: item.reason } : { check: item.check, reason: item.reason })),
       manual: (bundle.manual_acceptance ?? []).map(item => withEvidence({ id: item.id, status: item.status, evidence_path: item.evidence_path, reason: item.reason ?? null })),
       carried: (bundle.carried_gates ?? []).map(item => withEvidence({ task: item.task, item: item.item, disposition: item.disposition, evidence_path: item.evidence_path })),
@@ -414,8 +403,11 @@ export function evaluateReadiness(normalized, policy = {}) {
   const entriesFor = name => o.rollup.entries.filter(entry => entry.name === name);
   const exclusions = new Map();
   const workflowExclusions = new Map();
-  const applicable = o.inventory.workflows.filter(wf => wf.applicable);
-  const runsOf = wf => o.runs.on_head.filter(run => run.workflow === wf.name);
+  const applicable = o.inventory.workflows.filter(wf => wf.applicable === true);
+  // A workflow whose name is not a literal matches no run (its inventory fact is reported unresolved below).
+  const sameWorkflow = (wf, run) => typeof wf.name === 'string' && wf.name === run.workflow;
+  const runsOf = wf => o.runs.on_head.filter(run => sameWorkflow(wf, run));
+  for (const item of o.inventory.unresolved ?? []) add('unverified', 'ci', item.code, item.message, item.file);
   o.exclusions.forEach((item, index) => {
     if (item.workflow !== undefined) {
       // F001 R-2: a workflow exclusion covers only that applicable workflow's skipped/neutral runs on the head.
@@ -457,7 +449,7 @@ export function evaluateReadiness(normalized, policy = {}) {
     if (!o.rollup.readable) [state, effect, reason] = ['unverified', 'unverified', 'status rollup unreadable'];
     else if (!entries.length) {
       const workflows = expectedBy.get(name) ?? [];
-      const runs = o.runs.on_head.filter(run => workflows.some(wf => wf.name === run.workflow));
+      const runs = o.runs.on_head.filter(run => workflows.some(wf => sameWorkflow(wf, run)));
       if (!o.runs.readable) [state, effect, reason] = ['missing', 'unverified', 'not in the rollup and the run list is unreadable'];
       else if (workflows.length && runs.some(run => run.effect === 'pending')) [state, effect, reason] = ['pending', 'pending', 'its workflow run is not completed'];
       else if (workflows.length && runs.some(run => run.effect === 'failing')) {
@@ -519,11 +511,11 @@ export function evaluateReadiness(normalized, policy = {}) {
   }
 
   // Applicable workflows and their runs on the exact head.
-  const matchedRuns = applicable.map(wf => ({ file: wf.file, name: wf.name, runs: o.runs.on_head.filter(run => run.workflow === wf.name).map(run => ({ id: run.id, status: run.status, conclusion: run.conclusion, url: run.url })) }));
+  const matchedRuns = applicable.map(wf => ({ file: wf.file, name: wf.name, runs: runsOf(wf).map(run => ({ id: run.id, status: run.status, conclusion: run.conclusion, url: run.url })) }));
   // F001 m-1: on-head runs of non-applicable or uninventoried workflows are listed for the record; they do not gate
   // (their checks still count by name in checks[] and every declared/required check stays enforced).
-  const otherRuns = o.runs.on_head.filter(run => !applicable.some(wf => wf.name === run.workflow)).map(run => {
-    const wf = o.inventory.workflows.find(entry => entry.name === run.workflow);
+  const otherRuns = o.runs.on_head.filter(run => !applicable.some(wf => sameWorkflow(wf, run))).map(run => {
+    const wf = o.inventory.workflows.find(entry => sameWorkflow(entry, run));
     return { workflow: run.workflow, file: wf?.file ?? null, disposition: wf ? 'not-applicable' : 'uninventoried', note: wf?.note ?? null,
       id: run.id, status: run.status, conclusion: run.conclusion, url: run.url };
   });
@@ -639,7 +631,8 @@ export function evaluateReadiness(normalized, policy = {}) {
     head, local_head: o.local_head,
     required_set: required, declared,
     checks, manual, carried_gates: carriedGates,
-    verification, inventory: { files: o.inventory.files, matched_runs: matchedRuns, other_runs: otherRuns },
+    verification, inventory: { files: o.inventory.files, matched_runs: matchedRuns, other_runs: otherRuns, workflows: o.inventory.workflows,
+      unresolved: o.inventory.unresolved ?? [], decisions: o.inventory.decisions ?? [], derived: o.inventory.derived ?? null },
     reasons, warnings, notes,
     observed: {
       pr: { head: o.pr.head, base: o.pr.base, is_draft: o.pr.is_draft, state: o.pr.state, url: o.pr.url, readable: o.pr.readable, error: o.pr.error },
@@ -665,6 +658,26 @@ function parseCli(args) {
   return positionals.length === 1 && input ? { taskPath: positionals[0].replaceAll('\\', '/').replace(/\/+$/, ''), input: input.replaceAll('\\', '/') } : null;
 }
 
+/** Effective delivery mode of a configured task (latest resolution, which includes recorded user-instruction overrides). */
+export function deliveryModeOf(configuration) {
+  if (!configuration?.configured) return 'pull-request';
+  const effective = configuration.latest?.resolution?.effective ?? configuration.resolution?.effective;
+  return effective?.task?.delivery_mode === 'local-commit' ? 'local-commit' : 'pull-request';
+}
+
+function localCommitBlocked(configuration, taskPath) {
+  const reason = { effect: 'blocked', area: 'delivery', code: 'local-commit', message: LOCAL_COMMIT_NOTE };
+  return {
+    output: {
+      kind: 'kordrun-ci-readiness', schema_version: 1, decision: 'blocked', ready: false, ci_state: 'not-run', delivery_mode: 'local-commit',
+      task: { path: taskPath, branch: configuration.task?.branch ?? null },
+      configuration: { record_sequence: configuration.latest?.sequence ?? null, resolution_path: configuration.latest?.resolution_path ?? null },
+      reasons: [reason], warnings: [], notes: [LOCAL_COMMIT_NOTE],
+    },
+    exitCode: 1,
+  };
+}
+
 /** CLI: ci-readiness <task-dir> --input <bundle>. deps per R3.4. */
 export async function ciReadinessMain(args, deps) {
   const cli = parseCli(args);
@@ -675,6 +688,8 @@ export async function ciReadinessMain(args, deps) {
     return precondition('config-changed-unresolved', 'configuration changed since the last resolution; run runtime resume ' + taskPath + ' first',
       { changed_sources: [...(configuration.changed_sources ?? [])] });
   }
+  // A local-commit task (explicit user instruction) has no PR and no CI: blocked without reading the bundle.
+  if (deliveryModeOf(configuration) === 'local-commit') return localCommitBlocked(configuration, taskPath);
 
   const bundleRel = cli.input.startsWith(taskPath + '/') ? cli.input.slice(taskPath.length + 1) : cli.input;
   if (!safeTaskRelative(bundleRel)) return invalid([diag('bundle-path', '', 'the bundle must be a path inside the task directory')]);
@@ -714,10 +729,13 @@ export async function ciReadinessMain(args, deps) {
 
   // Git observations through deps.git only.
   const head = bundle.intended_head;
-  let workflowFiles;
+  let inventory;
   try {
     deps.git(deps.root, 'rev-parse', '--verify', '--quiet', '--end-of-options', head + '^{commit}');
-    workflowFiles = deps.git(deps.root, 'ls-tree', '--name-only', head, '--', '.github/workflows/').split(/\r?\n/).filter(Boolean);
+    // Workflow blobs are read as raw bytes (deps.gitBytes: untrimmed, undecoded); the listing may use the text helper.
+    // The head branch is the task's recorded branch (task.json), never a new git call.
+    const readGit = (...gitArgs) => (gitArgs[0] === 'cat-file' && deps.gitBytes ? deps.gitBytes(deps.root, ...gitArgs) : deps.git(deps.root, ...gitArgs));
+    inventory = deriveInventory(readGit, head, { defaultBranch: bundle.base_branch, headBranch: configuration.task?.branch ?? null });
   } catch {
     return precondition('head-unavailable', 'the intended head ' + head + ' is not available locally; fetch it before evaluating readiness', { intended_head: head });
   }
@@ -741,7 +759,7 @@ export async function ciReadinessMain(args, deps) {
     ? deps.listBranchTasks(deps.root, { branch: configuration.task?.branch, tasksRoot: configuration.tasksRoot, exclude: taskPath })
     : [];
 
-  const normalized = normalize({ bundle, sources, workflow_files: workflowFiles, local_head: localHead, evidence_exists: evidenceExists,
+  const normalized = normalize({ bundle, sources, inventory, local_head: localHead, evidence_exists: evidenceExists,
     verification_check: verificationCheck, branch_tasks: branchTasks });
   if (normalized.diagnostics.length) return invalid(normalized.diagnostics);
   const policy = {

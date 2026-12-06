@@ -1,0 +1,26 @@
+{
+  "id": "2026-12-06-historical",
+  "created_at": "2026-12-06T18:54:56.927Z",
+  "workflow": "feature",
+  "branch": "feature/2026-12-06-historical",
+  "branch_mode": "new",
+  "base_ref": "upstream/trunk",
+  "base_commit": "a2dd4d30dbab257664b96d8043ebf8b5705c61de",
+  "session_id": null,
+  "delivery": "pull-request",
+  "initial_state": "initialized",
+  "runtime": "kordrun-bootstrap-v1",
+  "runtime_artifact": null,
+  "default_branch": "trunk",
+  "launch_arguments": {
+    "slug": "historical",
+    "workflow": null,
+    "branch": null,
+    "base": null
+  },
+  "configuration": {
+    "mode": "configured",
+    "file": "kordrun.config.json",
+    "project_id": "rt-demo"
+  }
+}

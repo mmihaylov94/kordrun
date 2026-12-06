@@ -14,9 +14,11 @@ tools/workflow/config-*.mjs (docs/CONFIG_LOADER.md), and plugin task startup and
 through tools/workflow/project-context.mjs. For configured tasks the runtime's verify,
 delivery-context and ci-readiness commands (test, commit and ci skills) also consume it; they render
 commands but never execute them. Its dispatch-profile command evaluates configured agent profiles
-before each kordrun: dispatch (fixture-tested only). The legacy start-task CLI, validator profiles, override recording and
-the remaining plugin/service acceptance belong to later work. Do not describe inactive templates, unmigrated consumers or untested
-platform support as operational.
+before each kordrun: dispatch (fixture-tested only). The legacy start-task CLI, validator profiles, user-instruction override
+recording (runtime override), the machine-local file and the Kordrun names with DAYFLOW_* fallback are implemented with fixture
+tests in the step 5 closeout. Live Dayflow and Claude results are recorded in the roadmap checklist and the task audit, hosted CI
+results in the pull request; never assume them. The remaining plugin/service acceptance, installer packaging and live service upgrade belong to later work. Do not
+describe inactive templates or untested platform support as operational.
 
 The definitions under templates/dayflow/.claude are inactive source material. Do not invoke them as
 Kordrun workflows or apply their Android-specific instructions to this repository. Active portable
@@ -48,8 +50,10 @@ new-session reconstruction is an explicit fallback. Follow the installed protoco
 and audit recorder. Context reuse never guarantees cache hits.
 A valid kordrun.config.json is resolved by plugin startup and resume and recorded as
 config-resolution evidence; an invalid one stops the command, with no fallback to bootstrap defaults.
-User-instruction overrides, machine-local inputs,
-validator profiles and the legacy start-task CLI are not migrated. Configured profiles apply only through
-dispatch-profile; max_turns cannot be sent, so an unsatisfiable configured profile blocks the role. This repository has no active
+Record explicit user-instruction overrides with runtime override (quote and instruction file required); a local-commit task
+stops at "committed locally; CI not run; not ready". Machine-local values come from flag, KORDRUN_* then DAYFLOW_* variables, the
+machine-local file, then the default; never commit them or write them into audit evidence. Old stores stay in use (never copy or
+move one); two stores or a split is an error. Configured profiles apply only through
+dispatch-profile; max_turns cannot be sent, so an unsatisfiable configured profile, including a lowered cap, blocks the role. This repository has no active
 kordrun.config.json. Do not
 activate the imported Dayflow templates or install/update collector services as a workflow side effect.

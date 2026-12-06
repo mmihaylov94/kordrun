@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 1,
+  "recorded_at": "2026-12-06T18:55:00.508Z",
+  "event": {
+    "type": "config-resolution",
+    "phase": "start",
+    "project_id": "rt-demo",
+    "task_id": "2026-12-06-historical",
+    "changed_sources": [],
+    "note": null,
+    "resolution_path": "config/001-resolution.json"
+  },
+  "evidence": {
+    "path": "config/001-resolution.json",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "682a5a2667fe0916f3ee747b9bda3a2a78cc7ceaafd517d5024f51b42ed3ceec"
+  }
+}

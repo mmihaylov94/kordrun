@@ -107,7 +107,9 @@ raw file and with no absolute path. Read it before delegating.
   checks, manual acceptance, docs, concurrency, delivery mode. Follow them on top of project
   instructions; they never relax a shared gate. Commands, verification rules, manual acceptance and
   docs are consumed by `verify`, required CI checks by `ci-readiness` and the remote and branch values
-  by `delivery-context` (below); concurrency and delivery mode remain guidance.
+  by `delivery-context` (below). The recorder enforces concurrency (a dispatch that would exceed
+  max_active_agents or max_implementers is refused with "concurrency cap: <n> active agents exceed
+  max_active_agents <m>", or the same form for implementers) and the local-commit delivery mode (below).
 - `profiles`: per role, the fresh-dispatch evaluation of model, effort and max_turns (configured,
   installed, value, via and status: "to send as parameter", "installed definition file", "installed
   definition file; cap lower (warning)" or "blocked", with diagnostics), plus `blocked_roles`. Bring
@@ -118,6 +120,33 @@ raw file and with no absolute path. Read it before delegating.
 - `unmigrated`: what the configuration does not yet control (see docs/CONFIG_LOADER.md, Not delivered).
 - `notes`: for example a platform that differs from the latest record (reported, not recorded) and
   "launch arguments not recorded; --base/reuse consistency not verifiable" for adopted tasks.
+- `overrides` (resume): `applied` and `superseded` task-layer overrides of the latest resolution.
+
+### Task overrides
+
+A user instruction that changes this task's configuration is recorded, never applied silently. Save
+`{pointer, value, evidence_path, quote}` in the scratch directory, where `evidence_path` is the
+task-relative file holding the instruction (the prompt or a Q/A file) and `quote` its exact words, and
+run `runtime override <task-dir> --input <file>`. Overridable pointers are those the loader accepts at
+the task layer: `/task/delivery_mode` (only `local-commit`; pull-request delivery is the default and is
+never recorded as an override), `/task/extra_verification`
+(command IDs, additive), lower caps for `/concurrency/max_active_agents`, `/concurrency/max_implementers`
+and `/agents/profiles/<role>/max_turns`, and `/agents/profiles/<role>/model` or `effort`; the loader
+refuses anything else (fixed launch values, raised caps, removed gates).
+The runtime finds the quote in the file, re-resolves the configuration with the override, then appends a
+stored-only `task-override` record (`O001`, `O002`, ...; a later override of the same pointer names the
+one it supersedes) and a `config-resolution` record with phase `override`. If another Kordrun command is writing to the
+task, override and resume exit 3 `task-locked` with nothing changed: retry when it finishes (a stale lock is taken over
+automatically and reported in `stale_lock` or the resume notes). Output `kordrun-override`:
+`override_id`, `record`, `resolution_record`, `applied_overrides`, `superseded_overrides`,
+`set_aside_evidence` (leftover evidence of a killed earlier write, moved to
+`config/NNN-resolution.orphaned-<k>.json`, never deleted; else null), `stale_lock` and
+`blocked_roles` (`{role, cap, installed_max_turns}` where a lower turn cap blocks the installed
+definition; raise it with the user). Exit 0 recorded, 1 the configuration refuses it (keep the
+configured value and tell the user), 2 invalid input (`override-input`, `override-quote-not-found`,
+`override-evidence-path`), 3 a precondition. Every later command re-applies recorded overrides; if an
+instruction file changes after its override was recorded, they stop with precondition
+`override-evidence-changed`. The recorder refuses `task-override` input.
 
 ### Dispatch profiles
 
@@ -182,11 +211,25 @@ changes first so verification runs on committed configuration.
 Delivery uses `delivery-context <task-dir>` (configured values from the latest verified resolution,
 otherwise `origin`, the task's default branch, `feat/` and `bug/`). `ok: false` stops delivery and lists
 `problems[]` (wrong branch, a default, protected or remote-HEAD branch, a missing remote, a URL that
-does not name the configured slug); URLs are never printed. CI uses `ci-readiness <task-dir> --input
-<bundle>` over saved observations and reports `ready`, `pending`, `unverified` or `blocked` (a PR
-that is not open is blocked). For all three commands exit 3 is a precondition (run `resume`, fetch the
-head) and exit 2 invalid input. Readiness covers the whole PR, including earlier tasks' open items,
-and never merges.
+does not name the configured slug); URLs are never printed. It always reports `delivery_mode`. For a
+local-commit task (recorded override) it returns `argv: {}` and the note "committed locally; CI not run;
+not ready", omits remote problems, and the recorder accepts only a `local-complete` delivery ("local-commit
+task: only local-complete delivery is allowed"); stop after the local commit with that note. CI uses
+`ci-readiness <task-dir> --input <bundle>` over saved observations and reports `ready`, `pending`,
+`unverified` or `blocked` (a PR that is not open is blocked; a local-commit task is blocked with reason
+code `local-commit` without reading the bundle). The workflow inventory is derived from the files under
+.github/workflows at the intended head (literal name; applicability: a pull request to the default branch,
+or a push trigger whose literal branch list names the task branch; job and literal
+matrix check names); the bundle carries only `decisions[]` for facts reported undeterminable, and a
+bundle with `workflow_inventory` or `inventory` is exit 2 `bundle-inventory-replaced`. A decision is
+`{file, fact: "applicability", applicable, reason}`, `{file, fact: "job:<job key>", expected_checks,
+reason}`, or `{file, fact: "name", name, reason}`, the last only when the workflow name is undeterminable
+(an expression, a plain value YAML types as a number, boolean or null, or a file the scanner cannot
+parse). Each is echoed in the workflow note with the `decision: ` prefix; a decision for a derived fact
+is exit 2 `decision-for-derived-fact`. An undeterminable
+fact without a decision keeps the decision unverified. For all three commands exit 3 is a precondition
+(run `resume`, fetch the head) and exit 2 invalid input. Readiness covers the whole PR, including
+earlier tasks' open items, and never merges.
 
 ## Audit and scheduling
 

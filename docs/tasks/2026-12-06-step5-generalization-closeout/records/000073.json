@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 73,
+  "recorded_at": "2026-12-06T20:29:47.247Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D035",
+    "outcome": "completed",
+    "result_path": "agents/035-reviewer-prose-result.md",
+    "runtime_id": "a2e96a86f60ceb697"
+  },
+  "evidence": {
+    "path": "agents/035-reviewer-prose-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "c5af1181ff8ec8cf37d9595c1336a4360c3876925b9df5d1f9067bd0a961edfd"
+  }
+}

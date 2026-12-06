@@ -100,6 +100,17 @@ be routed: its sessions stay unknown and are deleted. `register` and `status` li
 and request/client ID. `bind` with an unreadable user store binds in the checkout and warns; the
 session is registered when capture can read the store.
 
+### Kordrun names, legacy names and stores (step 5 closeout)
+
+This guide describes the Dayflow-era implementation. The shared code now reads Kordrun names first and the old names second; nothing is renamed, copied or moved on disk.
+
+- Variables: `KORDRUN_AUDIT_HOME`, `KORDRUN_COLLECTOR_HOME`, `KORDRUN_CLAUDE_EXECUTABLE` before `DAYFLOW_AUDIT_HOME`, `DAYFLOW_COLLECTOR_HOME`, `DAYFLOW_CLAUDE_BIN`. Two names with different values are an error naming the variables, not their values; equal paths (compared lexically) use the Kordrun name. Tests use `KORDRUN_REQUIRE_OVERRIDES=1` or `DAYFLOW_REQUIRE_OVERRIDES=1`.
+- Stores: the per-checkout store is `.dayflow/agent-audit` while it exists, else `.kordrun/agent-audit`; both is refused. The user store is the legacy `%LOCALAPPDATA%\Dayflow\agent-audit` (or `$XDG_DATA_HOME/dayflow/agent-audit`) while it exists, else `Kordrun`; both is refused. A resolved directory that differs from an existing legacy store (through `KORDRUN_AUDIT_HOME` or the machine-local file) is refused, so capture never splits. A coded failure stops the hook and writes nothing.
+- Collector: `install` refuses when the data directory differs from the one the hooks resolve, on a store error, or when a legacy-named scheduled task (`Dayflow\TokenCollector`, `DayflowTokenCollector`) exists; its messages name sources, not values taken from the environment or the machine file. Health accepts the `kordrun-agent-audit` and the legacy `dayflow-agent-audit` identity; the default task names are `Kordrun\TokenCollector` and `KordrunTokenCollector`. This change does not install, upgrade or replace a running service.
+- Machine-local file: [contract section 5](WORKFLOW_CONFIG_CONTRACT.md#5-machine-local-layer). A broken file at its default location stops hook capture even when `KORDRUN_AUDIT_HOME` is set (intended; always reported).
+- Retention: the plugin hook registers only sessions bound to a task, including a bound task of the legacy workflow. A Dayflow session that was never bound (an ordinary chat) is unknown after Dayflow's hook migration and is deleted within 24 hours with its token data, as in every other project. Existing history is unaffected. `collector.mjs register` still warns that Dayflow does not run the Dayflow audit hook because the collector is unchanged.
+- Known limit: `report` refuses an existing user-store folder that has no `layout.json` (pre-existing behavior, unchanged).
+
 ### Telemetry settings and the opt-out
 
 `telemetry setup` merges `CLAUDE_CODE_ENABLE_TELEMETRY` and the `OTEL_*` exporter keys into the `env`

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 45,
+  "recorded_at": "2026-12-06T18:20:21.707Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D019",
+    "outcome": "completed",
+    "result_path": "agents/019-dayflow-live-cli-result.md",
+    "runtime_id": "a46713325ba307167"
+  },
+  "evidence": {
+    "path": "agents/019-dayflow-live-cli-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "4c1aeb71cdfc0ebdd1d244366eae2721dc0e9249ac4550bba10a4ccfb0cdf16c"
+  }
+}

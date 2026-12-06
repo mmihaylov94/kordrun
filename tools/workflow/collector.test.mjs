@@ -3,7 +3,8 @@
 //
 // Safety rules for this file (plan 003 S2/I8/O3):
 //  - every spawned CLI/hook process gets temporary USERPROFILE, HOME, LOCALAPPDATA, XDG_DATA_HOME,
-//    DAYFLOW_AUDIT_HOME, DAYFLOW_COLLECTOR_HOME and DAYFLOW_REQUIRE_OVERRIDES=1 (see cliEnv);
+//    DAYFLOW_AUDIT_HOME, DAYFLOW_COLLECTOR_HOME and DAYFLOW_REQUIRE_OVERRIDES=1 (see cliEnv); inherited KORDRUN_*
+//    variables are removed, so the guard (KORDRUN_REQUIRE_OVERRIDES or DAYFLOW_REQUIRE_OVERRIDES) always applies;
 //  - hook-routing tests spawn COPIES of agent-audit.mjs/audit-store.mjs inside temporary git fixtures;
 //  - session IDs are prefixed "dayflow-test-"; the last test asserts none reached this checkout's store;
 //  - ports are ephemeral and never 4319/4320; task names never leave the DayflowTest- prefix.
@@ -35,15 +36,16 @@ import { collectSources, exportReport, exportSaved } from './audit-report.mjs';
 import {
   MANAGED_KEYS, applyRevert, applySetup, planRevert, planSetup, telemetryStatus,
 } from './claude-settings.mjs';
-import { candidateTaskNames, createScheduler, hiddenLauncher, taskXml } from './collector-windows.mjs';
+import { LEGACY_TASK_NAMES, candidateTaskNames, createScheduler, hiddenLauncher, taskXml } from './collector-windows.mjs';
 import {
-  EXIT, acquireLock, collectorVersion, dataDirId, hookDataDir, main as collectorMain, mentionsPath, probeHealth, restartDelay,
-  status as collectorStatus, stopInstance, verifySupervisor,
+  EXIT, acquireLock, collectorVersion, dataDirId, hookDataDir, install as collectorInstall, main as collectorMain, mentionsPath,
+  probeHealth, restartDelay, status as collectorStatus, stopInstance, verifySupervisor,
 } from './collector.mjs';
 
 // R8: the guard applies to this test process as well, so in-process main()/install()/uninstall() calls
 // can never fall back to a default install, data or settings location (or to a live port or task name).
 process.env.DAYFLOW_REQUIRE_OVERRIDES = '1';
+for (const name of Object.keys(process.env)) if (/^KORDRUN_/i.test(name)) delete process.env[name];
 
 // ---------------------------------------------------------------------------------------------
 // Constants and shared helpers
@@ -53,6 +55,7 @@ const projectRoot = resolve(WF, '../..');
 const storeUrl = pathToFileURL(join(WF, 'audit-store.mjs')).href;
 const canonicalTmp = realpathSync.native(tmpdir());
 const realCheckoutStore = join(projectRoot, '.dayflow/agent-audit');
+const realCanonicalCheckoutStore = join(projectRoot, '.kordrun/agent-audit');
 const taskPath = 'docs/tasks/2026-12-04-collector-test';
 const timestamp = '2026-12-03T10:00:00.000Z';
 const at = seconds => new Date(Date.parse(timestamp) + seconds * 1000).toISOString();
@@ -64,10 +67,12 @@ const SETTINGS_PORT = 51234;
 // State that must be identical before and after this whole file (S2).
 const realLocalDayflow = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Dayflow') : null;
 const realXdgDayflow = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'dayflow');
+const realLocalKordrun = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Kordrun') : null;
+const realXdgKordrun = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'kordrun');
 const realSettingsPath = join(homedir(), '.claude', 'settings.json');
 const fileHash = path => existsSync(path) ? sha(readFileSync(path)) : null;
 const baseline = {
-  dirs: Object.fromEntries([realLocalDayflow, realXdgDayflow].filter(Boolean).map(dir => [dir, existsSync(dir)])),
+  dirs: Object.fromEntries([realLocalDayflow, realXdgDayflow, realLocalKordrun, realXdgKordrun].filter(Boolean).map(dir => [dir, existsSync(dir)])),
   settings: fileHash(realSettingsPath),
 };
 
@@ -112,7 +117,7 @@ function sandbox(t) {
 function cliEnv(sb, extra = {}) {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^(OTEL_|CLAUDE|DAYFLOW_|NODE_TEST_|ANTHROPIC_|XDG_)/i.test(key)) continue;
+    if (/^(OTEL_|CLAUDE|DAYFLOW_|KORDRUN_|NODE_TEST_|ANTHROPIC_|XDG_)/i.test(key)) continue;
     env[key] = value;
   }
   Object.assign(env, {
@@ -138,7 +143,8 @@ function makeProject(sb, name, { hooks = true, oldWorktree = false, linked = ['w
   const root = join(sb.dir, name);
   mkdirSync(root, { recursive: true });
   git(sb, root, 'init', '--initial-branch=feat/audit');
-  put(root, 'tools/workflow/agent-audit.mjs', readFileSync(join(WF, 'agent-audit.mjs'), 'utf8'));
+  // agent-audit.mjs statically imports machine-local.mjs (and through it config-json.mjs); they ship together.
+  for (const file of ['agent-audit.mjs', 'machine-local.mjs', 'config-json.mjs']) put(root, 'tools/workflow/' + file, readFileSync(join(WF, file), 'utf8'));
   if (hooks) put(root, '.claude/settings.json', readFileSync(join(projectRoot, 'templates/dayflow/.claude/settings.json'), 'utf8'));
   put(root, '.claude/agents/dayflow-planner.md', '---\nname: dayflow-planner\nmodel: opus\neffort: high\n---\nPlanner.\n');
   put(root, taskPath + '/task.json', { id: basename(taskPath), branch: 'feat/audit' });
@@ -310,17 +316,22 @@ async function attempt(fn) {
 // ---------------------------------------------------------------------------------------------
 // Static contract checks: live-session safety (S1, I7) and "branch is never identity" (A8)
 // ---------------------------------------------------------------------------------------------
-test('[S1][I7] every shipped module parses and agent-audit.mjs never statically imports the new modules', () => {
-  for (const file of ['agent-audit.mjs', 'audit-store.mjs', 'audit-report.mjs', 'claude-settings.mjs', 'collector.mjs', 'collector-windows.mjs']) {
+test('[S1][I7] every shipped module parses and agent-audit.mjs never statically imports the store modules', () => {
+  for (const file of ['agent-audit.mjs', 'audit-store.mjs', 'audit-report.mjs', 'claude-settings.mjs', 'collector.mjs', 'collector-windows.mjs', 'machine-local.mjs', 'config-json.mjs']) {
     const check = spawnSync(process.execPath, ['--check', join(WF, file)], { encoding: 'utf8', windowsHide: true });
     assert.equal(check.status, 0, file + ': ' + check.stderr);
   }
-  const hookSource = readFileSync(join(WF, 'agent-audit.mjs'), 'utf8');
-  const staticImports = [...hookSource.matchAll(/^\s*import\s[^;]*?from\s+['"]([^'"]+)['"]/gms)].map(match => match[1]);
-  for (const specifier of staticImports) {
-    assert.ok(specifier.startsWith('node:'), 'agent-audit.mjs statically imports ' + specifier);
+  const importsOf = file => [...readFileSync(join(WF, file), 'utf8').matchAll(/^\s*import\s[^;]*?from\s+['"]([^'"]+)['"]/gms)].map(match => match[1]);
+  // The only static local imports on the hook path are machine-local.mjs and its config-json.mjs, which are
+  // added in the same commit, shipped in the plugin artifact and copied by install (APP_FILES); both import
+  // nothing else, so the hook stays light. The user-store route stays a dynamic import.
+  const allowed = { 'agent-audit.mjs': ['./machine-local.mjs'], 'machine-local.mjs': ['./config-json.mjs'], 'config-json.mjs': [] };
+  for (const [file, local] of Object.entries(allowed)) {
+    for (const specifier of importsOf(file)) {
+      assert.ok(specifier.startsWith('node:') || local.includes(specifier), file + ' statically imports ' + specifier);
+    }
   }
-  assert.match(hookSource, /import\(/, 'the user-store route must be a dynamic import');
+  assert.match(readFileSync(join(WF, 'agent-audit.mjs'), 'utf8'), /import\(/, 'the user-store route must be a dynamic import');
 });
 
 test('[A15][M6][A8] audit-store.mjs carries the layout marker on its first line, imports only agent-audit.mjs and never spawns git', () => {
@@ -995,7 +1006,7 @@ test('[S1][R10] bind keeps a persisted binding and exits 0 with a warning when t
   assert.equal(bound.status, 0, 'a persisted binding is not reported as a failure: ' + bound.stderr);
   assert.equal(readBindings(project.root).filter(binding => binding.session_id === session).length, 1, 'the binding was written');
   assert.equal(JSON.parse(bound.stdout.trim().split('\n').pop()).session_id, session, 'the binding is still printed');
-  assert.match(bound.stderr, /Dayflow audit/, 'a warning is printed');
+  assert.match(bound.stderr, /Kordrun audit/, 'a warning is printed');
   assert.match(bound.stderr, /regist/i, 'the warning says the session registration failed');
   assert.doesNotMatch(bound.stderr, /\n\s+at .*\.mjs:\d+/, 'no stack trace');
   assert.equal(open(sb.audit).sessionRecord(session), null, 'nothing was registered');
@@ -1010,7 +1021,7 @@ test('[S1][R10] bind with an unreadable user store binds in the checkout only, w
   const bound = runAudit(sb, project.root, ['bind', taskPath, '--session', session]);
   assert.equal(bound.status, 0, bound.stderr);
   assert.equal(readBindings(project.root).filter(binding => binding.session_id === session).length, 1);
-  assert.match(bound.stderr, /Dayflow audit/, 'a warning is printed');
+  assert.match(bound.stderr, /Kordrun audit/, 'a warning is printed');
   assert.doesNotMatch(bound.stderr, /\n\s+at .*\.mjs:\d+/, 'no stack trace');
   assert.equal(readFileSync(join(sb.audit, 'layout.json'), 'utf8'), JSON.stringify({ layout_version: 99 }), 'the store was not touched');
 });
@@ -1115,7 +1126,7 @@ test('[A9] --all includes user-store events of bound sessions and the saved expo
   f.store.writeEvent(api(session, 2));
   f.store.writeEvent(api(unbound, 3, { input_tokens: 999 }));
   const all = exportReport(f.root, undefined, { all: true, now: at(50), dataDir: f.dataDir });
-  assert.equal(all.output, join(f.root, '.dayflow/agent-audit/reports'));
+  assert.equal(all.output, join(f.root, '.kordrun/agent-audit/reports'));
   assert.equal(all.report.summary.api_request_count, 2);
   assert.equal(all.report.summary.tokens.input_tokens, 20);
   assert.throws(() => exportReport(f.root, taskPath, { all: true, dataDir: f.dataDir }), /not both/);
@@ -1833,7 +1844,8 @@ test('[A1] the wscript fallback writes a launcher that runs hidden (window style
 });
 
 test('[A16][M8] candidate task names come as a pair; test bases stay root-level and share the DayflowTest- prefix', () => {
-  assert.deepEqual(candidateTaskNames(), ['Dayflow\\TokenCollector', 'DayflowTokenCollector']);
+  assert.deepEqual(candidateTaskNames(), ['Kordrun\\TokenCollector', 'KordrunTokenCollector']);
+  assert.deepEqual([...LEGACY_TASK_NAMES], ['Dayflow\\TokenCollector', 'DayflowTokenCollector']);
   const pair = candidateTaskNames('DayflowTest-1234');
   assert.equal(pair.length, 2);
   assert.notEqual(pair[0], pair[1]);
@@ -2321,6 +2333,7 @@ test('[S2] the guard refuses the live ports and non-test task names before any c
   assert.equal(noInstall.status, 1);
   assert.match(noInstall.text, /Refusing the default install directory/);
   assert.equal(existsSync(join(sb.local, 'Dayflow')), false);
+  assert.equal(existsSync(join(sb.local, 'Kordrun')), false);
 });
 
 test('[S2][R8] run --config and the worker path refuse the live ports under the guard before binding anything', { timeout: 120000 }, t => {
@@ -2348,11 +2361,16 @@ test('[S2][R8] explicit overrides that equal the default install, data or settin
   const env = { LOCALAPPDATA: sb.local, XDG_DATA_HOME: join(sb.home, '.local', 'share') };
   const data = defaultDataDir({ env, platform: process.platform, home: sb.home });
   const install = process.platform === 'win32' ? join(sb.local, 'Dayflow', 'collector') : join(env.XDG_DATA_HOME, 'dayflow', 'collector');
+  // The canonical Kordrun defaults are guarded exactly like the legacy Dayflow ones.
+  const kordrunData = process.platform === 'win32' ? join(sb.local, 'Kordrun', 'agent-audit') : join(env.XDG_DATA_HOME, 'kordrun', 'agent-audit');
+  const kordrunInstall = process.platform === 'win32' ? join(sb.local, 'Kordrun', 'collector') : join(env.XDG_DATA_HOME, 'kordrun', 'collector');
   const settings = join(sb.home, '.claude', 'settings.json');
-  for (const dir of [data, install, settings]) assert.ok(dir.startsWith(sb.dir), 'the computed default is inside the sandbox: ' + dir);
+  for (const dir of [data, install, kordrunData, kordrunInstall, settings]) assert.ok(dir.startsWith(sb.dir), 'the computed default is inside the sandbox: ' + dir);
   const attempts = [
     ['data', ['projects', '--data-dir', data]],
     ['install', ['status', '--install-dir', install]],
+    ['kordrun data', ['projects', '--data-dir', kordrunData]],
+    ['kordrun install', ['status', '--install-dir', kordrunInstall]],
     ['settings', ['telemetry', 'status', '--install-dir', sb.collector, '--settings', settings]],
   ];
   for (const [label, args] of attempts) {
@@ -2361,6 +2379,7 @@ test('[S2][R8] explicit overrides that equal the default install, data or settin
     assert.match(refused.text, /Refusing/, label);
   }
   assert.equal(existsSync(join(sb.local, 'Dayflow')), false, 'nothing was created at the default location');
+  assert.equal(existsSync(join(sb.local, 'Kordrun')), false, 'nothing was created at the canonical default location');
   assert.equal(runCollector(sb, ['projects', '--data-dir', join(sb.dir, 'explicit-data')]).status, 0, 'a different explicit directory is fine');
   // run --config and the worker take the data directory from elsewhere, and are guarded the same way.
   sb.spawned = true;
@@ -2421,15 +2440,24 @@ test('[J0-7][R10] mentionsPath matches a whole path only: neighbours with the sa
   assert.equal(mentionsPath('anything', '', 'win32'), false);
 });
 
-test('[A1][R1] hookDataDir mirrors what the hook resolves: an absolute DAYFLOW_AUDIT_HOME, else the default, and only the variable under the guard', t => {
+test('[A1][R1] hookDataDir mirrors what the hook resolves: KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME, else the default, and only the variables under the guard', t => {
   const sb = sandbox(t);
   const absolute = join(sb.dir, 'audit-data');
-  assert.ok(sameRoot(hookDataDir({ DAYFLOW_AUDIT_HOME: absolute }), absolute));
-  assert.ok(sameRoot(hookDataDir({ DAYFLOW_AUDIT_HOME: absolute, DAYFLOW_REQUIRE_OVERRIDES: '1' }), absolute));
-  assert.equal(hookDataDir({ DAYFLOW_AUDIT_HOME: 'relative/audit-data' }), null, 'a relative path is ignored by the hook');
-  assert.equal(hookDataDir({ DAYFLOW_REQUIRE_OVERRIDES: '1' }), null, 'under the guard there is no default');
-  const env = { LOCALAPPDATA: sb.local, XDG_DATA_HOME: join(sb.home, '.local', 'share') };
-  assert.ok(sameRoot(hookDataDir(env), defaultDataDir({ env })), 'without the guard the default location applies');
+  const guard = { DAYFLOW_REQUIRE_OVERRIDES: '1' };
+  assert.ok(sameRoot(hookDataDir({ ...guard, DAYFLOW_AUDIT_HOME: absolute }), absolute));
+  assert.ok(sameRoot(hookDataDir({ KORDRUN_REQUIRE_OVERRIDES: '1', KORDRUN_AUDIT_HOME: absolute }), absolute));
+  assert.ok(sameRoot(hookDataDir({ ...guard, KORDRUN_AUDIT_HOME: absolute, DAYFLOW_AUDIT_HOME: absolute }), absolute), 'equal values agree');
+  assert.deepEqual(hookDataDir({ ...guard, DAYFLOW_AUDIT_HOME: 'relative/audit-data' }), { error: 'ERR_KORDRUN_MACHINE_INVALID' }, 'a relative path is machine.not-absolute');
+  assert.deepEqual(hookDataDir({ ...guard, KORDRUN_AUDIT_HOME: absolute, DAYFLOW_AUDIT_HOME: join(sb.dir, 'other') }), { error: 'ERR_KORDRUN_MACHINE_INVALID' }, 'different values conflict');
+  assert.equal(hookDataDir(guard), null, 'under the guard there is no default');
+  assert.equal(hookDataDir({ KORDRUN_REQUIRE_OVERRIDES: '1' }), null, 'either guard name applies');
+  const env = { LOCALAPPDATA: sb.local, XDG_DATA_HOME: join(sb.home, '.local', 'share'), APPDATA: join(sb.home, 'roaming'), XDG_CONFIG_HOME: join(sb.home, 'config') };
+  const kordrun = process.platform === 'win32' ? join(sb.local, 'Kordrun', 'agent-audit') : join(env.XDG_DATA_HOME, 'kordrun', 'agent-audit');
+  assert.ok(sameRoot(hookDataDir(env), kordrun), 'without the guard and without stores the Kordrun default applies');
+  mkdirSync(defaultDataDir({ env }), { recursive: true });
+  assert.ok(sameRoot(hookDataDir(env), defaultDataDir({ env })), 'an existing legacy default store keeps being used');
+  mkdirSync(kordrun, { recursive: true });
+  assert.deepEqual(hookDataDir(env), { error: 'ERR_KORDRUN_STORE_CONFLICT' }, 'two default stores are refused');
 });
 
 test('[A15] the hook and audit-store.mjs agree on the default data directory; the guard ignores a populated default', async t => {
@@ -2574,7 +2602,7 @@ test('[A3][J0-5] POST /control/stop needs the token header; a valid request stop
 // ---------------------------------------------------------------------------------------------
 // Installed lifecycle with a fake scheduler and a fake collector (no OS scheduler is ever touched)
 // ---------------------------------------------------------------------------------------------
-const APP_FILES = ['agent-audit.mjs', 'audit-store.mjs', 'claude-settings.mjs', 'collector.mjs', 'collector-windows.mjs'];
+const APP_FILES = ['agent-audit.mjs', 'audit-store.mjs', 'claude-settings.mjs', 'collector.mjs', 'collector-windows.mjs', 'config-json.mjs', 'machine-local.mjs'];
 
 // A scheduler in memory and a collector that is only a real receiver with the worker's health and control
 // contract. install/start/stop/status/uninstall run in-process through main(argv, deps) with explicit
@@ -2795,7 +2823,13 @@ test('[A1][R1] install refuses a data directory the hooks would not find, naming
     const refused = await w.run(['install', '--port', String(w.port), '--task-name', w.base], { auditHome });
     assert.equal(refused.code, EXIT.ERROR, label + ': ' + refused.text);
     assert.match(refused.text, /DAYFLOW_AUDIT_HOME/, label);
-    assert.match(refused.text, /Dayflow hooks would not find the data/, label);
+    assert.match(refused.text, /audit hooks would not find the data/, label);
+    assert.match(refused.text, /KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME/, label);
+    // Review M4: the environment value is never printed (the hook side is named by its source label); the
+    // --data-dir flag value the user passed is echoed back.
+    assert.ok(!refused.text.includes(elsewhere), label + ': no value from the environment');
+    if (auditHome) assert.match(refused.text, /resolved from env:DAYFLOW_AUDIT_HOME/, label);
+    assert.ok(refused.text.includes(w.dataDir), label + ': the flag value is echoed');
     assert.match(refused.text, /Nothing was installed/, label);
     assert.equal(existsSync(w.installDir), false, label + ': the install directory was not created');
     assert.equal(existsSync(w.dataDir), false, label + ': the data directory was not created');
@@ -2809,6 +2843,79 @@ test('[A1][R1] install refuses a data directory the hooks would not find, naming
   assert.ok(sameRoot(w.config().data_dir, w.dataDir));
 });
 
+test('[C2][rename] install refuses while a legacy-named collector task exists (injected scheduler) and installs nothing', { timeout: 120000 }, async t => {
+  const w = await fakeWorld(t);
+  // The legacy names are injected test names; the real Dayflow names are never queried under the guard.
+  const legacy = w.base + '-legacy';
+  w.tasks.set(legacy, { xml: testTaskXml(w, legacy, 'C:\\elsewhere\\collector.mjs'), enabled: true });
+  const warnings = [];
+  const code = await collectorInstall({
+    installDir: w.installDir, dataDir: w.dataDir, port: w.port, settingsPath: null,
+    candidates: candidateTaskNames(w.base), legacyCandidates: [legacy],
+  }, {
+    scheduler: w.scheduler, platform: 'win32', exec: w.exec, waitMs: 2000, sourceDir: w.sourceDir,
+    env: { DAYFLOW_REQUIRE_OVERRIDES: '1', DAYFLOW_AUDIT_HOME: w.dataDir }, out: () => {}, warn: line => warnings.push(line),
+  });
+  assert.equal(code, EXIT.ERROR);
+  assert.match(warnings.join('\n'), /legacy collector task .* exists/);
+  assert.match(warnings.join('\n'), /nothing was installed/);
+  assert.equal(existsSync(w.installDir), false);
+  assert.equal(existsSync(w.dataDir), false);
+  assert.equal(callsOf(w, 'create') + callsOf(w, 'run') + callsOf(w, 'enable') + callsOf(w, 'disable') + callsOf(w, 'remove'), 0, 'the legacy task was only queried');
+  assert.ok(w.tasks.get(legacy).enabled, 'the legacy task is untouched');
+  assert.equal(w.receiver, null, 'no second collector was started');
+  // Without a guard the real legacy names are the default check (queried through the injected scheduler only).
+  const queried = [];
+  const probeOnly = { query: name => { queried.push(name); return { exists: true }; } };
+  const unguarded = await collectorInstall({ installDir: w.installDir, dataDir: w.dataDir, port: w.port, candidates: candidateTaskNames(w.base) },
+    { scheduler: probeOnly, platform: 'win32', out: () => {}, warn: () => {}, env: {
+      KORDRUN_AUDIT_HOME: w.dataDir, DAYFLOW_AUDIT_HOME: w.dataDir, KORDRUN_MACHINE_FILE: join(w.sb.dir, 'absent-machine.json'),
+      LOCALAPPDATA: w.sb.local, APPDATA: join(w.sb.home, 'roaming'), XDG_DATA_HOME: join(w.sb.home, 'data'), XDG_CONFIG_HOME: join(w.sb.home, 'config'),
+    } });
+  assert.equal(unguarded, EXIT.ERROR);
+  assert.deepEqual(queried, [LEGACY_TASK_NAMES[0]]);
+  assert.equal(existsSync(w.installDir), false);
+});
+
+test('[C2][rename] install refuses when the hooks cannot resolve a user store (conflicting variables) and names both variables', { timeout: 120000 }, async t => {
+  const w = await fakeWorld(t);
+  const saved = process.env.KORDRUN_AUDIT_HOME;
+  process.env.KORDRUN_AUDIT_HOME = join(w.sb.dir, 'canary-kordrun-home');
+  try {
+    const refused = await w.run(['install', '--port', String(w.port), '--task-name', w.base]);
+    assert.equal(refused.code, EXIT.ERROR, refused.text);
+    assert.match(refused.text, /ERR_KORDRUN_MACHINE_INVALID/);
+    assert.match(refused.text, /KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME/);
+    assert.match(refused.text, /Nothing was installed/);
+    assert.equal(existsSync(w.installDir), false);
+    assert.equal(callsOf(w, 'create'), 0);
+  } finally {
+    if (saved === undefined) delete process.env.KORDRUN_AUDIT_HOME; else process.env.KORDRUN_AUDIT_HOME = saved;
+  }
+  process.env.KORDRUN_AUDIT_HOME = w.dataDir;
+  try {
+    const agreeing = await w.run(['install', '--port', String(w.port), '--task-name', w.base]);
+    assert.equal(agreeing.code, 0, 'equal KORDRUN_AUDIT_HOME and DAYFLOW_AUDIT_HOME install: ' + agreeing.text);
+  } finally {
+    if (saved === undefined) delete process.env.KORDRUN_AUDIT_HOME; else process.env.KORDRUN_AUDIT_HOME = saved;
+  }
+});
+
+test('[rename] health detection accepts both the kordrun-agent-audit and the legacy dayflow-agent-audit identity', async t => {
+  for (const service of ['kordrun-agent-audit', 'dayflow-agent-audit', 'other-service']) {
+    const server = createHttpServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ service, schema_version: 1, data_dir_id: 'x' }));
+    });
+    await new Promise(accept => server.listen(0, '127.0.0.1', accept));
+    try {
+      const health = await probeHealth(server.address().port);
+      if (service === 'other-service') assert.equal(health, null);
+      else assert.equal(health?.service, service);
+    } finally { await new Promise(accept => server.close(accept)); }
+  }
+});
+
 test('[A4][R1] status notes a data directory that hooks do not resolve, and is quiet when they agree', { timeout: 120000 }, async t => {
   const w = await fakeWorld(t);
   assert.equal((await w.install()).code, 0);
@@ -2818,9 +2925,11 @@ test('[A4][R1] status notes a data directory that hooks do not resolve, and is q
   for (const auditHome of [join(w.sb.dir, 'another-data'), undefined]) {
     const noted = await w.run(['status'], { auditHome });
     assert.match(noted.out, /DAYFLOW_AUDIT_HOME/, String(auditHome));
+    if (auditHome) assert.ok(!noted.out.includes(auditHome), 'review M4: the status note names the source, not the value');
     const json = JSON.parse((await w.run(['status', '--json'], { auditHome })).out);
     assert.equal(json.installed_version, w.version, 'the rest of the report is unaffected');
     if (auditHome) assert.ok(sameRoot(json.hook_data_dir, auditHome), 'the report names the directory the hooks resolve');
+    if (auditHome) assert.equal(json.hook_data_dir_source, 'env:DAYFLOW_AUDIT_HOME');
   }
   // When the hook resolves the installed directory there is nothing to report: no field and no note.
   const agreeingJson = JSON.parse((await w.run(['status', '--json'])).out);
@@ -3234,11 +3343,13 @@ test('[S2][I8] this suite left the real data directories, the real settings and 
   }
   assert.equal(fileHash(realSettingsPath), baseline.settings, 'the real ~/.claude/settings.json changed');
   for (const category of ['events', 'bindings']) {
-    const folder = join(realCheckoutStore, category);
-    if (!existsSync(folder)) continue;
-    for (const name of readdirSync(folder).filter(file => file.endsWith('.json'))) {
-      const record = JSON.parse(readFileSync(join(folder, name), 'utf8'));
-      assert.ok(!String(record.session_id).startsWith('dayflow-test-'), category + ' holds a test session: ' + name);
+    for (const store of [realCheckoutStore, realCanonicalCheckoutStore]) {
+      const folder = join(store, category);
+      if (!existsSync(folder)) continue;
+      for (const name of readdirSync(folder).filter(file => file.endsWith('.json'))) {
+        const record = JSON.parse(readFileSync(join(folder, name), 'utf8'));
+        assert.ok(!String(record.session_id).startsWith('dayflow-test-'), category + ' holds a test session: ' + name);
+      }
     }
   }
 });

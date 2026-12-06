@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "sequence": 56,
+  "recorded_at": "2026-12-06T18:52:08.756Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D028",
+    "worker_id": "W-dayflow",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a46713325ba307167",
+    "profile": null,
+    "phase": "repair",
+    "group": "G11",
+    "dependencies": [
+      "D025",
+      "D023"
+    ],
+    "ownership": [
+      "Dayflow worktree dayflow-kordrun-config, branch feat/2026-12-06-kordrun-config: docs/AGENT_AUDIT.md only"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/025a-dayflow-midrun-message.md",
+    "reason": "The R2-8 message was sent while D025 was running but arrived after it ended, so it resumed the worker as a new run."
+  },
+  "evidence": {
+    "path": "agents/025a-dayflow-midrun-message.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "d5f579dc42e86662063b3c14194f4ca690b3c65637fa13f06bfcd527bdedebf6"
+  }
+}

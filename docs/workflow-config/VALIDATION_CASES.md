@@ -119,7 +119,18 @@ Commands run through the permission-checked agent shell tool; a helper may only 
 
 ## 7. Layers, overrides and machine-local values
 
-The machine-local file's location and key names are deferred to packaging (F-03, F-05) and are not part of schema v1, so file-format cases (malformed file, tracked file, unknown key in the file) are out of scope until then.
+The machine-local file's location and format are defined for the step 5 closeout ([contract section 5](../WORKFLOW_CONFIG_CONTRACT.md#5-machine-local-layer)); they are not part of schema v1. The file-format cases MF-01 to MF-08 below are in scope. Installer packaging of the file stays in roadmap steps 7 to 9 (F-03, F-05).
+
+| ID | Input | Outcome | Must contain |
+| --- | --- | --- | --- |
+| MF-01 | no file, no variables, no flags | valid | `KORDRUN_MACHINE_FILE`, else `%APPDATA%\Kordrun\machine.json` or `$XDG_CONFIG_HOME/kordrun/machine.json`; an absent file is not an error |
+| MF-02 | `{"schema_version":1, "audit_data_dir":"<abs>", ...}` | valid | keys map to `/machine/audit_data_dir`, `/machine/collector_install_dir`, `/machine/claude_executable`; label `machine-local-file` |
+| MF-03 | missing or other `schema_version`; malformed JSON; not an object; not UTF-8; duplicate key; larger than 64 KiB; a link | error | `machine.malformed` or `machine.duplicate`; no values used |
+| MF-04 | relative path, `~` or a non-string or `null` value | error | `machine.not-absolute` or `machine.malformed`; value not echoed |
+| MF-05 | an unknown key; a project-config key (`ci`, `commands`, ...) | error | `machine.unknown-key`; `machine.layer-forbidden` |
+| MF-06 | the file is inside a repository | error | `machine.file-in-repository` |
+| MF-07 | `KORDRUN_*` and `DAYFLOW_*` both set (lexically equal; different) | valid with warning; error | Kordrun label; `machine.env-conflict` naming variables only |
+| MF-08 | `KORDRUN_REQUIRE_OVERRIDES=1` or `DAYFLOW_REQUIRE_OVERRIDES=1` | valid | defaults ignored; the file read only when explicitly located |
 
 | ID | Layers | Input | Outcome | Must contain | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -376,9 +387,36 @@ Named deferrals (not covered, not delivered):
 | Cases | Deferred to |
 | --- | --- |
 | C-15 with the real `./gradlew.bat` | Dayflow activation; the probes use a stand-in target. Hosted probe results belong to the pull request |
-| C-12 serialization, V-07 equality, T-07 `requested_*`, A-04 `requested_*` and `observed_*`, A-07 for the remaining consumers | remaining consumer migration |
-| T-08 task-end text | launcher migration |
-| A-03 | machine-local inputs (none are passed; `effective.machine` is null) |
-| M-01 to M-04 "old names read after rename" | the `DAYFLOW_*` rename (not done) |
-| YAML workflow discovery (Q cases use a coordinator-supplied inventory) | not planned in this slice |
-| E-01 to E-10 | Dayflow migration; needs the Dayflow repository |
+| C-12 serialization, T-07 `requested_*`, A-04 `requested_*` and `observed_*` | still covered only by fixtures of the dispatch path; live observation is in the task audit |
+| YAML workflow discovery | not implemented; inventory facts come from a scanner for a documented subset and anything else needs an audited decision (step 5 closeout) |
+
+The rows for V-07, A-03, A-07, T-08, M-01 to M-04 and E-01 to E-10 are mapped in the closeout coverage below.
+
+### Coverage by the step 5 closeout tests
+
+Test titles carry the IDs. Fixture results run in `npm run check`; tests marked opt-in need `KORDRUN_DAYFLOW_CHECKOUT` and are skipped otherwise. This records coverage only and claims no CI result and no live Claude or Dayflow result. The live column is filled by the task audit, not by this document.
+
+| Cases | Covered by | Fixture or live |
+| --- | --- | --- |
+| A-03, A-01 (machine labels) | `tests/machine-local.test.mjs` ML-13 (runtime evidence: labels, `<redacted>`, null evidence, no machine value in stdout, stderr or files), ML-14 (file, old-name and default labels; a file inside the repository refused) | Fixture |
+| A-04 (`configured_*`) | RT-24 in `tests/config-runtime.test.mjs`; LCAP-01 and LCAP-10 in `tests/legacy-capture.test.mjs` | Fixture; `requested_*` and `observed_*` stay dispatch-path fixtures |
+| AT-09, MF-01 to MF-08 | ML-02 to ML-06, ML-10 (guard); precedence matrix ML-05, loader input and labels ML-06 | Fixture |
+| M-01, M-02, M-03 (old names read after rename) | ML-05, ML-07, ML-08, ML-09, ML-15, ML-17 (lexical equality agrees in resolver and loader), ML-18; RC-08 | Fixture |
+| M-04 | not retested; observed-only behavior is unchanged | Fixture (existing) |
+| Default-tier rules (C2) | ML-11, ML-12, ML-19 (two default collector directories) | Fixture |
+| AT-15, A-07 (legacy CLI, validator profiles) | `tests/legacy-cli.test.mjs` LC-01 to LC-11 (LC-07 to LC-09 drive `startConfigured` with an injected launcher; LC-10 machine-local headline; LC-11 warnings); `tests/validator-profiles.test.mjs` VP-01 to VP-10 | Fixture. The legacy launcher itself was not run live (it starts Claude); the runtime start it hands a configured repository to was run live on Dayflow ([evidence 012](../tasks/2026-12-06-step5-generalization-closeout/evidence/012-dayflow-live-cli-s4.md)) |
+| AT-06 (overrides; launch arguments are covered above) | `tests/override-runtime.test.mjs` OV-01 to OV-12, OV-21 (interrupted override), OV-22 (evidence left by a killed process is set aside), OV-23 and OV-24 (task write lock: second writer refused, stale lock taken over) | Fixture; live override and resume in the Dayflow CLI flow ([evidence 012](../tasks/2026-12-06-step5-generalization-closeout/evidence/012-dayflow-live-cli-s4.md)) and the short Claude run ([evidence 014](../tasks/2026-12-06-step5-generalization-closeout/evidence/014-c4-live-sessions-final.md)) |
+| T-02, T-05, T-07, T-09, T-10, T-11, L-01, L-02 | OV-02 to OV-07 | Fixture |
+| T-08 (task-end text) | OV-01, OV-16 to OV-19, OV-20 (skill stop line) | Fixture; live: remote refs and PR list unchanged before and after, `argv: {}`, a `published` record refused and a guarded push refused in the Dayflow CLI flow ([evidence 012](../tasks/2026-12-06-step5-generalization-closeout/evidence/012-dayflow-live-cli-s4.md)); refs and PR list unchanged around the short Claude run ([evidence 014](../tasks/2026-12-06-step5-generalization-closeout/evidence/014-c4-live-sessions-final.md)) |
+| Concurrency caps (X-07 at record time) | OV-13 to OV-15 | Fixture |
+| C3 turn-cap blocking | OV-11, VP-05, VP-09 | Fixture |
+| Q-01 to Q-11, AT-10 (derived inventory) | `tests/ci-inventory.test.mjs` CI-01 to CI-23 (CI-17, CI-18 head-branch push rule; CI-19 YAML-typed names; CI-20 name decisions; CI-21 quotes; CI-22 raw bytes; CI-23 job decisions for a file outside the scanner subset), and `tests/ci-readiness.test.mjs` | Fixture; pending: ci-readiness on the real PR head (hosted results are reported in the pull request, not in this document) |
+| Rename: store discovery, conflict, split, collector, service identities | `tests/rename-compat.test.mjs` RC-01 to RC-14; ML-11, ML-12 | Fixture (no real scheduler, port or store) |
+| Legacy-binding capture and parity | `tests/legacy-capture.test.mjs` LCAP-01 to LCAP-10 (fixture); LCAP-11 to LCAP-13 (parity with Dayflow's own hook and report, opt-in) | Fixture; opt-in |
+| AT-03, V-07 (offline) | `tests/dayflow-equality.test.mjs` DE-01 to DE-05 | Fixture |
+| V-07, E-01 to E-10 (checkout) | DE-L1 to DE-L4 (opt-in); `tests/dayflow-live.test.mjs` E-00 to E-11 (opt-in, read-only) | Opt-in checkout read against the Dayflow PR commit `5d4c7a2`: 34 of 34 passed on Windows ([evidence 007](../tasks/2026-12-06-step5-generalization-closeout/evidence/007-optin-dayflow-tests.md)) |
+| Resume of a task recorded by the previous runtime (existing history) | `tests/historical-resume.test.mjs` HR-01 to HR-04 against a committed fixture task written by the `1a044c8` runtime | Fixture; historical reports compared in [evidence 004](../tasks/2026-12-06-step5-generalization-closeout/evidence/004-historical-reports.md) |
+| AT-14 (drift) | `tests/config-contract.test.mjs`; the test asserting no active `kordrun.config.json` here stays | Fixture |
+| Windows and Linux; relocated artifact | `npm run check` on both hosts; `tests/plugin.test.mjs`, `tests/package.test.mjs` | Local full checks on the final content: [evidence 015](../tasks/2026-12-06-step5-generalization-closeout/evidence/015-final-checks.md); relocated artifact run live in [evidence 012](../tasks/2026-12-06-step5-generalization-closeout/evidence/012-dayflow-live-cli-s4.md) and [evidence 014](../tasks/2026-12-06-step5-generalization-closeout/evidence/014-c4-live-sessions-final.md); hosted results are reported in the pull request |
+
+Deviations and known limits: a default-tier value is a `resolution.sources` label only, never an applied override (F-10). The cap diagnostics keep the wording above. A broken machine file at the default location stops hook capture even with `KORDRUN_AUDIT_HOME` set (intended). `report` refuses an existing user-store folder without `layout.json` (pre-existing, unchanged). HR-02 fails whenever the shared defaults label (`shared:<package version>`) or file changes; that failure is the intended signal on a release or version bump to decide whether the change must stay compatible with tasks recorded earlier (`tests/fixtures/README.md`); the fixture is never edited by hand. The task write lock has the known limits listed in the contract (section 15, "Task write lock").

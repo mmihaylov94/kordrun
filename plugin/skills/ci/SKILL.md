@@ -13,6 +13,11 @@ delivery-context <task-dir>) for repository_slug, default_branch and earlier_tas
 origin or main. The decision comes from the ci-readiness evaluator over saved observations, for
 configured and unconfigured tasks alike; it decides nothing without them.
 
+Local-commit tasks (delivery-context delivery_mode local-commit, set only by a recorded user
+override): there is no push, PR or CI. Do not run this skill's steps; ci-readiness answers blocked
+with reason code local-commit without reading a bundle. Report exactly "committed locally; CI not run;
+not ready" and record only a local-complete delivery.
+
 1. Save each observation as task evidence under evidence/ci/NNN/ (a new NNN per evaluation) through
    the Bash tool (or PowerShell 7): gh ... > out.json 2> out.stderr, then record the exit status
    ($? in Bash, $LASTEXITCODE in PowerShell 7).
@@ -34,13 +39,23 @@ configured and unconfigured tasks alike; it decides nothing without them.
    (head_recheck, rulesets, branch, branch_protection, check_runs may be null; null means not observed;
    a provider-bound required check is satisfied only by that app's check runs on the head, never by a
    same-name status or another app's run);
-   workflow_inventory.workflows listing every .yml/.yaml file at the head as {file, name, applicable,
-   expected_checks, note} (name as gh run list shows it; applicable false needs a note explaining why
-   it does not apply, and runs of such or uninventoried workflows are only listed, under
-   inventory.other_runs; expected_checks are exact job/check names the applicable workflows produce
-   for this change; [] is valid when its runs must simply succeed);
+   decisions [] (no workflow inventory: the evaluator derives every .yml/.yaml file at the intended
+   head, its literal name, whether it runs for a pull request to base_branch or for a push to the task
+   branch (a push trigger whose literal branch list names it), and its job check names
+   including literal matrices; a bundle with workflow_inventory or inventory is exit 2
+   bundle-inventory-replaced). Add a decision only for a fact the evaluator reports undeterminable
+   (inventory.unresolved, reason code inventory-undeterminable; for example path filters, branch
+   globs, reusable workflows, job conditions or expression matrices), after reading the file and the
+   PR's changed paths: `{file, fact: "applicability", applicable, reason}`,
+   `{file, fact: "job:<job key>", expected_checks, reason}` with exact check names, or, only when the
+   workflow name is undeterminable (an expression, a YAML-typed plain value such as 1.10 or true, or a
+   file the scanner cannot parse), `{file, fact: "name", name, reason}` with the exact name gh run list
+   shows. Each decision is echoed in the workflow note as `decision: <reason>`. A decision for a derived fact, an unknown file or
+   job, or a duplicate is exit 2. An unresolved fact keeps readiness unverified; never decide one to
+   reach ready without evidence. Runs of not-applicable or uninventoried workflows are only listed,
+   under inventory.other_runs; an applicable workflow with no expected checks must simply succeed;
    exclusions [{check, reason}] only for checks observed skipped/neutral, or [{workflow, reason}] (the
-   inventory file) only for an applicable workflow with a skipped/neutral run on the head, each when its
+   workflow file) only for an applicable workflow with a skipped/neutral run on the head, each when its
    condition deliberately excludes this change; a workflow exclusion never satisfies a declared or
    required check, and skipped, neutral or unrecognised workflow runs are otherwise unverified; manual_acceptance [{id, status:
    pending|satisfied, evidence_path, reason}] with exactly the applicable IDs of the verification

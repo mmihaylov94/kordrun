@@ -2,11 +2,11 @@
 // Export observed Claude agent activity. This is a provisional accounting snapshot, not proof of complete capture.
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { readEvents, readBindings } from './agent-audit.mjs';
-import { defaultDataDir, openStore, pathKey } from './audit-store.mjs';
+import { projectStoreDir, readEvents, readBindings, userStoreDir } from './agent-audit.mjs';
+import { openStore, pathKey } from './audit-store.mjs';
 import { readFollowUp, readTaskRecords } from './task-record.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'];
@@ -533,10 +533,12 @@ function snapshotWithHistory(current, previous, local) {
  * Checkout bindings plus legacy checkout events, plus user-store events of each bound session whose
  * registered worktree root is this checkout. Bound sessions registered to another root contribute only
  * their legacy events and are listed in `excluded.foreign_root_sessions`. No dataDir => legacy only.
+ * `storeDir` is the repository-relative project store (default: projectStoreDir(root)).
  */
-export function collectSources(root, { dataDir } = {}) {
-  const bindings = readBindings(root);
-  const events = readEvents(root);
+export function collectSources(root, { dataDir, storeDir } = {}) {
+  const checkoutStore = storeDir ?? projectStoreDir(root).dir;
+  const bindings = readBindings(root, { storeDir: checkoutStore });
+  const events = readEvents(root, { storeDir: checkoutStore });
   const excluded = { foreign_root_sessions: [] };
   const store = dataDir ? openStore(dataDir, { create: false }) : null;
   if (!store) return { events, bindings, excluded };
@@ -763,7 +765,7 @@ function scrubRoot(root, message) {
   return value;
 }
 
-export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot } = {}) {
+export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir } = {}) {
   if (followUp && all) throw new Error('Follow-up export needs one task, not --all.');
   if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
   if (!all) {
@@ -775,7 +777,8 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     }
     JSON.parse(readFileSync(taskFile, 'utf8'));
   }
-  const sources = collectSources(root, { dataDir });
+  const store = storeDir ?? projectStoreDir(root).dir;
+  const sources = collectSources(root, { dataDir, storeDir: store });
   let { events, bindings } = sources;
   const { excluded } = sources;
   const round = followUp ? readFollowUp(root, taskPath, followUp, { tasksRoot }) : null;
@@ -794,7 +797,7 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     delete report.report_id;
     report.report_id = createHash('sha256').update(JSON.stringify(report)).digest('hex').slice(0, 20);
   }
-  const output = directoryWithin(root, all ? '.dayflow/agent-audit/reports' : taskPath + (followUp ? '/follow-ups/' + followUp : '') + '/metrics', true);
+  const output = directoryWithin(root, all ? store + '/reports' : taskPath + (followUp ? '/follow-ups/' + followUp : '') + '/metrics', true);
   if (!all) {
     const priorFile = join(output, 'agents.json');
     const previous = existsSync(priorFile) ? readSnapshot(priorFile) : null;
@@ -947,7 +950,7 @@ export function aggregateSaved(snapshots, { now = new Date() } = {}) {
   return result;
 }
 
-export function exportSaved(root, { now, tasksRoot } = {}) {
+export function exportSaved(root, { now, tasksRoot, storeDir } = {}) {
   const base = tasksRootOf(tasksRoot);
   const tasksDirectory = directoryWithin(root, base);
   const snapshots = [];
@@ -968,7 +971,7 @@ export function exportSaved(root, { now, tasksRoot } = {}) {
     snapshots.push({ taskPath, report: JSON.parse(readFileSync(file, 'utf8')) });
   }
   const report = aggregateSaved(snapshots, { now });
-  const output = directoryWithin(root, '.dayflow/agent-audit/reports', true);
+  const output = directoryWithin(root, (storeDir ?? projectStoreDir(root).dir) + '/reports', true);
   atomicWrite(output, 'saved-agents.json', JSON.stringify(report, null, 2) + '\n');
   atomicWrite(output, 'saved-agents.csv', toCsv(report));
   atomicWrite(output, 'saved-summary.md', toMarkdown(report));
@@ -986,10 +989,9 @@ export function main(argv = process.argv.slice(2), root = resolve(dirname(fileUR
   if ((values['follow-up'] && (values.all || values.saved)) || (values.all && values.saved) || ((values.all || values.saved) ? positionals.length !== 0 : positionals.length !== 1)) {
     throw new Error('Supply one task directory, --all or --saved. See --help.');
   }
-  // User store: DAYFLOW_AUDIT_HOME, else the default location; under the test guard only an explicit override.
-  const env = process.env;
-  const dataDir = env.DAYFLOW_AUDIT_HOME ? (isAbsolute(env.DAYFLOW_AUDIT_HOME) ? env.DAYFLOW_AUDIT_HOME : undefined)
-    : env.DAYFLOW_REQUIRE_OVERRIDES === '1' ? undefined : defaultDataDir({ env });
+  // User store through machine-local resolution (agent-audit userStoreDir): coded conflicts, a split store and
+  // invalid machine-local input stop the export; under the test guard only an explicit override counts.
+  const dataDir = values.saved ? undefined : userStoreDir(process.env) ?? undefined;
   const { report, output, preserved } = values.saved ? exportSaved(root, { tasksRoot })
     : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'], tasksRoot });
   if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');

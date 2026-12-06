@@ -2,8 +2,9 @@
 // Advisory task records. These observations do not grant publication or certify runtime/CI state.
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve, sep } from 'node:path';
+import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { evaluateProfile, evaluationInput, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
@@ -12,7 +13,14 @@ const MARKER = '<!-- dayflow-generated-task-record:1 -->';
 const MAX = 2 * 1024 * 1024;
 const EVIDENCE_ALGORITHM = 'sha256-utf8-lf-v1';
 const DEFAULT_TASKS_ROOT = 'docs/tasks';
-const CONFIG_SOURCES = ['kordrun.config.json', 'shared'];
+const CONFIG_SOURCES = ['kordrun.config.json', 'shared', 'task-overrides'];
+const CONFIG_PHASES = ['start', 'resume', 'override'];
+const MAX_OVERRIDES = 999;
+const ADDITIVE_POINTERS = new Set(['/task/extra_verification']);
+export const LOCAL_COMMIT_ONLY = 'local-commit task: only local-complete delivery is allowed';
+export const OVERRIDE_EVIDENCE_CHANGED = 'ERR_KORDRUN_OVERRIDE_EVIDENCE_CHANGED';
+export const TASK_LOCKED = 'ERR_KORDRUN_TASK_LOCKED';
+export const STALE_LOCK_MINUTES = 10;
 const CONFIG_KIND = 'kordrun-config-resolution';
 const MAX_RESOLUTIONS = 999;
 const resolutionPath = ordinal => 'config/' + String(ordinal).padStart(3, '0') + '-resolution.json';
@@ -150,7 +158,7 @@ function normalize(input, mode = 'input') {
     keys(input, fields, fields);
     event = { type, phase: input.phase, project_id: input.project_id, task_id: input.task_id,
       changed_sources: input.changed_sources, note: input.note, resolution_path: input.resolution_path };
-    if (!['start', 'resume'].includes(event.phase) || !text(event.project_id, 200) ||
+    if (!CONFIG_PHASES.includes(event.phase) || !text(event.project_id, 200) ||
         typeof event.task_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,199}$/.test(event.task_id) ||
         !Array.isArray(event.changed_sources) || event.changed_sources.some(label => !CONFIG_SOURCES.includes(label)) ||
         new Set(event.changed_sources).size !== event.changed_sources.length ||
@@ -159,6 +167,18 @@ function normalize(input, mode = 'input') {
       throw new Error('Invalid configuration resolution record.');
     }
     event.changed_sources = [...event.changed_sources];
+  } else if (type === 'task-override') {
+    if (mode !== 'stored') throw new Error('Task overrides are written only by the runtime.');
+    const fields = ['type', 'override_id', 'pointer', 'value', 'source', 'evidence_path', 'quote_sha256', 'supersedes'];
+    keys(input, fields, fields);
+    event = { type, override_id: input.override_id, pointer: input.pointer, value: structuredClone(input.value), source: input.source,
+      evidence_path: input.evidence_path, quote_sha256: input.quote_sha256, supersedes: input.supersedes };
+    if (!/^O[0-9]{3}$/.test(event.override_id ?? '') || typeof event.pointer !== 'string' || !/^\/[^\u0000]{1,199}$/.test(event.pointer) ||
+        event.value === null || event.value === undefined || event.source !== 'user-instruction' || !pathOK(event.evidence_path) ||
+        typeof event.quote_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(event.quote_sha256) ||
+        (event.supersedes !== null && !/^O[0-9]{3}$/.test(event.supersedes))) {
+      throw new Error('Invalid task override record.');
+    }
   } else if (type === 'dispatch') {
     keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'profile_evidence', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason'],
       ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
@@ -260,7 +280,7 @@ function evidence(task, event) {
 }
 function stateFor(records) {
   const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [],
-    config_records: [] };
+    config_records: [], overrides: [] };
   for (const record of records) {
     const event = record.event;
     if (event.type === 'follow-up') {
@@ -340,6 +360,14 @@ function stateFor(records) {
     } else if (event.type === 'config-resolution') {
       // Provenance only: no worker, follow-up, checkpoint or delivery transition, and valid during active work.
       state.config_records.push(record.sequence);
+    } else if (event.type === 'task-override') {
+      // Provenance only (runtime-written): sequential identities; supersedes names an earlier override of the same pointer.
+      const expected = 'O' + String(state.overrides.length + 1).padStart(3, '0');
+      const earlier = state.overrides.find(item => item.override_id === event.supersedes);
+      if (event.override_id !== expected || (event.supersedes !== null && (!earlier || earlier.pointer !== event.pointer))) {
+        throw new Error('Task overrides must be sequential and may supersede only an earlier override of the same pointer.');
+      }
+      state.overrides.push(event);
     } else {
       if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before recording delivery.');
       if (event.state === 'ready' || event.state === 'merged') {
@@ -378,10 +406,24 @@ function parseRecord(task, name, sequence) {
   return record;
 }
 function verifyEvidence(task, record) {
-  const actual = evidence(task, record.event);
-  if (actual === null ? record.evidence !== null : !object(record.evidence) || record.evidence.path !== actual.path || record.evidence.algorithm !== EVIDENCE_ALGORITHM || record.evidence.sha256 !== actual.sha256 || Object.keys(record.evidence).length !== 3) {
-    throw new Error('Missing or changed audit evidence for record ' + record.sequence + '. Preserve the original evidence; do not silently replace it.');
+  let actual;
+  try { actual = evidence(task, record.event); } catch (error) {
+    if (record.event?.type === 'task-override') throw changedEvidence(record);
+    throw error;
   }
+  if (actual === null ? record.evidence !== null : !object(record.evidence) || record.evidence.path !== actual.path || record.evidence.algorithm !== EVIDENCE_ALGORITHM || record.evidence.sha256 !== actual.sha256 || Object.keys(record.evidence).length !== 3) {
+    throw changedEvidence(record);
+  }
+}
+function changedEvidence(record) {
+  const error = new Error('Missing or changed audit evidence for record ' + record.sequence + '. Preserve the original evidence; do not silently replace it.');
+  // A user-instruction override whose instruction file changed is a precondition failure for configured consumers.
+  if (record.event?.type === 'task-override') {
+    error.code = OVERRIDE_EVIDENCE_CHANGED;
+    error.message = 'The instruction file of task override ' + record.event.override_id + ' (record ' + record.sequence + ', ' + record.event.evidence_path +
+      ') is missing or changed; restore it from git. Overrides keep their original evidence.';
+  }
+  return error;
 }
 function readRecords(task) {
   let resolutions = 0;
@@ -520,6 +562,37 @@ function enforceProfile(task, records, event, installedProfiles) {
     throw new Error('A required replacement must record the generated reason from dispatch-profile verbatim: ' + result.reason);
   }
 }
+const IMPLEMENTER = /(^|:)implementer$/;
+/**
+ * New-event-only rules for configured tasks from the latest resolution's effective settings (never applied on replay, so
+ * historical records stay readable): concurrency caps for dispatches, and local-commit delivery (explicit user instruction).
+ */
+function enforceConfiguredRules(task, records, event) {
+  if (event.type !== 'dispatch' && event.type !== 'delivery') return;
+  const resolutions = records.filter(record => record.event.type === 'config-resolution');
+  if (!resolutions.length) return;
+  const effective = resolutionEvidence(task, resolutions.at(-1)).resolution.effective ?? {};
+  if (event.type === 'delivery') {
+    if (effective.task?.delivery_mode === 'local-commit' && event.state !== 'local-complete') throw new Error(LOCAL_COMMIT_ONLY);
+    return;
+  }
+  const state = stateFor(records);
+  const prior = state.workers.get(event.worker_id);
+  // The replay reports structural errors (duplicate IDs, active workers, role changes) with its own messages.
+  if (state.dispatches.has(event.dispatch_id) || (prior && prior.active)) return;
+  const active = [...state.workers.values()].filter(worker => worker.active);
+  const caps = effective.concurrency ?? {};
+  const agents = active.length + 1;
+  if (positiveInt(caps.max_active_agents) && agents > caps.max_active_agents) {
+    throw new Error('concurrency cap: ' + agents + ' active agents exceed max_active_agents ' + caps.max_active_agents);
+  }
+  if (IMPLEMENTER.test(event.role)) {
+    const implementers = active.filter(worker => IMPLEMENTER.test(worker.role)).length + 1;
+    if (positiveInt(caps.max_implementers) && implementers > caps.max_implementers) {
+      throw new Error('concurrency cap: ' + implementers + ' active implementers exceed max_implementers ' + caps.max_implementers);
+    }
+  }
+}
 
 function viewTargets(task, adoptLegacy) {
   // Preflight every existing component/output before preserving or replacing any view.
@@ -584,7 +657,8 @@ function views(records) {
     let detail = e.type === 'dispatch' ? [e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable'), ...(configured ? profileDetail(e) : [])].join(' · ')
       : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
         : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
-        : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none') : e.state;
+        : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none')
+          : e.type === 'task-override' ? e.override_id + ' / ' + e.pointer + ' / user instruction' + (e.supersedes ? ' / supersedes ' + e.supersedes : '') : e.state;
     ledger.push('| ' + [record.recorded_at, e.type, [e.dispatch_id, e.worker_id].filter(Boolean).join(' / ') || '—', detail].map(md).join(' | ') +
       ' ' + link('records/' + String(record.sequence).padStart(6, '0') + '.json', true) + (reference ? ' · ' + link(reference, true) : '') + ' |');
   }
@@ -664,6 +738,7 @@ export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRo
   }
   enforceRuntimeIdentity(records, event);
   if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles);
+  enforceConfiguredRules(task, records, event);
   const record = { schema_version: 1, sequence: records.length + 1, recorded_at: new Date().toISOString(), event, evidence: evidence(task, event) };
   stateFor([...records, record]);
   const targets = viewTargets(task, adoptLegacy);
@@ -699,7 +774,7 @@ function resolutionText(root, taskId, resolution, warnings) {
 }
 function configEvent(phase, projectId, taskId, changedSources, note, ordinal) {
   if (!Array.isArray(changedSources) || changedSources.some(label => !CONFIG_SOURCES.includes(label))) {
-    throw new Error('Changed configuration sources are limited to ' + CONFIG_SOURCES.join(' and ') + '.');
+    throw new Error('Changed configuration sources are limited to ' + CONFIG_SOURCES.join(', ') + '.');
   }
   if (ordinal > MAX_RESOLUTIONS) throw new Error('Configuration resolution limit exceeded.');
   return normalize({ type: 'config-resolution', phase, project_id: projectId, task_id: taskId,
@@ -768,8 +843,15 @@ export function initializeTask(root, taskPath, { taskBytes, prompt, resolution, 
   }
 }
 
-/** Append one immutable resolution (resume or C2 adoption). Earlier records and evidence are never rewritten. */
-export function appendConfigResolution(root, taskPath, { phase = 'resume', resolution, warnings = [], changedSources = [], note = null, adoptLegacy = false, tasksRoot } = {}) {
+/**
+ * Append one immutable resolution (resume or C2 adoption). Earlier records and evidence are never rewritten. The records are
+ * read, and the evidence and record written, under the task's write lock (withTaskLock); the result carries staleLock.
+ */
+export function appendConfigResolution(root, taskPath, options = {}) {
+  taskDirectory(root, taskPath, options.tasksRoot);
+  return withTaskLock(root, taskPath, () => appendConfigResolutionLocked(root, taskPath, options));
+}
+function appendConfigResolutionLocked(root, taskPath, { phase = 'resume', resolution, warnings = [], changedSources = [], note = null, adoptLegacy = false, tasksRoot } = {}) {
   const task = taskDirectory(root, taskPath, tasksRoot), taskId = taskLocation(taskPath, tasksRoot).taskId, records = readRecords(task);
   const content = resolutionText(root, taskId, resolution, warnings);
   const ordinal = records.filter(record => record.event.type === 'config-resolution').length + 1;
@@ -777,10 +859,7 @@ export function appendConfigResolution(root, taskPath, { phase = 'resume', resol
   const targets = viewTargets(task, adoptLegacy);
   directory(task, 'config', true);
   const target = file(task, event.resolution_path, { missing: true });
-  if (present(target)) {
-    throw new Error('Unreferenced configuration evidence already exists at ' + taskPath + '/' + event.resolution_path + '; inspect it. Evidence is never replaced.');
-  }
-  writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' });
+  const { created, setAside } = writeNewEvidence(task, event.resolution_path, content);
   const sequence = records.length + 1;
   let record, recordFile = null;
   try {
@@ -790,11 +869,181 @@ export function appendConfigResolution(root, taskPath, { phase = 'resume', resol
     writeFileSync(recordFile, JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
   } catch (error) {
     // Remove the new evidence only while no record can reference it.
-    if (recordFile === null || !present(recordFile)) unlinkSync(target);
+    if (created && (recordFile === null || !present(recordFile))) { try { unlinkSync(target); } catch { /* identical bytes are reused next time */ } }
     throw scrub(error, root);
   }
   records.push(record);
-  return { record, records, evidencePath: taskPath + '/' + event.resolution_path, ...writeViews(task, records, targets) };
+  return { record, records, evidencePath: taskPath + '/' + event.resolution_path, setAside: setAside && taskPath + '/' + setAside, ...writeViews(task, records, targets) };
+}
+
+/** Recorded task-override events in record order (after a verified read), applied or not; they own the O00n identities. */
+export function taskOverrideRecords(records) {
+  return records.filter(record => record.event.type === 'task-override');
+}
+/**
+ * Applied task overrides: a task-override record counts only when the record immediately after it is its config-resolution
+ * with phase override. A trailing or interrupted override (the resolution record was never written) stays in the immutable
+ * history but is never applied; a retried `runtime override` records a new one and `resume` ignores it.
+ */
+export function appliedTaskOverrides(records) {
+  return records.filter((record, index) => record.event.type === 'task-override' &&
+    records[index + 1]?.event.type === 'config-resolution' && records[index + 1].event.phase === 'override');
+}
+
+/**
+ * The task's write lock (SF-1). It lives in git's per-worktree directory, never in the working tree: git never tracks it,
+ * so it cannot be committed, shown by git status, fingerprinted, reported or read as task evidence. One worktree holds one
+ * physical copy of the task directory, which is exactly what concurrent writers share.
+ */
+export function taskWriteLockPath(root, taskPath) {
+  const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return join(resolve(root, gitDir), 'kordrun', 'locks', digest(taskPath).slice(0, 24) + '.lock');
+}
+const createLock = (lock, content) => {
+  try { writeFileSync(lock, content, { encoding: 'utf8', flag: 'wx' }); return true; } catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+};
+/** The lock as found: { text, info (parsed or null), ageMs }, or null when it is gone. A link or directory is refused. */
+function readLock(lock) {
+  let stat;
+  try { stat = lstatSync(lock); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (!stat.isFile() || stat.size > 4096) throw new Error('The task write lock ' + lock + ' is not a small regular file; inspect and remove it.');
+  let text;
+  try { text = readFileSync(lock, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  let info = null;
+  try { info = JSON.parse(text); } catch { /* killed between create and write: only the age rule applies */ }
+  return { text, info: object(info) ? info : null, ageMs: Date.now() - stat.mtimeMs };
+}
+const processAlive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+/**
+ * A lock is stale only when (a) it was written on this host and its process is no longer running, or (b) it is older than
+ * STALE_LOCK_MINUTES: a holder writes one evidence file, at most two records and the views, which takes well under a second.
+ */
+function staleReason(held) {
+  const { info } = held;
+  if (info && info.host === hostname() && Number.isSafeInteger(info.pid) && info.pid > 0 && !processAlive(info.pid)) {
+    return 'its process ' + info.pid + ' is no longer running on this host';
+  }
+  if (held.ageMs > STALE_LOCK_MINUTES * 60 * 1000) return 'it is older than ' + STALE_LOCK_MINUTES + ' minutes';
+  return null;
+}
+/** Atomically move the stale lock away; if another writer replaced it meanwhile, put that lock back and give up. */
+function takeOverLock(lock, staleText) {
+  const moved = lock + '.stale-' + randomUUID();
+  try { renameSync(lock, moved); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  if (readFileSync(moved, 'utf8') !== staleText) {
+    try { linkSync(moved, lock); unlinkSync(moved); } catch { /* a newer lock exists; the moved one stays for inspection */ }
+    return false;
+  }
+  unlinkSync(moved);
+  return true;
+}
+function lockedError(taskPath, lock, held) {
+  const holder = held?.info && Number.isSafeInteger(held.info.pid)
+    ? 'process ' + held.info.pid + (typeof held.info.created_at === 'string' ? ' since ' + held.info.created_at : '') : 'an unidentified process';
+  return Object.assign(new Error('Another Kordrun command is writing to task ' + taskPath + ' (write lock held by ' + holder + '); nothing was changed. ' +
+    'Retry when it has finished. If no Kordrun command is running on this task, the lock is stale: it is taken over automatically once its process ' +
+    'has exited on this host or after ' + STALE_LOCK_MINUTES + ' minutes, or remove ' + lock + ' yourself.'), { code: TASK_LOCKED, lock });
+}
+/**
+ * Run `write` under the task's exclusive write lock, created atomically (wx). A held lock refuses at once (no waiting, so a
+ * hook can never hang); a stale one is taken over once and reported in staleLock. The lock is released in finally, and
+ * only while it is still ours. Evidence and records are never deleted or rewritten to recover.
+ */
+export function withTaskLock(root, taskPath, write) {
+  const lock = taskWriteLockPath(root, taskPath);
+  mkdirSync(dirname(lock), { recursive: true });
+  const content = JSON.stringify({ kind: 'kordrun-task-write-lock', schema_version: 1, task: taskPath, pid: process.pid, host: hostname(),
+    created_at: new Date().toISOString(), token: randomUUID() }) + '\n';
+  let staleLock = null;
+  if (!createLock(lock, content)) {
+    const held = readLock(lock);
+    if (held !== null) {
+      const reason = staleReason(held);
+      if (reason === null || !takeOverLock(lock, held.text)) throw lockedError(taskPath, lock, held);
+      staleLock = 'a stale write lock of task ' + taskPath + ' was taken over (' + reason +
+        (held.info && Number.isSafeInteger(held.info.pid) ? '; process ' + held.info.pid : '') + ')';
+    }
+    if (!createLock(lock, content)) throw lockedError(taskPath, lock, readLock(lock));
+  }
+  try {
+    return { ...write(), staleLock };
+  } finally {
+    try { if (readFileSync(lock, 'utf8') === content) unlinkSync(lock); } catch { /* already gone */ }
+  }
+}
+
+/**
+ * Write the next resolution evidence exclusively, under the task write lock. `relative` is config/NNN-resolution.json for the next ordinal, which no
+ * verified record references (record N's resolution_path is checked against its ordinal). A file already there was left by
+ * an interrupted or killed earlier write: identical bytes are reused; different bytes are set aside unchanged as
+ * config/NNN-resolution.orphaned-<k>.json (never deleted or rewritten) and reported to the caller.
+ * Returns { created, setAside: task-relative path | null }.
+ */
+function writeNewEvidence(task, relative, content) {
+  const target = file(task, relative, { missing: true });
+  let setAside = null;
+  if (present(target)) {
+    file(task, relative); // a regular bounded file, never a link or directory
+    if (readFileSync(target, 'utf8') === content) return { created: false, setAside };
+    const stem = relative.replace(/\.json$/, '');
+    for (let k = 1; k <= 999 && setAside === null; k++) {
+      if (!present(file(task, stem + '.orphaned-' + k + '.json', { missing: true }))) setAside = stem + '.orphaned-' + k + '.json';
+    }
+    if (setAside === null) throw new Error('Too many set-aside configuration evidence files for ' + relative + '; inspect them.');
+    renameSync(target, file(task, setAside, { missing: true }));
+  }
+  writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' });
+  return { created: true, setAside };
+}
+
+/**
+ * Record one explicit user-instruction override (runtime `override` command only): an immutable task-override record whose
+ * evidence hashes the instruction file, followed by a config-resolution (phase override, changed task-overrides) holding the
+ * resolution the caller computed with every override applied. The caller has already dry-run the loader and checked the quote.
+ * override: { pointer (loader-normalized), value, evidence_path (task-relative), quote }.
+ */
+export function appendTaskOverride(root, taskPath, options = {}) {
+  taskDirectory(root, taskPath, options.tasksRoot);
+  return withTaskLock(root, taskPath, () => appendTaskOverrideLocked(root, taskPath, options));
+}
+function appendTaskOverrideLocked(root, taskPath, { override, resolution, warnings = [], tasksRoot, note = null } = {}) {
+  const task = taskDirectory(root, taskPath, tasksRoot), taskId = taskLocation(taskPath, tasksRoot).taskId, records = readRecords(task);
+  if (!object(override) || typeof override.quote !== 'string') throw new Error('Supply the override and its quote.');
+  const previous = taskOverrideRecords(records);
+  if (previous.length >= MAX_OVERRIDES) throw new Error('Task override limit exceeded.');
+  // Only applied overrides can be superseded; an interrupted one keeps its identity but was never in effect.
+  const supersedes = ADDITIVE_POINTERS.has(override.pointer) ? null
+    : appliedTaskOverrides(records).filter(record => record.event.pointer === override.pointer).at(-1)?.event.override_id ?? null;
+  const overrideEvent = normalize({ type: 'task-override', override_id: 'O' + String(previous.length + 1).padStart(3, '0'), pointer: override.pointer,
+    value: override.value, source: 'user-instruction', evidence_path: override.evidence_path, quote_sha256: digest(override.quote.replaceAll('\r\n', '\n')),
+    supersedes }, 'stored');
+  const content = resolutionText(root, taskId, resolution, warnings);
+  const ordinal = records.filter(record => record.event.type === 'config-resolution').length + 1;
+  const configEventValue = configEvent('override', resolution.project_id, taskId, ['task-overrides'], note, ordinal);
+  const targets = viewTargets(task, false);
+  const overrideRecord = { schema_version: 1, sequence: records.length + 1, recorded_at: new Date().toISOString(), event: overrideEvent, evidence: evidence(task, overrideEvent) };
+  stateFor([...records, overrideRecord]);
+  directory(task, 'config', true);
+  const target = file(task, configEventValue.resolution_path, { missing: true });
+  const { created, setAside } = writeNewEvidence(task, configEventValue.resolution_path, content);
+  const folder = directory(task, 'records', true);
+  let resolutionFile = null, resolutionRecord;
+  try {
+    resolutionRecord = { schema_version: 1, sequence: records.length + 2, recorded_at: new Date().toISOString(), event: configEventValue, evidence: evidence(task, configEventValue) };
+    stateFor([...records, overrideRecord, resolutionRecord]);
+    writeFileSync(join(folder, recordName(overrideRecord.sequence)), JSON.stringify(overrideRecord, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    resolutionFile = join(folder, recordName(resolutionRecord.sequence));
+    writeFileSync(resolutionFile, JSON.stringify(resolutionRecord, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+  } catch (error) {
+    // The resolution evidence is referenced only by the resolution record: while that record is missing the evidence is
+    // removed, so nothing unreferenced blocks the next append. An override record written without its resolution stays
+    // (records are immutable) but is never applied (appliedTaskOverrides); a retried override or resume continues normally.
+    if (created && (resolutionFile === null || !present(resolutionFile))) { try { unlinkSync(target); } catch { /* identical bytes are reused next time */ } }
+    throw scrub(error, root);
+  }
+  records.push(overrideRecord, resolutionRecord);
+  return { overrideRecord, resolutionRecord, records, evidencePath: taskPath + '/' + configEventValue.resolution_path, setAside: setAside && taskPath + '/' + setAside,
+    ...writeViews(task, records, targets) };
 }
 
 /** Every resolution, with all record evidence, ordinals and project/task identities verified. */
@@ -822,7 +1071,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
   if (values.help) {
     console.log('node tools/workflow/task-record.mjs <docs/tasks/task-id> (--input <event.json> | --render) [--adopt-legacy]');
     console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome. Clock times are recording times, not execution measurements.');
-    console.log('config-resolution records are written only by the runtime. Configured tasks live under tasks.root.');
+    console.log('config-resolution and task-override records are written only by the runtime (runtime override). Configured tasks live under tasks.root.');
     return;
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');

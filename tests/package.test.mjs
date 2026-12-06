@@ -30,6 +30,8 @@ test('private archive installs offline without activating hooks or including aud
   for (const required of ['scripts/pack.mjs', 'scripts/plugin-package.mjs', 'plugin/.claude-plugin/plugin.json', 'tests/plugin.test.mjs', 'tests/package.test.mjs', '.github/workflows/workflow-tools.yml']) assert.ok(files.includes(required), required);
   assert.ok(files.includes('templates/dayflow/.claude/skills/dayflow-task/SKILL.md'));
   assert.ok(files.includes('docs/workflow-config/project-config.v1.schema.json'));
+  // Machine-local resolution (imported by agent-audit.mjs) and CI inventory derivation ship with the runtime.
+  for (const required of ['tools/workflow/machine-local.mjs', 'tools/workflow/ci-inventory.mjs']) assert.ok(files.includes(required), required);
   for (const required of ['tools/workflow/config-loader.mjs', 'tools/workflow/config-json.mjs', 'tools/workflow/config-schema.mjs', 'tools/workflow/config-defaults.v1.json',
     'tests/config-fixtures.mjs', 'tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs']) assert.ok(files.includes(required), required);
   for (const name of files) {
@@ -56,6 +58,7 @@ test('private archive installs offline without activating hooks or including aud
   const artifact = JSON.parse(built.stdout);
   assert.ok(existsSync(join(artifact.destination, 'skills/task/SKILL.md')));
   assert.ok(existsSync(join(artifact.destination, 'tools/workflow/plugin-runtime.mjs')));
+  for (const name of ['machine-local.mjs', 'ci-inventory.mjs', 'config-json.mjs']) assert.ok(existsSync(join(artifact.destination, 'tools/workflow', name)), name);
   assert.equal(existsSync(join(install, '.claude')), false);
 
   // Configuration loader (AC-16): the installed copy ships its modules, defaults and schema, and an offline import

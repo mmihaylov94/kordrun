@@ -23,6 +23,13 @@ dispatch-profile and follow the protocol's Dispatch profiles section: raise unsh
 first, then call with exactly its agent_parameters; a resume sends nothing, replacement-required means
 a replacement with its reason (including legacy anchors without profile_evidence), and a blocked role
 gets a checkpoint, not a dispatch.
+For a configured task, a follow-up instruction that changes configuration (local commit only, fewer
+agents or turns, extra verification, a different agent model or effort) is recorded with runtime
+override <task-dir> --input <file> from its saved prompt before acting on it; a local-commit task ends
+with "committed locally; CI not run; not ready". Exit 3 not-configured means the task has no
+configuration: follow the instruction manually (local commit only means stop before any push or PR)
+and tell the user the runtime did not record it. Exit 3 task-locked means another Kordrun command
+is writing to the task: retry when it finishes, never act on the instruction unrecorded.
 Follow the shorter continuation sequence; a full planner/critic cycle is conditional, not routine.
 Resume actual worker IDs when available in this parent session, with compact changed-facts handoffs.
 Preserve independent review, required checks, exact prompt/result evidence and delivery gates.

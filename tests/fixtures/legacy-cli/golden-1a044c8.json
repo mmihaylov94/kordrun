@@ -1,0 +1,116 @@
+{
+  "feature": {
+    "args": [
+      "parity",
+      "--prompt-file",
+      ".scratch/prompt.md",
+      "--no-launch"
+    ],
+    "status": 0,
+    "stdout": "Task: docs/tasks/<DATE>-parity\nBranch: feat/<DATE>-parity\nWorkflow: feature\n",
+    "stderr": "",
+    "task_keys": [
+      "id",
+      "workflow",
+      "branch",
+      "branch_mode",
+      "base_ref",
+      "base_commit",
+      "session_id",
+      "delivery",
+      "initial_state"
+    ],
+    "task": {
+      "id": "<DATE>-parity",
+      "workflow": "feature",
+      "branch": "feat/<DATE>-parity",
+      "branch_mode": "new",
+      "base_ref": "origin/main",
+      "base_commit": "<COMMIT>",
+      "session_id": null,
+      "delivery": "pull-request",
+      "initial_state": "initialized"
+    },
+    "status_md": "# Task status\n\nInitialized. Next: read the original prompt, draft the plan, then clarify.\n",
+    "prompt": "Build a small feature.\n"
+  },
+  "feature_branch": "feat/<DATE>-parity",
+  "bug": {
+    "args": [
+      "parity-bug",
+      "--prompt",
+      "It crashes.",
+      "--workflow",
+      "bug",
+      "--no-launch",
+      "--base",
+      "origin/main"
+    ],
+    "status": 0,
+    "stdout": "Task: docs/tasks/<DATE>-parity-bug\nBranch: bug/<DATE>-parity-bug\nWorkflow: bug\n",
+    "stderr": "",
+    "task_keys": [
+      "id",
+      "workflow",
+      "branch",
+      "branch_mode",
+      "base_ref",
+      "base_commit",
+      "session_id",
+      "delivery",
+      "initial_state"
+    ],
+    "task": {
+      "id": "<DATE>-parity-bug",
+      "workflow": "bug",
+      "branch": "bug/<DATE>-parity-bug",
+      "branch_mode": "new",
+      "base_ref": "origin/main",
+      "base_commit": "<COMMIT>",
+      "session_id": null,
+      "delivery": "pull-request",
+      "initial_state": "initialized"
+    },
+    "status_md": "# Task status\n\nInitialized. Next: read the original report, reproduce the bug and establish its root cause before planning a fix.\n",
+    "prompt": "It crashes."
+  },
+  "bug_branch": "bug/<DATE>-parity-bug",
+  "refusals": {
+    "bad_slug": {
+      "args": [
+        "Bad_Slug",
+        "--prompt",
+        "x",
+        "--no-launch"
+      ],
+      "status": 1,
+      "stdout": "",
+      "stderr": "Use a lowercase task slug of at most 60 letters/digits/hyphens.\n"
+    },
+    "bad_workflow": {
+      "args": [
+        "other-slug",
+        "--prompt",
+        "x",
+        "--workflow",
+        "chore",
+        "--no-launch"
+      ],
+      "status": 1,
+      "stdout": "",
+      "stderr": "Use --workflow feature or bug.\n"
+    },
+    "dirty_tree": {
+      "args": [
+        "dirty-slug",
+        "--prompt",
+        "x",
+        "--no-launch"
+      ],
+      "status": 1,
+      "stdout": "",
+      "stderr": "Working tree is not clean. Finish the current task or use a separate worktree; nothing was stashed.\n"
+    }
+  },
+  "git_status": "?? dirty.txt\n?? docs/tasks/<DATE>-parity-bug/prompts/001.md\n?? docs/tasks/<DATE>-parity-bug/status.md\n?? docs/tasks/<DATE>-parity-bug/task.json\n"
+}

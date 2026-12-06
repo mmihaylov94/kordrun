@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 2,
+  "recorded_at": "2026-12-06T15:04:14.694Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D002",
+    "worker_id": "W-dayflow-survey",
+    "mode": "new",
+    "role": "general-purpose",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "plan",
+    "group": "G1",
+    "dependencies": [],
+    "ownership": [
+      "READ ONLY"
+    ],
+    "snapshot": "dayflow 2885467",
+    "prompt_path": "agents/002-dayflow-survey-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/002-dayflow-survey-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f9bf145f235f4b4a727154fa3de634083f35bdf9efdf4b9d8d91821e381b615d"
+  }
+}

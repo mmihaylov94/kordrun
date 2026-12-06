@@ -144,13 +144,27 @@ export const ps51Stderr = stderr => ['gh : ' + stderr.trimEnd(), 'At line:1 char
 
 export const defaultWorkflows = () => [{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: true, expected_checks: [LINUX, WINDOWS], note: 'runs on every pull request' }];
 
+/** A workflow whose facts are all derived: literal name, pull_request (applicable), matrix names LINUX and WINDOWS. */
+export const DERIVED_WORKFLOW_YAML = 'name: ' + WORKFLOW_NAME + '\non: pull_request\njobs:\n  tooling:\n    name: Workflow tooling checks (${{ matrix.label }})\n' +
+  '    strategy:\n      matrix:\n        include:\n          - label: Linux\n          - label: Windows\n';
+/** A workflow with a literal name whose applicability (paths filter) and job `checks` (reusable workflow) need audited decisions. */
+export const DECIDABLE_WORKFLOW_YAML = 'name: ' + WORKFLOW_NAME + "\non:\n  pull_request:\n    paths:\n      - 'tools/**'\njobs:\n  checks:\n" +
+  '    uses: ./.github/workflows/reusable-checks.yml\n';
+export const DECIDABLE_JOB = 'job:checks';
+/** Audited decisions for DECIDABLE_WORKFLOW_YAML equivalent to an inventory entry { applicable, expected_checks, note }. */
+export const inventoryDecisions = (workflows = defaultWorkflows()) => workflows.flatMap(workflow => [
+  { file: workflow.file, fact: 'applicability', applicable: workflow.applicable, reason: workflow.note ?? 'the fixture workflow runs for this change' },
+  ...(workflow.applicable ? [{ file: workflow.file, fact: DECIDABLE_JOB, expected_checks: [...workflow.expected_checks], reason: 'the reusable workflow posts these checks' }] : [])
+]);
+
 /**
  * Write one saved gh observation set and its bundle below <taskPath>/evidence/ci/<id>/ and return
  * { rel (task-relative bundle path), arg (CLI argument), bundle, dir }.
  * spec members (all optional except head): head, prHead, base, prBase, checks, pr, recheck, runs, rulesets, branch, protection,
- * workflows, exclusions, manual, carried, verification, bundle (a function editing the finished bundle).
+ * decisions, exclusions, manual, carried, verification, bundle (a function editing the finished bundle).
  */
 export function writeGhCase(p, taskPath, id, spec) {
+  if (Object.hasOwn(spec, 'workflows')) throw new Error('writeGhCase: spec.workflows was replaced by spec.decisions (the inventory is derived).');
   const head = spec.head;
   const dirRel = `evidence/ci/${id}`;
   const taskDir = join(p.root, ...taskPath.split('/'));
@@ -183,7 +197,8 @@ export function writeGhCase(p, taskPath, id, spec) {
     rulesets: source('rulesets', has('rulesets') ? spec.rulesets : rulesWith()),
     branch: source('branch', has('branch') ? spec.branch : SAMPLES.branch),
     branch_protection: has('protection') ? source('branch-protection', spec.protection) : null,
-    workflow_inventory: { workflows: spec.workflows ?? defaultWorkflows() },
+    // The workflow inventory is derived from the head; only undeterminable facts carry audited decisions.
+    decisions: spec.decisions ?? [],
     exclusions: spec.exclusions ?? [],
     manual_acceptance: spec.manual ?? [],
     carried_gates: spec.carried ?? [],

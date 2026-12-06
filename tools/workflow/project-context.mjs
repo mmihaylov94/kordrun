@@ -1,11 +1,14 @@
 // Project configuration context for the plugin runtime. The only runtime caller of loadConfig.
-// Machine-local inputs are deliberately not passed (A-03 deferred), so effective.machine stays null.
+// Machine-local inputs (flag, environment, machine-local file, default) are passed through machine-local.mjs (A-03); the
+// loader records their source labels with <redacted> values, so evidence never holds machine values.
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { git } from './start-task.mjs';
 import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode } from './config-loader.mjs';
 import { evaluateProfile } from './dispatch-profile.mjs';
+import { readTaskRecords, appliedTaskOverrides } from './task-record.mjs';
+import { machineDefaults, resolveMachineLocal } from './machine-local.mjs';
 
 export const CONFIG_FILE = PROJECT_CONFIG_FILE;
 export const BOOTSTRAP_POLICY = Object.freeze({
@@ -32,8 +35,54 @@ export function requireCommitted(detected, message = 'commit or restore kordrun.
   if (detected.present && (!detected.tracked || detected.modified)) throw new Error(message);
 }
 
-export function loadProject(root, { task } = {}) {
-  return loadConfig({ repositoryRoot: root, platform: platform(), ...(task ? { task } : {}) });
+/** Machine-local resolution for this process (values stay in memory; only labels reach the loader's evidence). */
+export function machineLocal(root, { env = process.env } = {}) {
+  const home = homedir();
+  return resolveMachineLocal({ platform: process.platform, env, home, repositoryRoot: root, defaults: machineDefaults({ platform: process.platform, env, home }) });
+}
+
+const MACHINE_FILE_LABEL = 'the machine-local file (KORDRUN_MACHINE_FILE or its default location)';
+/** Human names of the machine-local sources behind these diagnostics (variable names, flags, the machine file); never values. */
+export function machineLocalSources(diagnostics) {
+  const names = [];
+  for (const item of diagnostics ?? []) {
+    const source = String(item.source ?? '');
+    const name = source.startsWith('env:') ? 'environment variable ' + source.slice(4)
+      : source.startsWith('flag:') ? 'flag ' + source.slice(5)
+        : source === 'default' ? 'the default machine-local location' : MACHINE_FILE_LABEL;
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+/** Headline for machine-local resolver failures: names the sources, never kordrun.config.json, never a value. */
+export function machineLocalHeadline(diagnostics, tail = 'nothing was changed.') {
+  return 'Machine-local configuration is invalid (' + machineLocalSources(diagnostics).join(', ') + ')' + (tail ? '; ' + tail : '.');
+}
+
+export function loadProject(root, { task, env = process.env } = {}) {
+  const machine = machineLocal(root, { env });
+  // A broken machine-local file or conflicting variables stop the command (labels and messages only, never values),
+  // with their own headline (diagnosticsError) rather than the project file's.
+  // Resolver warnings (labels only, for example both default collector directories exist) reach the user with the result.
+  const machineWarnings = (machine.warnings ?? []).map(message => ({ code: 'machine.warning', severity: 'warning', layer: 'machine-local', message: String(message) }));
+  if (machine.diagnostics.length) return { ok: false, config: null, resolution: null, diagnostics: [...machine.diagnostics], warnings: machineWarnings, machineLocal: true };
+  const result = loadConfig({ repositoryRoot: root, platform: platform(), machineLocal: machine.loaderInput, ...(task ? { task } : {}) });
+  return machineWarnings.length ? { ...result, warnings: [...(result.warnings ?? []), ...machineWarnings] } : result;
+}
+
+const parentOf = taskPath => taskPath.split('/').slice(0, -1).join('/');
+/** Recorded user-instruction overrides as loader entries (record order; the loader applies supersession). */
+export function persistedOverrides(taskPath, records) {
+  return appliedTaskOverrides(records).map(record => ({ pointer: record.event.pointer, value: structuredClone(record.event.value), source: 'user-instruction',
+    evidence: taskPath + '/' + record.event.evidence_path }));
+}
+/**
+ * Every override that applies to a task: the launch arguments from task.json, then the recorded task-override records in
+ * record order. Reading the records verifies their evidence; a changed instruction file throws ERR_KORDRUN_OVERRIDE_EVIDENCE_CHANGED.
+ */
+export function taskOverrides(root, taskPath, task, { records } = {}) {
+  const list = records ?? readTaskRecords(root, taskPath, { tasksRoot: parentOf(taskPath) });
+  return [...launchOverrides(taskPath, task?.launch_arguments), ...persistedOverrides(taskPath, list)];
 }
 
 /** Printable diagnostics: every message, then the warnings. Nothing is written by the caller on failure. */
@@ -41,7 +90,9 @@ export function diagnosticLines(result) {
   return [...(result?.diagnostics ?? []).map(item => item.message), ...(result?.warnings ?? []).map(item => 'warning: ' + item.message)];
 }
 export function diagnosticsError(headline, result) {
-  return Object.assign(new Error([headline, ...diagnosticLines(result)].join('\n')), { diagnostics: result?.diagnostics ?? [] });
+  // A machine-local failure keeps the caller's consequence ("nothing was changed.") under its own headline.
+  if (result?.machineLocal) headline = machineLocalHeadline(result.diagnostics, headline.includes(';') ? headline.slice(headline.indexOf(';') + 1).trim() : 'nothing was changed.');
+  return Object.assign(new Error([headline, ...diagnosticLines(result)].join('\n')), { diagnostics: result?.diagnostics ?? [], machineLocal: Boolean(result?.machineLocal) });
 }
 
 /** Operational policy. A null result is the bootstrap (unconfigured) policy. */
@@ -122,7 +173,8 @@ export function validateInWorktree(root, baseCommit, taskPath, taskBytes, overri
     if (result.ok) outcome = { result };
     else {
       const clean = item => ({ ...item, message: scrub(item.message) });
-      outcome = { result: { ok: false, config: null, resolution: null, diagnostics: result.diagnostics.map(clean), warnings: result.warnings.map(clean) } };
+      outcome = { result: { ok: false, config: null, resolution: null, diagnostics: result.diagnostics.map(clean), warnings: result.warnings.map(clean),
+        ...(result.machineLocal ? { machineLocal: true } : {}) } };
     }
   } catch (error) {
     outcome = { error: Object.assign(new Error(scrub(error.message)), { code: error.code }) };
@@ -287,12 +339,20 @@ export function taskSource(resolution, taskPath) {
   return resolution?.sources?.find(item => item.layer === 'task' && item.label === taskPath + '/task.json') ?? null;
 }
 
-/** Changed sources that justify an append: the project file and the shared defaults label only. */
-export function changedSources(previous, next) {
+const canonicalJson = value => (Array.isArray(value) ? '[' + value.map(canonicalJson).join(',') + ']'
+  : value && typeof value === 'object' ? '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}' : JSON.stringify(value));
+const overrideSet = resolution => canonicalJson({ applied: (resolution?.applied_overrides ?? []).filter(entry => entry.layer === 'task'),
+  superseded: (resolution?.superseded_overrides ?? []).filter(entry => entry.layer === 'task') });
+/**
+ * Changed sources that justify an append: the project file, the shared defaults label and (unless overrides is false) the
+ * applied or superseded task overrides. Machine-local labels and task-layer source hashes never count.
+ */
+export function changedSources(previous, next, { overrides = true } = {}) {
   const changed = [];
   if (sourceOf(previous, 'project')?.sha256 !== sourceOf(next, 'project')?.sha256) changed.push(CONFIG_FILE);
   const a = sourceOf(previous, 'shared'), b = sourceOf(next, 'shared');
   if (a?.label !== b?.label || a?.sha256 !== b?.sha256) changed.push('shared');
+  if (overrides && overrideSet(previous) !== overrideSet(next)) changed.push('task-overrides');
   return changed;
 }
 
@@ -326,12 +386,18 @@ export function installedProfiles(agentsDirectory) {
 }
 
 export const UNMIGRATED = Object.freeze([
-  'machine-local inputs (audit data directory, collector directory, Claude executable) are not passed; deferred (A-03)',
-  'the binding/event store stays at .dayflow/agent-audit and DAYFLOW_* variable names are unchanged',
-  'user-instruction overrides (delivery mode, profiles, caps, extra_verification) are not recorded',
-  'the legacy start-task CLI (tools/workflow/start-task.mjs) ignores configuration',
-  'validator profiles (tools/workflow/validate.mjs) ignore configuration',
+  'existing audit stores are used in place: a legacy .dayflow/agent-audit or Dayflow user store is not migrated before roadmap step 9',
+  'the running collector, its service identity and scheduled task keep their installed names; installation and live upgrades stay in roadmap steps 8-9',
+  'events of a legacy /dayflow-* session before runtime bind are not captured',
 ]);
+
+export const OVERRIDE_NOTE = 'record each explicit user instruction that narrows this task (local-commit delivery, lower caps, model or effort, extra verification) with runtime override <task-dir> --input <file>, quoting prompts/001.md or a clarification file';
+/** Applied and superseded user-instruction overrides of a resolution (launch arguments are task identity, not listed). */
+export function overridesSummary(resolution) {
+  const pick = entry => ({ pointer: entry.pointer, value: structuredClone(entry.value), evidence: entry.evidence });
+  return { applied: (resolution?.applied_overrides ?? []).filter(entry => entry.layer === 'task' && entry.source === 'user-instruction').map(pick),
+    superseded: (resolution?.superseded_overrides ?? []).filter(entry => entry.layer === 'task' && entry.source === 'user-instruction').map(pick) };
+}
 
 /**
  * Coordinator summary built from resolution.effective only (never the raw config).
@@ -345,6 +411,7 @@ export function summary({ resolution, warnings = [], latest = null, installedPro
     allNotes.push('platform differs from the recorded resolution (recorded ' + latest.resolution.platform + ', current ' + resolution.platform + ')');
   }
   if (status === 'unchanged' && latest) allNotes.unshift('unchanged since record ' + latest.sequence);
+  if (status === 'recorded') allNotes.push(OVERRIDE_NOTE);
   const prefix = path => (path && taskPath && !path.startsWith(taskPath + '/') ? taskPath + '/' + path : path);
   // Fresh evaluation per role (no worker): what a new dispatch would send or take from the installed definition file.
   const profiles = {}, blockedRoles = [];
@@ -387,6 +454,7 @@ export function summary({ resolution, warnings = [], latest = null, installedPro
     },
     profiles,
     blocked_roles: blockedRoles,
+    overrides: overridesSummary(resolution),
     unmigrated: [...UNMIGRATED],
   };
 }

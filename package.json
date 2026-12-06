@@ -23,7 +23,7 @@
     "plugin/"
   ],
   "scripts": {
-    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs tests/plugin.test.mjs tests/config-runtime.test.mjs tests/outcome-record.test.mjs tests/config-json.test.mjs tests/config-loader.test.mjs tests/config-contract.test.mjs tests/command-render.test.mjs tests/shell-probe.test.mjs tests/verification.test.mjs tests/delivery-context.test.mjs tests/ci-readiness.test.mjs tests/dispatch-profile.test.mjs tests/profile-record.test.mjs tests/profile-report.test.mjs",
+    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs tests/plugin.test.mjs tests/config-runtime.test.mjs tests/outcome-record.test.mjs tests/config-json.test.mjs tests/config-loader.test.mjs tests/config-contract.test.mjs tests/command-render.test.mjs tests/shell-probe.test.mjs tests/verification.test.mjs tests/delivery-context.test.mjs tests/ci-readiness.test.mjs tests/dispatch-profile.test.mjs tests/profile-record.test.mjs tests/profile-report.test.mjs tests/legacy-cli.test.mjs tests/validator-profiles.test.mjs tests/override-runtime.test.mjs tests/ci-inventory.test.mjs tests/machine-local.test.mjs tests/rename-compat.test.mjs tests/legacy-capture.test.mjs tests/dayflow-equality.test.mjs tests/dayflow-live.test.mjs tests/historical-resume.test.mjs",
     "validate": "node tools/workflow/validate.mjs",
     "check": "npm run validate && npm test",
     "pack:local": "node scripts/pack.mjs",

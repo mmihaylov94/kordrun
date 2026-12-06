@@ -4,13 +4,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, linkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
-import { join, posix, relative, resolve, sep, isAbsolute, win32 } from 'node:path';
+import { join, relative, resolve, sep, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { STORE_CONFLICT, STORE_ERROR_CODES, resolveAuditDataDir } from './machine-local.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const STORE = '.dayflow/agent-audit';
+/** Project (checkout) stores, repository-relative. The legacy store stays in use while it exists (C2). */
+export const LEGACY_PROJECT_STORE = '.dayflow/agent-audit';
+export const PROJECT_STORE = '.kordrun/agent-audit';
+export const SERVICE = 'kordrun-agent-audit';
+/** Health identities accepted from a receiver: the canonical one and the legacy Dayflow one. */
+export const SERVICE_IDENTITIES = Object.freeze([SERVICE, 'dayflow-agent-audit']);
 const MAX_BODY = 1024 * 1024;
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const HOOKS = new Set(['SessionStart', 'SessionEnd', 'SubagentStart', 'SubagentStop', 'PostToolUse', 'PostToolUseFailure']);
@@ -186,28 +191,64 @@ export function sanitizeEvent(event) {
   return { schema_version: 1, event_id: randomUUID(), recorded_at: new Date().toISOString(), ...selected };
 }
 
-export function writeEvent(root, event) {
+const STORE_PART = /^[A-Za-z0-9._-]{1,128}$/;
+const coded = (code, message) => Object.assign(new Error(message), { code });
+
+// Exists without following a final link; a linked store is refused later by directory().
+function present(root, path) {
+  try { lstatSync(join(root, ...path.split('/'))); return true; } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+/**
+ * The project store of a checkout: the legacy .dayflow/agent-audit while it exists, otherwise
+ * .kordrun/agent-audit (created on demand). Both present throws ERR_KORDRUN_STORE_CONFLICT. Reads no
+ * configuration; the hook and the runtime share this one rule.
+ */
+export function projectStoreDir(root) {
+  const legacy = present(root, LEGACY_PROJECT_STORE), canonical = present(root, PROJECT_STORE);
+  if (legacy && canonical) {
+    throw coded(STORE_CONFLICT, 'Two project audit stores exist (' + LEGACY_PROJECT_STORE + ' and ' + PROJECT_STORE +
+      '); migrate explicitly in roadmap step 9. Nothing was read or written.');
+  }
+  return legacy ? { dir: LEGACY_PROJECT_STORE, label: 'legacy' } : { dir: PROJECT_STORE, label: 'canonical' };
+}
+
+// A repository-relative store directory: plain components only, no traversal, separators or drive letters.
+function storeOf(root, storeDir) {
+  if (storeDir === undefined || storeDir === null) return projectStoreDir(root).dir;
+  if (typeof storeDir !== 'string' || storeDir.length > 512 ||
+      !storeDir.split('/').every(part => STORE_PART.test(part) && part !== '.' && part !== '..' && !/[. ]$/.test(part))) {
+    throw new Error('Invalid audit store directory.');
+  }
+  return storeDir;
+}
+
+export function writeEvent(root, event, { storeDir } = {}) {
   const saved = sanitizeEvent(event);
-  const folder = directory(root, STORE + '/events');
+  const folder = directory(root, storeOf(root, storeDir) + '/events');
   const temporary = join(folder, saved.event_id + '.tmp');
   writeFileSync(temporary, JSON.stringify(saved) + '\n', { flag: 'wx', mode: 0o600 });
   renameSync(temporary, join(folder, saved.event_id + '.json'));
   return saved;
 }
 
-function records(root, category) {
-  const folder = directory(root, STORE + '/' + category, false);
+function records(root, category, storeDir) {
+  const folder = directory(root, storeOf(root, storeDir) + '/' + category, false);
   if (!folder) return [];
   return readdirSync(folder).filter(name => name.endsWith('.json')).map(name => readJson(join(folder, name)));
 }
-export function readEvents(root) { return records(root, 'events'); }
-export function readBindings(root) { return records(root, 'bindings'); }
+export function readEvents(root, { storeDir } = {}) { return records(root, 'events', storeDir); }
+export function readBindings(root, { storeDir } = {}) { return records(root, 'bindings', storeDir); }
 
 // A task binding names one lowercase task directory directly under the tasks root (default docs/tasks).
 const safeRoot = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\\:\0-\x1f]/.test(value) &&
   value.split('/').every(part => part && part !== '.' && part !== '..' && !/[. ]$/.test(part));
-export function bindTask(root, taskPath, sessionId, { tasksRoot } = {}) {
+export function bindTask(root, taskPath, sessionId, { tasksRoot, storeDir } = {}) {
   const base = tasksRoot ?? 'docs/tasks';
+  const store = storeOf(root, storeDir);
   if (!safeRoot(base)) throw new Error('Unsafe tasks root.');
   if (!identifier(sessionId)) throw new Error('Provide the actual Claude session ID.');
   const normalized = typeof taskPath === 'string' ? taskPath.replaceAll('\\', '/') : '';
@@ -219,7 +260,7 @@ export function bindTask(root, taskPath, sessionId, { tasksRoot } = {}) {
   const task = readJson(join(taskDir, 'task.json'));
   const branch = execFileSync('git', ['branch', '--show-current'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   if (!branch || task.branch !== branch) throw new Error('Task branch does not match the current checkout.');
-  const folder = directory(root, STORE + '/bindings');
+  const folder = directory(root, store + '/bindings');
   const destination = join(folder, digest(sessionId) + '.json');
   const binding = { schema_version: 1, session_id: sessionId, task_path: normalized, branch, bound_at: new Date().toISOString() };
   const temporary = join(folder, randomUUID() + '.tmp');
@@ -255,15 +296,17 @@ export function telemetryEnv(port) {
   };
 }
 
-// With `sink`, sanitized storage is the caller's job and `root` is unused. `health()` adds fields to /health.
-// Optional `control({ method, url, headers })` answers /control/* requests with { status, body } or null (404).
-export async function startServer({ root, port = 0, sink, health, control }) {
+// With `sink`, sanitized storage is the caller's job and `root`/`storeDir` are unused. `health()` adds fields
+// to /health. Optional `control({ method, url, headers })` answers /control/* requests with { status, body } or
+// null (404). Without `storeDir` the checkout's project store (projectStoreDir) is used.
+export async function startServer({ root, storeDir, port = 0, sink, health, control }) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid receiver port.');
   for (const [name, value] of Object.entries({ sink, health, control })) {
     if (value !== undefined && typeof value !== 'function') throw new Error('Invalid receiver option: ' + name);
   }
-  if (!sink) directory(root, STORE + '/events');
-  const store = sink ?? (event => { writeEvent(root, event); });
+  const dir = sink ? null : storeOf(root, storeDir);
+  if (!sink) directory(root, dir + '/events');
+  const store = sink ?? (event => { writeEvent(root, event, { storeDir: dir }); });
   const server = createServer((request, response) => {
     const reply = (status, data) => {
       if (!response.writableEnded) {
@@ -275,7 +318,7 @@ export async function startServer({ root, port = 0, sink, health, control }) {
     if (request.method === 'GET' && request.url === '/health') {
       let extra = {};
       try { extra = health ? health() ?? {} : {}; } catch { reply(500, { error: 'Health is unavailable.' }); return; }
-      reply(200, { service: 'dayflow-agent-audit', schema_version: 1, ...extra });
+      reply(200, { service: SERVICE, schema_version: 1, ...extra });
       return;
     }
     if (control && request.url?.startsWith('/control/')) {
@@ -325,18 +368,14 @@ export async function startServer({ root, port = 0, sink, health, control }) {
   };
 }
 
-// User store location: DAYFLOW_AUDIT_HOME, else the default from audit-store.mjs defaultDataDir (kept in
-// sync by hand, because the hook must decide without importing that module). Under the test guard the
-// real default is never consulted.
-export function userStoreDir(env = process.env) {
-  if (env.DAYFLOW_AUDIT_HOME) return isAbsolute(env.DAYFLOW_AUDIT_HOME) ? env.DAYFLOW_AUDIT_HOME : null;
-  if (env.DAYFLOW_REQUIRE_OVERRIDES === '1') return null;
-  if (process.platform === 'win32') {
-    const local = env.LOCALAPPDATA && win32.isAbsolute(env.LOCALAPPDATA) ? env.LOCALAPPDATA : win32.join(homedir(), 'AppData', 'Local');
-    return win32.join(local, 'Dayflow', 'agent-audit');
-  }
-  const data = env.XDG_DATA_HOME && posix.isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : posix.join(homedir(), '.local', 'share');
-  return posix.join(data, 'dayflow', 'agent-audit');
+// User store location through machine-local.mjs: KORDRUN_AUDIT_HOME, then DAYFLOW_AUDIT_HOME (equal values
+// warn, different values are machine.env-conflict), then the machine-local file, then the default (the legacy
+// Dayflow location while only it exists; both defaults present is ERR_KORDRUN_STORE_CONFLICT). The split guard
+// refuses a resolution that differs from an existing legacy store (ERR_KORDRUN_STORE_SPLIT). Under the test
+// guard (KORDRUN_REQUIRE_OVERRIDES or DAYFLOW_REQUIRE_OVERRIDES = 1) only the environment and an explicitly
+// located machine file count; otherwise null. Errors carry .code and .diagnostics and never include values.
+export function userStoreDir(env = process.env, { platform, home, machineFile } = {}) {
+  return resolveAuditDataDir({ env, platform, home, machineFile }).dir;
 }
 
 // Loaded only when a user store directory exists, so the legacy path never imports the new module.
@@ -347,6 +386,8 @@ async function openUserStore() {
   const store = api.openStore(dir, { create: false });
   return store ? { store, api } : null;
 }
+
+const storeFailure = error => STORE_ERROR_CODES.includes(error?.code);
 
 // Returns true only after the event is stored in the user store; the caller writes legacy otherwise.
 async function writeUserStore(event) {
@@ -376,11 +417,12 @@ export async function main(argv = process.argv.slice(2)) {
       if (event) {
         // Exactly one destination: the user store for a registered repository, otherwise (or on any
         // failure before that write completes) the legacy checkout store, as before.
+        // Store conflicts, a split store and invalid machine-local input propagate: nothing is written.
         let written = false;
-        try { written = await writeUserStore(event); } catch { written = false; }
+        try { written = await writeUserStore(event); } catch (error) { if (storeFailure(error)) throw error; written = false; }
         if (!written) writeEvent(ROOT, event);
       }
-    } catch { process.stderr.write('Dayflow audit: metadata was not captured; inspect audit coverage.\n'); }
+    } catch { process.stderr.write('Kordrun audit: metadata was not captured; inspect audit coverage.\n'); }
     return; // Observational hooks never change permissions or block the task.
   }
   if (command === 'bind') {
@@ -392,9 +434,15 @@ export async function main(argv = process.argv.slice(2)) {
       opened = await openUserStore();
       registered = Boolean(opened?.store.projectFor(ROOT));
       if (registered) previous = opened.store.sessionRecord(values.session);
-    } catch { process.stderr.write('Dayflow audit: user audit store unavailable; binding in this checkout only.\n'); }
+    } catch (error) {
+      if (storeFailure(error)) {
+        process.stderr.write('Kordrun audit: ' + error.message + '\nNothing was bound.\n');
+        throw error;
+      }
+      process.stderr.write('Kordrun audit: user audit store unavailable; binding in this checkout only.\n');
+    }
     if (previous && opened.api.pathKey(previous.worktree_root) !== opened.api.pathKey(ROOT)) {
-      process.stderr.write('Dayflow audit: this session is registered to a different worktree; nothing was bound.\n');
+      process.stderr.write('Kordrun audit: this session is registered to a different worktree; nothing was bound.\n');
       throw new Error('Session is registered to a different worktree.');
     }
     const binding = bindTask(ROOT, positionals[0], values.session);
@@ -403,11 +451,11 @@ export async function main(argv = process.argv.slice(2)) {
       try { opened.store.registerSession({ sessionId: values.session, worktreeRoot: ROOT, source: 'bind' }); }
       catch (error) {
         if (error.code === 'SESSION_CONFLICT') {
-          process.stderr.write('Dayflow audit: the binding was saved, but another worktree registered this session meanwhile; its user-store events are excluded from export.\n');
+          process.stderr.write('Kordrun audit: the binding was saved, but another worktree registered this session meanwhile; its user-store events are excluded from export.\n');
           throw error;
         }
         // The binding is persisted; a later hook or a rerun of bind registers the session.
-        process.stderr.write('Dayflow audit: binding saved, but the session was not registered in the user audit store; rerun bind to retry.\n');
+        process.stderr.write('Kordrun audit: binding saved, but the session was not registered in the user audit store; rerun bind to retry.\n');
       }
     }
     console.log(JSON.stringify(binding));
@@ -454,7 +502,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
     return;
   }
-  console.log('Dayflow agent audit:');
+  console.log('Kordrun agent audit:');
   console.log('  bind docs/tasks/<id> --session <actual-Claude-session-id>');
   console.log('  serve [--port 4319]       keep open for extension sessions');
   console.log('  env [--port 4319]         JSON environment for a fresh Claude/VS Code process');
@@ -464,7 +512,7 @@ export async function main(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().catch(() => {
-    console.error('Dayflow audit command failed. Check arguments, local paths, port and native executable; no payload was printed.');
+    console.error('Kordrun audit command failed. Check arguments, local paths, port and native executable; no payload was printed.');
     process.exitCode = 1;
   });
 }

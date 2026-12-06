@@ -235,10 +235,11 @@ test('AC-1 the loader accepts deeply frozen caller inputs (it never mutates them
 
 test('AC-1 process.env, platform and the working directory never decide configuration values', () => {
   const canary = process.platform === 'win32' ? 'C:\\canary-process-env\\audit' : '/canary-process-env/audit';
-  withProcessEnv({ DAYFLOW_AUDIT_HOME: canary, DAYFLOW_COLLECTOR_HOME: canary, CLAUDE_CODE_EFFORT_LEVEL: 'max' }, () => {
+  withProcessEnv({ DAYFLOW_AUDIT_HOME: canary, DAYFLOW_COLLECTOR_HOME: canary, KORDRUN_AUDIT_HOME: canary, KORDRUN_COLLECTOR_HOME: canary, KORDRUN_CLAUDE_EXECUTABLE: canary, DAYFLOW_CLAUDE_BIN: canary, CLAUDE_CODE_EFFORT_LEVEL: 'max' }, () => {
     const result = good(minimal(), { platform: process.platform === 'win32' ? 'linux' : 'windows' });
     assert.equal(result.config.machine.audit_data_dir, null);
     assert.equal(result.config.machine.collector_install_dir, null);
+    assert.equal(result.config.machine.claude_executable, null);
     assert.ok(!JSON.stringify(result).includes('canary-process-env'));
     const injected = good(minimal(), { machineLocal: { env: { DAYFLOW_AUDIT_HOME: '/explicit/audit' } } });
     assert.equal(injected.config.machine.audit_data_dir, '/explicit/audit');
@@ -1232,7 +1233,8 @@ const COLLECTOR = '/machine/collector_install_dir';
 const CLAUDE = '/machine/claude_executable';
 const TIERS = {
   flag: { label: 'flag:--data-dir', make: value => ({ flags: { '--data-dir': value } }) },
-  env: { label: 'env:DAYFLOW_AUDIT_HOME', make: value => ({ env: { DAYFLOW_AUDIT_HOME: value } }) },
+  env: { label: 'env:KORDRUN_AUDIT_HOME', make: value => ({ env: { KORDRUN_AUDIT_HOME: value } }) },
+  legacyEnv: { label: 'env:DAYFLOW_AUDIT_HOME', make: value => ({ env: { DAYFLOW_AUDIT_HOME: value } }) },
   file: { label: 'machine-local-file', make: value => ({ file: { entries: [{ pointer: AUDIT, value }] } }) },
   default: { label: 'default', make: value => ({ defaults: { [AUDIT]: value } }) }
 };
@@ -1240,11 +1242,12 @@ const merge = (...parts) => Object.assign({}, ...parts);
 const appliedFor = (result, pointer) => result.resolution.applied_overrides.filter(item => item.pointer === pointer);
 const sourceLabels = result => result.resolution.sources.map(source => source.label);
 
-test('M-01 precedence is flag, then DAYFLOW_AUDIT_HOME, then the file, then the default', () => {
+test('M-01 precedence is flag, then KORDRUN_AUDIT_HOME or the legacy DAYFLOW_AUDIT_HOME, then the file, then the default', () => {
   const all = merge(TIERS.flag.make('/flag/audit'), TIERS.env.make('/env/audit'), TIERS.file.make('/file/audit'), TIERS.default.make('/default/audit'));
   const steps = [
     ['flag', all, '/flag/audit'],
     ['env', { env: all.env, file: all.file, defaults: all.defaults }, '/env/audit'],
+    ['legacyEnv', { env: { DAYFLOW_AUDIT_HOME: '/legacy/audit' }, file: all.file, defaults: all.defaults }, '/legacy/audit'],
     ['file', { file: all.file, defaults: all.defaults }, '/file/audit'],
     ['default', { defaults: all.defaults }, '/default/audit']
   ];
@@ -1265,11 +1268,47 @@ test('M-01 precedence is flag, then DAYFLOW_AUDIT_HOME, then the file, then the 
     assert.equal(source.layer, 'machine-local');
     assert.equal(source.sha256, null);
     assert.equal(result.resolution.effective.machine.audit_data_dir, '<redacted>');
-    for (const value of ['/flag/audit', '/env/audit', '/file/audit', '/default/audit']) assert.ok(!JSON.stringify(result.resolution).includes(value), tier + ' ' + value);
+    for (const value of ['/flag/audit', '/env/audit', '/legacy/audit', '/file/audit', '/default/audit']) assert.ok(!JSON.stringify(result.resolution).includes(value), tier + ' ' + value);
   }
   const none = good(minimal(), { machineLocal: {} });
   assert.deepEqual({ ...none.config.machine }, { audit_data_dir: null, collector_install_dir: null, claude_executable: null });
   assert.deepEqual([...none.resolution.applied_overrides], []);
+});
+
+test('M-01 both audit variables naming the same path use the KORDRUN_AUDIT_HOME label once', () => {
+  for (const [platform, canonical, legacy] of [['linux', '/same/audit', '/same/audit/'], ['windows', 'C:\\Same\\Audit', 'c:\\same\\audit\\']]) {
+    const result = good(minimal(), { platform, machineLocal: { env: { KORDRUN_AUDIT_HOME: canonical, DAYFLOW_AUDIT_HOME: legacy } } });
+    assert.equal(result.config.machine.audit_data_dir, canonical, platform);
+    assert.deepEqual(appliedFor(result, AUDIT), [{ layer: 'machine-local', pointer: AUDIT, value: '<redacted>', source: 'env:KORDRUN_AUDIT_HOME', evidence: null }], platform);
+    assert.ok(sourceLabels(result).includes('env:KORDRUN_AUDIT_HOME'), platform);
+    assert.ok(!sourceLabels(result).includes('env:DAYFLOW_AUDIT_HOME'), platform);
+  }
+});
+
+test('M-01 different KORDRUN_* and DAYFLOW_* values are machine.env-conflict naming both variables and no value', () => {
+  const golden = 'env:KORDRUN_AUDIT_HOME:/machine/audit_data_dir: KORDRUN_AUDIT_HOME and DAYFLOW_AUDIT_HOME are both set to different paths; expected at most one of them, or both naming the same path; fix unset DAYFLOW_AUDIT_HOME or set both to the same path';
+  const result = run(minimal(), { machineLocal: merge({ env: { KORDRUN_AUDIT_HOME: '/canaryval-k/audit', DAYFLOW_AUDIT_HOME: '/canaryval-d/audit' } }, TIERS.file.make('/valid/file/audit')) });
+  const d = expectDiagnostic(result, { code: 'machine.env-conflict', pointer: AUDIT, source: 'env:KORDRUN_AUDIT_HOME', layer: 'machine-local' });
+  assert.equal(d.message, golden);
+  assert.equal(result.diagnostics.length, 1);
+  assert.ok(!JSON.stringify(result).includes('canaryval'));
+  for (const [canonical, legacy, pointer] of [['KORDRUN_COLLECTOR_HOME', 'DAYFLOW_COLLECTOR_HOME', COLLECTOR], ['KORDRUN_CLAUDE_EXECUTABLE', 'DAYFLOW_CLAUDE_BIN', CLAUDE]]) {
+    const other = run(minimal(), { machineLocal: { env: { [canonical]: '/canaryval/a', [legacy]: '/canaryval/b' } } });
+    expectDiagnostic(other, { code: 'machine.env-conflict', pointer, source: 'env:' + canonical, contains: [canonical, legacy], excludes: 'canaryval' });
+  }
+  const windows = run(minimal(), { platform: 'windows', machineLocal: { env: { KORDRUN_AUDIT_HOME: 'C:\\canaryval\\a', DAYFLOW_AUDIT_HOME: 'C:\\canaryval\\b' } } });
+  expectDiagnostic(windows, { code: 'machine.env-conflict', pointer: AUDIT, excludes: 'canaryval' });
+});
+
+test('M-01 machine-local source labels keep one fixed order', () => {
+  const result = good(minimal(), { machineLocal: {
+    flags: { '--data-dir': '/flag/audit' },
+    env: { DAYFLOW_COLLECTOR_HOME: '/env/collector', KORDRUN_CLAUDE_EXECUTABLE: '/env/claude' },
+  } });
+  assert.deepEqual(sourceLabels(result).filter(label => /^(?:flag|env):|^machine-local-file$|^default$/.test(label)), ['flag:--data-dir', 'env:DAYFLOW_COLLECTOR_HOME', 'env:KORDRUN_CLAUDE_EXECUTABLE']);
+  const legacy = good(minimal(), { machineLocal: { env: { DAYFLOW_CLAUDE_BIN: '/env/claude' }, file: { entries: [{ pointer: AUDIT, value: '/file/audit' }] }, defaults: { [COLLECTOR]: '/default/collector' } } });
+  assert.deepEqual(sourceLabels(legacy).filter(label => /^(?:flag|env):|^machine-local-file$|^default$/.test(label)), ['env:DAYFLOW_CLAUDE_BIN', 'machine-local-file', 'default']);
+  assert.equal(legacy.config.machine.claude_executable, '/env/claude');
 });
 
 test('M-01 collector directory and Claude executable resolve through their own tiers', () => {
@@ -1290,12 +1329,24 @@ test('M-01 collector directory and Claude executable resolve through their own t
   assert.equal(fallback.config.machine.collector_install_dir, '/default/collector');
   assert.deepEqual(appliedFor(fallback, COLLECTOR), []);
   assert.ok(sourceLabels(fallback).includes('default'));
+  const canonical = good(minimal(), { machineLocal: { env: { KORDRUN_COLLECTOR_HOME: '/env/kordrun-collector' } } });
+  assert.equal(appliedFor(canonical, COLLECTOR)[0].source, 'env:KORDRUN_COLLECTOR_HOME');
+  // Contract section 15 amendment: the Claude executable has an environment tier (KORDRUN_CLAUDE_EXECUTABLE,
+  // legacy DAYFLOW_CLAUDE_BIN) above the machine-local file.
+  for (const name of ['KORDRUN_CLAUDE_EXECUTABLE', 'DAYFLOW_CLAUDE_BIN']) {
+    const claude = good(minimal(), { machineLocal: { env: { [name]: '/env/claude' }, file: { entries: [{ pointer: CLAUDE, value: '/file/claude' }] } } });
+    assert.equal(claude.config.machine.claude_executable, '/env/claude', name);
+    assert.deepEqual(appliedFor(claude, CLAUDE), [{ layer: 'machine-local', pointer: CLAUDE, value: '<redacted>', source: 'env:' + name, evidence: null }], name);
+    expectDiagnostic(run(minimal(), { machineLocal: { env: { [name]: 'claude' } } }), { code: 'machine.not-absolute', pointer: CLAUDE, source: 'env:' + name });
+  }
 });
 
 test('M-01 an empty environment variable counts as unset', () => {
-  const result = good(minimal(), { machineLocal: { env: { DAYFLOW_AUDIT_HOME: '' }, file: { entries: [{ pointer: AUDIT, value: '/file/audit' }] } } });
+  const result = good(minimal(), { machineLocal: { env: { DAYFLOW_AUDIT_HOME: '', KORDRUN_AUDIT_HOME: '' }, file: { entries: [{ pointer: AUDIT, value: '/file/audit' }] } } });
   assert.equal(result.config.machine.audit_data_dir, '/file/audit');
   assert.equal(appliedFor(result, AUDIT)[0].source, 'machine-local-file');
+  const legacyOnly = good(minimal(), { machineLocal: { env: { KORDRUN_AUDIT_HOME: '', DAYFLOW_AUDIT_HOME: '/legacy/audit' } } });
+  assert.equal(appliedFor(legacyOnly, AUDIT)[0].source, 'env:DAYFLOW_AUDIT_HOME', 'an empty canonical value does not conflict');
   const unset = good(minimal(), { machineLocal: { env: { DAYFLOW_AUDIT_HOME: undefined } } });
   assert.equal(unset.config.machine.audit_data_dir, null);
 });
@@ -1318,7 +1369,7 @@ for (const platform of ['linux', 'windows']) {
   for (const [tier, { label, make }] of Object.entries(TIERS)) {
     test(`P-11 / M-02 a non-absolute ${tier} value is machine.not-absolute on ${platform}, never expanded, never echoed`, () => {
       for (const value of BAD_PATHS[platform]) {
-        const machineLocal = tier === 'env' ? merge(make(value), TIERS.file.make(validFor(platform, 'file')), TIERS.default.make(validFor(platform, 'default'))) : make(value);
+        const machineLocal = label.startsWith('env:') ? merge(make(value), TIERS.file.make(validFor(platform, 'file')), TIERS.default.make(validFor(platform, 'default'))) : make(value);
         const result = run(minimal(), { platform, machineLocal });
         const d = expectDiagnostic(result, { code: 'machine.not-absolute', pointer: AUDIT, source: label, layer: 'machine-local', contains: ['not an absolute native path', 'not expanded', 'fix set an absolute path'] });
         assert.equal(result.diagnostics.length, 1, `${platform} ${tier} ${JSON.stringify(value)}`);
@@ -1329,9 +1380,14 @@ for (const platform of ['linux', 'windows']) {
   }
 }
 
-test('M-02 an invalid DAYFLOW_AUDIT_HOME is an error even when the file would supply a valid value', () => {
-  const result = run(minimal(), { machineLocal: merge(TIERS.env.make('relative-audit'), TIERS.file.make('/valid/file/audit')) });
-  expectDiagnostic(result, { code: 'machine.not-absolute', source: 'env:DAYFLOW_AUDIT_HOME', pointer: AUDIT });
+test('M-02 an invalid KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME is an error even when the file would supply a valid value', () => {
+  for (const tier of ['env', 'legacyEnv']) {
+    const result = run(minimal(), { machineLocal: merge(TIERS[tier].make('relative-audit'), TIERS.file.make('/valid/file/audit')) });
+    expectDiagnostic(result, { code: 'machine.not-absolute', source: TIERS[tier].label, pointer: AUDIT });
+  }
+  const both = run(minimal(), { machineLocal: { env: { KORDRUN_AUDIT_HOME: 'relative-audit', DAYFLOW_AUDIT_HOME: '/valid/env/audit' } } });
+  expectDiagnostic(both, { code: 'machine.not-absolute', source: 'env:KORDRUN_AUDIT_HOME', pointer: AUDIT });
+  assert.equal(both.diagnostics.length, 1, 'an invalid canonical value is reported once and never falls back to the legacy one');
 });
 
 test('O-04 / D-g null and non-string values in any machine-local tier are errors, never ignored', () => {
@@ -1393,7 +1449,7 @@ test('M-03 a canary machine-local value appears in no diagnostic, warning or res
 
 test('M-04 CLAUDE_CODE_* variables never change the configuration or the resolution', () => {
   const base = good(minimal());
-  const withEnv = good(minimal(), { machineLocal: { env: { CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_CODE_SUBAGENT_MODEL_FORCE: 'haiku', CLAUDE_CODE_SUBAGENT_MODEL: 'haiku' } } });
+  const withEnv = good(minimal(), { machineLocal: { env: { CLAUDE_CODE_EFFORT_LEVEL: 'max', CLAUDE_CODE_SUBAGENT_MODEL_FORCE: 'haiku', CLAUDE_CODE_SUBAGENT_MODEL: 'haiku', CLAUDE_CODE_EXECUTABLE: '/haiku/claude' } } });
   assert.deepEqual(JSON.parse(JSON.stringify(withEnv.config)), JSON.parse(JSON.stringify(base.config)));
   assert.deepEqual(JSON.parse(JSON.stringify(withEnv.resolution)), JSON.parse(JSON.stringify(base.resolution)));
   assert.ok(!JSON.stringify(withEnv).includes('haiku'));
@@ -2049,8 +2105,13 @@ test('A-04 / A-05 / A-06 configured and effective profiles are separate; failure
 });
 
 test('A-03 the effective copy in the resolution redacts machine values and credential-shaped strings only', () => {
-  const result = good(DAYFLOW, { machineLocal: { flags: { '--data-dir': '/canary-a03/audit' } } });
+  const result = good(DAYFLOW, { machineLocal: { flags: { '--data-dir': '/canary-a03/audit' }, env: { KORDRUN_CLAUDE_EXECUTABLE: '/canary-a03/claude', DAYFLOW_COLLECTOR_HOME: '/canary-a03/collector' } } });
   assert.equal(result.resolution.effective.machine.audit_data_dir, '<redacted>');
+  assert.equal(result.resolution.effective.machine.collector_install_dir, '<redacted>');
+  assert.equal(result.resolution.effective.machine.claude_executable, '<redacted>');
+  assert.deepEqual(result.resolution.applied_overrides.filter(item => item.layer === 'machine-local').map(item => [item.pointer, item.source, item.value]),
+    [[AUDIT, 'flag:--data-dir', '<redacted>'], [COLLECTOR, 'env:DAYFLOW_COLLECTOR_HOME', '<redacted>'], [CLAUDE, 'env:KORDRUN_CLAUDE_EXECUTABLE', '<redacted>']]);
+  assert.ok(!JSON.stringify(result.resolution).includes('canary-a03'));
   assert.equal(result.resolution.effective.project.id, 'dayflow');
   assert.equal(result.resolution.effective.tasks.root, 'docs/tasks');
   assert.deepEqual(JSON.parse(JSON.stringify(result.resolution.effective.concurrency)), { max_active_agents: 3, max_implementers: 2 });

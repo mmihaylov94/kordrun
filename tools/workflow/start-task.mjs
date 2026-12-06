@@ -3,13 +3,18 @@
 // Uses native Claude Code on Windows (claude.exe), and claude on Linux/macOS.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+/** Raw stdout bytes of a read-only git command (no decoding, no trimming), for example workflow blobs. */
+export function gitBytes(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'buffer', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 });
 }
 
 function optionalGit(cwd, ...args) {
@@ -27,11 +32,14 @@ function isAncestor(root, ancestor, descendant) {
   return optionalGit(root, 'merge-base', '--is-ancestor', ancestor, descendant) !== null;
 }
 
-export function launchSpec(taskPath, sessionId, platform = process.platform, env = process.env, workflow = 'feature') {
+// Configured repositories launch the user-level plugin entry point with the machine-local Claude executable
+// (/machine/claude_executable), otherwise the platform default; unconfigured ones keep the legacy /dayflow-* launch.
+export function launchSpec(taskPath, sessionId, platform = process.platform, env = process.env, workflow = 'feature', { configured = false, claudeExecutable } = {}) {
   if (!['feature', 'bug'].includes(workflow)) throw new Error('Use --workflow feature or bug.');
+  const entry = configured ? (workflow === 'bug' ? '/kordrun:bug ' : '/kordrun:task ') : (workflow === 'bug' ? '/dayflow-bug ' : '/dayflow-task ');
   return {
-    command: platform === 'win32' ? 'claude.exe' : 'claude',
-    args: ['--session-id', sessionId, (workflow === 'bug' ? '/dayflow-bug ' : '/dayflow-task ') + taskPath],
+    command: (configured && claudeExecutable) || (platform === 'win32' ? 'claude.exe' : 'claude'),
+    args: ['--session-id', sessionId, entry + taskPath],
     env: { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
   };
 }
@@ -41,7 +49,7 @@ const BOOTSTRAP_POLICY = { remote: 'origin', tasksRoot: 'docs/tasks', prefixes: 
 // Read-only planning: argument checks, clean tree, branch mode and base resolution. Fetching is the only ref update.
 export function planTask({
   cwd = process.cwd(), slug, prompt, base, branch: requestedBranch, workflow = 'feature', launch = true,
-  fetch = true, now = new Date(), runClaude = spawnSync,
+  fetch = true, now = new Date(), runClaude = spawnSync, sessionId: presetSessionId,
   requiredEntrypoints, runtime, runtimeArtifact, forbiddenBasePaths = [], defaultBase = 'origin/main',
   policy, launchArguments, writeOrder = 'legacy', beforeResolve,
 }) {
@@ -84,7 +92,7 @@ export function planTask({
     throw new Error('Working tree is not clean. Finish the current task or use a separate worktree; nothing was stashed.');
   }
   taskExists();
-  const sessionId = launch ? randomUUID() : null;
+  const sessionId = presetSessionId ?? (launch ? randomUUID() : null);
   const spec = launchSpec(taskPath, sessionId, process.platform, process.env, workflow);
   if (launch) {
     const version = runClaude(spec.command, ['--version'], { cwd: root, encoding: 'utf8' });
@@ -265,6 +273,51 @@ export function startTask(options) {
   return result;
 }
 
+/** True when the git top level of cwd has a kordrun.config.json entry (the runtime then validates it). */
+function configuredRoot(cwd) {
+  let root;
+  try { root = git(cwd, 'rev-parse', '--show-toplevel'); } catch { return null; }
+  try { return readdirSync(root).includes('kordrun.config.json') ? root : null; } catch { return null; }
+}
+
+/**
+ * Configured repository: hand off to the plugin runtime's startPortable (one implementation; configuration resolved,
+ * validated and recorded, task.json written last). Invalid, uncommitted or legacy-hook configurations throw before any change.
+ */
+export async function startConfigured({ cwd = process.cwd(), slug, prompt, base, branch, workflow, launch = true, runClaude = spawnSync, env = process.env } = {}) {
+  // An omitted --workflow stays omitted so launch_arguments match the runtime start; planTask defaults it to feature.
+  if (workflow !== undefined && !['feature', 'bug'].includes(workflow)) throw new Error('Use --workflow feature or bug.');
+  const runtime = await import('./plugin-runtime.mjs');
+  let claudeExecutable = null, sessionId;
+  if (launch) {
+    const { resolveMachineLocal, FILE_SOURCE } = await import('./machine-local.mjs');
+    const { machineLocalHeadline } = await import('./project-context.mjs');
+    const machine = resolveMachineLocal({ platform: process.platform, env, home: homedir(), repositoryRoot: configuredRoot(cwd) ?? cwd });
+    // Relevant to the executable: its variables or flag, and every machine-file diagnostic (file keys such as
+    // /claude_executable; a file with any error yields no entries at all), plus diagnostics without a pointer.
+    const relevant = machine.diagnostics.filter(item => item.pointer === '/machine/claude_executable' || item.source === FILE_SOURCE || !item.pointer);
+    if (relevant.length) throw new Error([machineLocalHeadline(relevant), ...relevant.map(item => item.message)].join('\n'));
+    claudeExecutable = machine.values['/machine/claude_executable'] ?? null;
+    sessionId = randomUUID();
+    const probe = launchSpec('-', sessionId, process.platform, env, workflow ?? 'feature', { configured: true, claudeExecutable });
+    const version = runClaude(probe.command, ['--version'], { cwd, encoding: 'utf8' });
+    if (version.error || version.status !== 0) throw new Error('Native Claude Code is unavailable. Install it or use --no-launch to prepare only.');
+  }
+  const started = runtime.startPortable({ cwd, slug, prompt, base, branch, workflow, ...(sessionId ? { sessionId } : {}) });
+  const record = started.configuration?.record ?? null;
+  const result = { branch: started.branch, taskPath: started.taskPath, sessionId: started.sessionId, workflow: started.workflow, branchMode: started.branchMode, record };
+  if (launch) {
+    const spec = launchSpec(started.taskPath, started.sessionId, process.platform, env, started.workflow, { configured: true, claudeExecutable });
+    const child = runClaude(spec.command, spec.args, { cwd: runtime.rootAt(cwd), env: spec.env, stdio: 'inherit' });
+    if (child.error || child.status !== 0) {
+      throw new Error('Claude stopped or could not start. Task preserved at ' + started.taskPath + '. Resume it with /kordrun:' + (started.workflow === 'bug' ? 'bug' : 'task') +
+        ' in a fresh conversation; do not rerun the new-task launcher.');
+    }
+  }
+  return result;
+}
+
+// Synchronous for argument errors and the unconfigured path (unchanged); a configured repository returns the hand-off promise.
 export function main(argv = process.argv.slice(2)) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, options: {
@@ -284,6 +337,13 @@ export function main(argv = process.argv.slice(2)) {
     throw new Error('Supply one slug and exactly one of --prompt or --prompt-file. See --help.');
   }
   const prompt = values['prompt-file'] ? readFileSync(resolve(values['prompt-file']), 'utf8') : values.prompt;
+  if (configuredRoot(process.cwd())) {
+    return startConfigured({ slug: positionals[0], prompt, base: values.base, branch: values.branch,
+      workflow: values.workflow, launch: !values['no-launch'] }).then(result => {
+      console.log('Task: ' + result.taskPath + '\nBranch: ' + result.branch + '\nWorkflow: ' + result.workflow +
+        '\nConfiguration: recorded (' + result.record + ')');
+    });
+  }
   const result = startTask({
     slug: positionals[0], prompt, base: values.base, branch: values.branch,
     workflow: values.workflow, launch: !values['no-launch'],
@@ -292,8 +352,9 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { main(); } catch (error) {
+  const fail = error => {
     console.error(error.message);
     process.exitCode = 1;
-  }
+  };
+  try { main()?.catch(fail); } catch (error) { fail(error); }
 }

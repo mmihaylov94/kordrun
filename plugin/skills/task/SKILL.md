@@ -29,6 +29,16 @@ report what remains unmigrated. Before every kordrun: Agent call or resume, run 
 raise unshown warnings, record the dispatch with its mode and profile_evidence, then immediately call
 with exactly its agent_parameters (a resume sends nothing). A blocked role gets a checkpoint, not a
 dispatch. Follow the protocol's Dispatch profiles section, including failure handling and turn limits.
+For a configured task, record each user instruction that changes its configuration (local commit
+only, fewer agents or turns, extra verification, a different agent model or effort) before acting on
+it: save {pointer, value, evidence_path, quote}
+(evidence_path the task-relative prompt or Q/A file, quote its exact words) in the scratch directory and
+run runtime override <task-dir> --input <file>. Exit 1 means the configuration refuses it: tell the
+user and keep the configured value. Exit 3 not-configured means the task has no configuration: follow
+the instruction manually (local commit only means stop before any push or PR) and tell the user the
+runtime did not record it. Exit 3 task-locked means another Kordrun command is writing to the
+task: retry when it finishes, never act on the instruction unrecorded. Raise its blocked_roles like start's. A local-commit task ends at
+its local commit with "committed locally; CI not run; not ready" (no push, PR, CI or ready).
 Use the packaged commit, test and ci skill files under ${CLAUDE_PLUGIN_ROOT}/skills/ as supporting
 guidance when their stage is reached. They are instructions, not automatically granted permissions.
 
