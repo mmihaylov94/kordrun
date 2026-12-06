@@ -1,6 +1,6 @@
 # Workflow platform roadmap
 
-Updated: 2026-12-05.
+Updated: 2026-12-06.
 Status: steps 1 and 2 closed for progression. The remaining support limitations have explicit follow-up gates below; they are not reported as fixed or verified. Step 3: contract designed; the loader slice of step 5 is implemented, and plugin task startup and resume now consume it. Step 4 complete: the public `mmihaylov94/kordrun` repository contains the verified extraction and local package; main protection is active. Owner-authorized bootstrap now makes task/bug workflows installable at user level; see [USER_WORKFLOWS.md](USER_WORKFLOWS.md). Next: migrate the remaining consumers to the step 5 configuration loader and finish the generalization. The project config name is `kordrun.config.json`. npm publication is not planned.
 
 This roadmap covers the development workflows, their distribution across projects, and centralized audit logging. It does not change the Dayflow app's release scope. The current foundation is merged through [PR #9](https://github.com/mmihaylov94/dayflow/pull/9): feature and bug workflows, role-specific agents, token capture, coordinator attribution, and the task audit recorder.
@@ -9,7 +9,17 @@ This roadmap covers the development workflows, their distribution across project
 
 One public dedicated source repository, a versioned Claude plugin plus a locally installable npm-format package, small configuration files in each project, and one local collector per computer/VM feeding a central PostgreSQL service.
 
-Plans, prompts, clarification answers, decisions and final outcome reports remain in each project's Git history. The database provides centralized measurement and searchable references. Extraction and packaging come before PostgreSQL integration, so central logging is built in its permanent home.
+PostgreSQL is the target system of record for **all task history and detailed evidence**, not just measurements or searchable references. Each project repository may keep **one optional summary file per task**, covering its follow-ups as well: what changed, verification results, how the workflow performed, remaining limitations, and the stable audit ID/link. No detailed task folders, agent transcripts, telemetry exports or test logs should remain in the repository after migration. Normal project/product documentation and configuration remain in Git.
+
+### Audit storage decision — approved 2026-12-06
+
+- **Relational records:** projects, machines, tasks, follow-ups, sessions, workers, dispatches, requests, checks and delivery events, with explicit relationships. Keep queryable token and timing fields structured; use JSONB for variable event metadata.
+- **Complete documents and evidence in PostgreSQL:** original task prompts, clarification questions and actual answers, all plan revisions, decisions, full agent prompts/results, critiques and reviews with dispositions, verification evidence and logs, telemetry records, configuration provenance and final outcomes. Preserve original content and imported hash conventions; append immutable revisions and corrections instead of overwriting history. Large evidence still belongs in PostgreSQL for this design; separate artifact storage is not required initially.
+- **Exact retrieval and search first:** stable IDs, relationships, filters and literal/full-text search. Workflow gates and numerical reports use explicit records, never semantic similarity.
+- **Local durability:** the service keeps a durable queue/cache outside project repositories so capture, task startup, resume and evidence retrieval can continue during a database outage. Report pending synchronization and keep unacknowledged data until its central integrity is verified.
+- **Vector search later:** add optional pgvector-backed document chunks and embeddings only after central storage and retrieval work. Link each chunk to its exact document revision, record the embedding model/version, and treat embeddings as rebuildable derived data. They never replace source documents or determine approvals, CI readiness or audit totals.
+
+This is the approved target, not current runtime behavior. The existing workflows still write repository task folders. Steps 11–13 must migrate the storage contract, runtime, skills, reporting and recovery together before those folders are removed. Extraction and packaging remain ahead of PostgreSQL integration; existing step numbers are preserved.
 
 ## Ordered work
 
@@ -53,7 +63,7 @@ This does not complete the remaining step 5 migrations.
 
 6. **Package the Claude workflows.**
 
-   Bundle the agents, skills and lifecycle hooks into a versioned Claude plugin. Install the shared plugin at user scope, with project-specific configuration, guidance and task audits remaining in each repository. The owner brought forward a minimal bootstrap before the config loader; the complete migration/pilot acceptance remains outstanding. Verify invocation from both the VS Code extension and terminal, including new-session entry and interrupted-task recovery. Claude supports distributing these components together; see the [plugin documentation](https://code.claude.com/docs/en/plugins/overview).
+   Bundle the agents, skills and lifecycle hooks into a versioned Claude plugin. Install the shared plugin at user scope, with project-specific configuration and guidance in each repository. Repository task audits are transitional until steps 11–13 move them to PostgreSQL; afterward only the optional single task summary remains. The owner brought forward a minimal bootstrap before the config loader; the complete migration/pilot acceptance remains outstanding. Verify invocation from both the VS Code extension and terminal, including new-session entry and interrupted-task recovery. Claude supports distributing these components together; see the [plugin documentation](https://code.claude.com/docs/en/plugins/overview).
 
 7. **Package the command-line tools and collector.**
 
@@ -73,27 +83,31 @@ This does not complete the remaining step 5 migrations.
 
 11. **Design the central audit database and ownership rules.**
 
-    Define stable identities and relationships for projects, machines, tasks, sessions, workers, dispatches, requests, checks and delivery events. Store configured/requested/observed model and effort separately, along with token fields, timing and coverage. Record workflow/package versions so comparisons are meaningful. Define which audit documents are indexed or uploaded; avoid collecting entire transcripts or source files by default.
+    Define stable identities and relationships for projects, machines, tasks, sessions, workers, dispatches, requests, checks and delivery events. Store configured/requested/observed model and effort separately, along with token fields, timing and coverage. Record workflow/package versions so comparisons are meaningful. Include the complete task history and detailed evidence defined in the target above, not merely document references. Store documents as immutable revisions with content, type, provenance, checksum and task/follow-up links; retain original evidence alongside normalized records. Full agent prompts/results are included; unrelated conversations and source trees are not collected by default. Design exact retrieval, literal/full-text search and structured reports without vectors. Define project access, export, backup and retention rules. Revise the repository-path-based task identity/storage contract, including tasks.root, follow-up references, evidence links and fingerprint exclusions, without treating historical paths as new canonical IDs. Specify the optional one-file task summary and the outside-repository offline store.
 
 12. **Build the central ingestion service and PostgreSQL storage.**
 
-    Local collectors should send authenticated batches to a small service; they should not hold direct database credentials. Add schema migrations, validation, duplicate handling, late-event handling and project separation. Preserve unknown measurements as unknown, and keep recording time distinct from execution time.
+    Local collectors should send authenticated batches to a small service; they should not hold direct database credentials. Add schema migrations, validation, duplicate handling, late-event handling and project separation. Preserve unknown measurements as unknown, and keep recording time distinct from execution time. Ingest and retrieve complete documents, revisions, logs and other evidence as well as measurements; verify content hashes and maintain task/follow-up relationships. Provide authenticated APIs for startup/resume, append-only recording, evidence retrieval, reporting and export. Migrate workflow tools and skills away from mandatory repository audit paths. Support local-first operation through the durable queue/cache, with explicit synchronization state. Vector indexes and embedding generation are out of scope for this stage.
 
 13. **Add reliable synchronization and migrate existing history.**
 
-    Persist received events locally before upload, retry safely, resume after outages and expose synchronization progress. An unavailable server must not block development. Import existing Windows/VM captures and saved task audits with provenance and deduplication. Reconcile request counts and token totals before accepting the migration; preserve originals. Events never received by a collector must remain reported as missing.
+    Persist received events locally before upload, retry safely, resume after outages and expose synchronization progress. An unavailable server must not block development. Import existing Windows/VM captures and saved task audits with provenance and deduplication. Reconcile document and event counts, original content hashes, revision links, request counts and token totals before accepting the migration. Preserve original evidence in PostgreSQL and a verified migration backup outside the project repository. Demonstrate interrupted-task resume, follow-ups, offline capture/retrieval, retry without duplication, and recovery after synchronization across machines. Only after completeness, integrity and restore checks pass, remove detailed task folders from the current repository tree and optionally replace each with one summary file. Verify that new tasks and follow-ups create no other repository audit files. Existing Git history stays unchanged; rewriting it requires a separate decision. Events never received by a collector must remain reported as missing.
 
 14. **Build centralized reports and comparisons.**
 
-    Start with useful queries and downloadable reports: tokens by project/task/role/model, coordinator share, cache usage, elapsed time, parallel overlap, repair rounds, repeated checks and capture gaps. Link results back to plans, decisions, commits and PRs. Add a small dashboard once these reports answer the questions used to improve the workflow. No dollar or credit reporting.
+    Start with useful queries and downloadable reports: tokens by project/task/role/model, coordinator share, cache usage, elapsed time, parallel overlap, repair rounds, repeated checks and capture gaps. Link results to the complete plans, decisions and evidence stored in PostgreSQL, alongside commits and PRs. Provide a readable task timeline and document-revision browser with exact filters and literal/full-text search. Generate the optional single repository summary from these records, without duplicating the detailed audit. Add a small dashboard once these reports answer the questions used to improve the workflow. No dollar or credit reporting; semantic search is deferred to step 17.
 
 15. **Deploy and operate the central service.**
 
-    Choose its hosting location, configure authentication and encrypted connections, and establish backups, restore testing, retention, health monitoring and upgrade procedures. Keep database secrets outside project repositories. Package deployment so rebuilding the service is documented and repeatable.
+    Choose its hosting location, configure authentication and encrypted connections, and establish backups, restore testing, retention, health monitoring and upgrade procedures. Keep database secrets outside project repositories. Backups and restore tests must cover the complete documents and evidence as well as structured records. Define retention explicitly; do not silently discard source history or evidence when trimming caches or generated reports. Package deployment so rebuilding the service is documented and repeatable.
 
 16. **Roll out to the remaining projects and release the first stable version.**
 
-    Migrate projects individually, verify their commands and permissions, and run representative acceptance tasks. Publish concise installation, configuration, troubleshooting, upgrade and recovery guides. Remove obsolete shared copies only after each migration passes. Finish with supported-platform/version documentation and a repeatable release process.
+    Migrate projects individually, verify their commands and permissions, and run representative acceptance tasks. Publish concise installation, configuration, troubleshooting, upgrade and recovery guides. Remove obsolete shared copies only after each migration passes. Confirm that every migrated project stores its full audit centrally, supports offline recovery, and creates at most one optional summary file per task. Finish with supported-platform/version documentation and a repeatable release process.
+
+17. **Add optional semantic search after the central audit is established.**
+
+    Use pgvector in the existing PostgreSQL database for meaning-based retrieval across task documents, combined with exact filters and full-text search. Store document chunks and embeddings linked to immutable source revisions, including the embedding model/version and chunking provenance. Apply the same project access boundaries as ordinary retrieval, and make every result traceable to its source. Evaluate usefulness on real task-history queries before embedding all evidence; support rebuilding embeddings without modifying original records. This is a later enhancement, not a requirement for centralization or the first stable release.
 
 ## Step 2 follow-up acceptance
 
