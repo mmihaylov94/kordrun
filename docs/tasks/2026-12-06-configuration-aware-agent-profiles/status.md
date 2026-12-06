@@ -1,20 +1,23 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-06T10:01:09.264Z.
+Recorded through: 2026-12-06T10:09:09.109Z.
 
-Stage: F001 deliver
+Stage: Delivery observed: published
 
-Next: Review gate closed (agents/036) on final snapshot 85c12e17 (1080/1061/0/19). Reports refreshed. Save F001 outcome, finish round, commit, draft, push, CI, recheck head, ready
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
+Evidence: [follow-ups/F001/evidence/014-publication.md](follow-ups/F001/evidence/014-publication.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/9
+Observed head: a3498973cfeba643a1119ba7d394cdfad70b0cca
+
 Recorded open items:
-- commit and push without force to the PR branch
-- update PR description
-- required Linux and Windows CI on the final head
-- recheck head and mark ready
-- owner merge decision
+- Verify required Linux and Windows CI on the F001 audit closure head (observed on the PR, not in this audit)
+- Recheck the head and mark the PR ready after the closure head passes
+- Owner review and merge decision (no automatic merge)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |
