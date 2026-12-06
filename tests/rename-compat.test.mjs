@@ -265,9 +265,13 @@ test('RC-11 / M2 install refuses when the hooks cannot find the data (mismatch) 
     assert.ok(text.includes('KORDRUN_AUDIT_HOME') && text.includes('DAYFLOW_AUDIT_HOME'), label + ': both variable names are named');
     // Review M4: a value that came from the environment (or the machine file) is never printed; the hook side is named
     // by its source label. Only a data directory the caller passed itself (no source label, or flag:--data-dir) is echoed.
+    // Each forbidden value is the full label token of the canary directory (canary-<label>-x7q2). The random mkdtemp suffix
+    // of the parent directory ("kordrun-canary-XXXXXX") has no '-' after its first character run, so it can never form the
+    // token, while a bare 'canary-a' would match a parent directory whose suffix starts with 'a'.
+    const token = name => ['canary', name, 'x7q2'].join('-');
     const forbidden = {
-      mismatch: ['canary-a'], 'mismatch, data directory not from a flag': ['canary-a', 'canary-b'],
-      'no variable under the guard': ['canary-a', 'canary-b'], 'conflicting variables': ['canary-b'],
+      mismatch: [token('a')], 'mismatch, data directory not from a flag': [token('a'), token('b')],
+      'no variable under the guard': [token('a'), token('b')], 'conflicting variables': [token('b')],
     }[label];
     if (label === 'mismatch') {
       assert.match(text, /env:KORDRUN_AUDIT_HOME/, 'the hook directory is named by its source');

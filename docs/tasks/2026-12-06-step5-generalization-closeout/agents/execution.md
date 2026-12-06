@@ -81,5 +81,10 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-06T21:09:32.014Z | checkpoint | — | deliver [records/000074.json](../records/000074.json) |
 | 2026-12-06T21:09:58.653Z | outcome | — | task / completed [records/000075.json](../records/000075.json) · [outcomes/001.md](../outcomes/001.md) |
 | 2026-12-06T21:22:55.959Z | delivery | — | published [records/000076.json](../records/000076.json) · [evidence/018-publication-ci.md](../evidence/018-publication-ci.md) |
+| 2026-12-06T21:34:39.407Z | dispatch | D036 / W-tests | resume / kordrun:test-writer / runtime a195a07764503dc3a [records/000077.json](../records/000077.json) · [agents/036-test-writer-rc11-prompt.md](../agents/036-test-writer-rc11-prompt.md) |
+| 2026-12-06T21:38:25.050Z | result | D036 | completed [records/000078.json](../records/000078.json) · [agents/036-test-writer-rc11-result.md](../agents/036-test-writer-rc11-result.md) |
+| 2026-12-06T21:39:10.261Z | dispatch | D037 / W-reviewer | resume / kordrun:code-reviewer / runtime a2e96a86f60ceb697 [records/000079.json](../records/000079.json) · [agents/037-reviewer-rc11-prompt.md](../agents/037-reviewer-rc11-prompt.md) |
+| 2026-12-06T21:40:18.872Z | result | D037 | completed [records/000080.json](../records/000080.json) · [agents/037-reviewer-rc11-result.md](../agents/037-reviewer-rc11-result.md) |
+| 2026-12-06T21:40:19.351Z | outcome | — | task / completed [records/000081.json](../records/000081.json) · [outcomes/002.md](../outcomes/002.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
