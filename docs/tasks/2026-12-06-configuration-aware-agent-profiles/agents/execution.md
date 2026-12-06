@@ -118,5 +118,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-06T11:27:50.896Z | checkpoint | — | F002 deliver [records/000111.json](../records/000111.json) |
 | 2026-12-06T11:27:51.550Z | outcome | — | F002 / completed [records/000112.json](../records/000112.json) · [follow-ups/F002/outcomes/001.md](../follow-ups/F002/outcomes/001.md) |
 | 2026-12-06T11:27:52.169Z | follow-up | — | F002 / finish / completed [records/000113.json](../records/000113.json) · [follow-ups/F002/outcomes/001.md](../follow-ups/F002/outcomes/001.md) |
+| 2026-12-06T11:36:24.386Z | delivery | — | published [records/000114.json](../records/000114.json) · [follow-ups/F002/evidence/011-publication.md](../follow-ups/F002/evidence/011-publication.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
