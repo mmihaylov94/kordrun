@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "sequence": 77,
+  "recorded_at": "2026-12-06T04:40:53.868Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D034",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "af5bd8e22fce47edd",
+    "profile": {
+      "model": "installed",
+      "effort": "installed"
+    },
+    "phase": "repair",
+    "group": "F001-G4",
+    "dependencies": [
+      "D032"
+    ],
+    "ownership": [
+      "tests/ci-readiness.test.mjs",
+      "tests/ci-fixtures.mjs",
+      "tests/shell-probe.test.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "follow-ups/F001/agents/034-test-writer-fix-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/034-test-writer-fix-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f82878012e1d708f1f167b58e92eead662bd7caac0147fa8ab66d61fe724dd65"
+  }
+}

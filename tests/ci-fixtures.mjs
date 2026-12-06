@@ -81,23 +81,48 @@ export const runEntry = ({ head, workflowName = WORKFLOW_NAME, status = 'complet
   url: 'https://github.com/example/repo/actions/runs/' + id, workflowName
 });
 /** The real ruleset sample with its required contexts replaced (`null` removes the required_status_checks rule). */
-export const rulesWith = ({ contexts = [LINUX, WINDOWS], extra = [] } = {}) => [
+// F001/R-1: `integrationId` binds every context to a provider (15368 is GitHub Actions); `false` omits the field and `null` sends null (any provider).
+// A context may also be {context, integrationId} to bind one context differently.
+export const rulesWith = ({ contexts = [LINUX, WINDOWS], integrationId = 15368, extra = [] } = {}) => [
   ...SAMPLES.rules.flatMap(rule => {
     if (rule.type !== 'required_status_checks') return [rule];
     if (contexts === null) return [];
-    return [{ ...rule, parameters: { ...rule.parameters, required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }];
+    return [{ ...rule, parameters: { ...rule.parameters, required_status_checks: contexts.map(entry => {
+      const item = typeof entry === 'string' ? { context: entry, integrationId } : { integrationId, ...entry };
+      return item.integrationId === false ? { context: item.context } : { context: item.context, integration_id: item.integrationId };
+    }) } }];
   }),
   ...extra
 ];
 export const unknownRule = type => ({ type, parameters: {}, ruleset_source_type: 'Repository', ruleset_source: 'example/repo', ruleset_id: 99 });
 /** Constructed: legacy branch protection enabled on `GET branches/<name>` (enabled: false is the real sample). */
-export const legacyBranch = ({ contexts = [], checks = [], enforcement = 'non_admins', withChecks = true } = {}) => ({
+// F001/R-1: `appId` is the legacy required check's app_id (a positive number binds; null, -1 or absent means any provider).
+export const legacyBranch = ({ contexts = [], checks = [], appId = null, enforcement = 'non_admins', withChecks = true } = {}) => ({
   name: 'main', commit: { sha: SAMPLE_HEAD }, protected: true,
-  protection: withChecks ? { enabled: true, required_status_checks: { enforcement_level: enforcement, contexts, checks: checks.map(context => ({ context, app_id: null })) } } : { enabled: true },
+  protection: withChecks ? { enabled: true, required_status_checks: { enforcement_level: enforcement, contexts, checks: checks.map(context => ({ context, app_id: appId })) } } : { enabled: true },
   protection_url: 'https://api.github.com/repos/example/repo/branches/main/protection'
 });
 /** Constructed: 200 body of the admin `branches/<name>/protection` endpoint. */
-export const adminProtection = ({ contexts = [], checks = [] } = {}) => ({ url: 'https://api.github.com/x', required_status_checks: { strict: true, contexts, checks: checks.map(context => ({ context, app_id: null })) } });
+export const adminProtection = ({ contexts = [], checks = [], appId = null } = {}) => ({ url: 'https://api.github.com/x', required_status_checks: { strict: true, contexts, checks: checks.map(context => ({ context, app_id: appId })) } });
+
+// F001/R-1: `gh api repos/<slug>/commits/<head>/check-runs --paginate --slurp` (constructed: the shape follows the GitHub REST check-runs
+// response, `app.id` being the provider; no live sample is stored). An object `{check_runs: [...]}` or an array of such pages.
+export const ACTIONS_APP_ID = 15368;
+export const OTHER_APP_ID = 4242;
+export const providerRun = (name, { app = ACTIONS_APP_ID, status = 'completed', conclusion = 'success', head = SAMPLE_HEAD, id } = {}) => ({
+  id: id ?? 7000 + name.length, name, head_sha: head, status, conclusion: status === 'completed' ? conclusion : null,
+  app: { id: app, slug: app === ACTIONS_APP_ID ? 'github-actions' : 'other-app' }
+});
+export const checkRunsPage = runs => ({ total_count: runs.length, check_runs: runs });
+/** The `--slurp` form: one array holding one object per page. */
+export const checkRunsPages = (...pages) => pages.map(runs => checkRunsPage(runs));
+/** The check runs a consistent GitHub would list for a rollup: workflow check runs belong to Actions, others to another app; status contexts are not check runs. */
+export function checkRunsFromRollup(pr, head) {
+  const entries = Array.isArray(pr?.statusCheckRollup) ? pr.statusCheckRollup.filter(entry => entry.__typename === 'CheckRun') : [];
+  return checkRunsPage(entries.map(entry => providerRun(entry.name, {
+    app: entry.workflowName ? ACTIONS_APP_ID : OTHER_APP_ID, status: String(entry.status).toLowerCase(), conclusion: String(entry.conclusion || '').toLowerCase() || null, head
+  })));
+}
 
 /** A failed gh call: nothing on stdout, the given stderr, exit status 1. */
 export const failed = (stderr, exit = 1) => ({ __failed: true, stderr, exit });
@@ -142,6 +167,9 @@ export function writeGhCase(p, taskPath, id, spec) {
   };
   const has = key => Object.hasOwn(spec, key);
   const pr = has('pr') ? spec.pr : prView({ head: spec.prHead ?? head, base: spec.prBase ?? spec.base ?? 'main', checks: spec.checks ?? successChecks() });
+  // Unless a case says otherwise, the check_runs observation is consistent with the rollup (pass `checkRuns: null` for not observed).
+  const prBody = pr?.__raw !== undefined ? (() => { try { return JSON.parse(pr.__raw); } catch { return null; } })() : pr?.__failed ? null : pr;
+  const checkRuns = has('checkRuns') ? spec.checkRuns : (prBody ? checkRunsFromRollup(prBody, head) : null);
   const recheck = has('recheck') ? spec.recheck : head;
   const runs = has('runs') ? spec.runs : [runEntry({ head })];
   const bundle = {
@@ -151,6 +179,7 @@ export function writeGhCase(p, taskPath, id, spec) {
     pr_view: source('pr-view', pr),
     head_recheck: recheck === null ? null : source('head-recheck', typeof recheck === 'string' ? { headRefOid: recheck } : recheck),
     run_list: source('run-list', runs),
+    check_runs: source('check-runs', checkRuns),
     rulesets: source('rulesets', has('rulesets') ? spec.rulesets : rulesWith()),
     branch: source('branch', has('branch') ? spec.branch : SAMPLES.branch),
     branch_protection: has('protection') ? source('branch-protection', spec.protection) : null,

@@ -10,6 +10,11 @@ const PS_PREFIX = (cwd) => `Set-Location -LiteralPath '${cwd}' -ErrorAction Stop
 const PS_SUFFIX = '; $kordrunOk = $?; if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE } elseif ($kordrunOk) { exit 0 } else { exit 1 }';
 const psLine = (cwd, ...quoted) => PS_PREFIX(cwd) + quoted.join(' ') + PS_SUFFIX;
 const posixLine = (cwd, ...quoted) => `cd -- '${cwd}' && ` + quoted.join(' ');
+// F001/R-3: under Git Bash (platform windows, shell posix) every command carries two bash per-command assignments that stop MSYS
+// from rewriting argument values ("/x", "--opt=/x/y", "/a:/b", "//double", "-I/inc", "key=/v"). They apply to that one command
+// only and are inherited by its own child processes. Linux POSIX and PowerShell lines are unchanged.
+const GIT_BASH_ENV = "MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ";
+const gitBashLine = (cwd, ...quoted) => `cd -- '${cwd}' && ` + GIT_BASH_ENV + quoted.join(' ');
 
 const GRADLE_ARGV = ['./gradlew.bat', ':composeApp:checkSharedSources'];
 const WIN_ROOT = 'C:\\work\\repo';
@@ -57,10 +62,10 @@ test('C-06 POSIX rendering golden strings: Linux native path and Git Bash on Win
   assert.equal(render({ shell: 'posix', platform: 'linux', repositoryRoot: '/work/repo', argv: ['./gradlew', ':composeApp:checkSharedSources'] }),
     posixLine('/work/repo/apps/mobile', "'./gradlew'", "':composeApp:checkSharedSources'"));
   const gitBash = render({ shell: 'posix' });
-  assert.equal(gitBash, posixLine('C:/work/repo/apps/mobile', "'./gradlew.bat'", "':composeApp:checkSharedSources'"));
+  assert.equal(gitBash, gitBashLine('C:/work/repo/apps/mobile', "'./gradlew.bat'", "':composeApp:checkSharedSources'"));
   assert.ok(!gitBash.includes('\\'), 'backslashes are never rendered under Git Bash');
-  assert.equal(render({ shell: 'posix', argv: ['./gradlew.bat', "it's"] }), posixLine('C:/work/repo/apps/mobile', "'./gradlew.bat'", "'it'\\''s'"));
-  assert.equal(render({ shell: 'posix', cwd: '.' }), posixLine('C:/work/repo', "'./gradlew.bat'", "':composeApp:checkSharedSources'"));
+  assert.equal(render({ shell: 'posix', argv: ['./gradlew.bat', "it's"] }), gitBashLine('C:/work/repo/apps/mobile', "'./gradlew.bat'", "'it'\\''s'"));
+  assert.equal(render({ shell: 'posix', cwd: '.' }), gitBashLine('C:/work/repo', "'./gradlew.bat'", "':composeApp:checkSharedSources'"));
   assert.equal(render({ shell: 'posix', platform: 'linux', repositoryRoot: '/work/repo', cwd: '.', argv: ['true'] }), posixLine('/work/repo', "'true'"));
 });
 
@@ -86,7 +91,7 @@ test('C-07 every element is one quoted literal: no glob, variable, substitution,
   const argv = ['node', ...elements];
   const quotedPs = ["'node'", "'app.dayflow.task.* extra'", "'$HOME'", "'$(x)'", "'`x`'", "'$env:X'", "';'", "'&&'", "'-leading'", "'*'", "'?'", "'%PATH%'", "'|'"];
   assert.equal(render({ argv, cwd: '.' }), psLine('C:\\work\\repo', ...quotedPs));
-  assert.equal(render({ argv, cwd: '.', shell: 'posix' }), posixLine('C:/work/repo', ...quotedPs));
+  assert.equal(render({ argv, cwd: '.', shell: 'posix' }), gitBashLine('C:/work/repo', ...quotedPs));
   assert.equal(render({ argv, cwd: '.', shell: 'posix', platform: 'linux', repositoryRoot: '/r' }), posixLine('/r', ...quotedPs));
 });
 
@@ -95,7 +100,7 @@ test('C-07b an injection attempt stays inside one quoted argument in both shells
   assert.equal(quotePowerShell(element), "'x''; echo hi; '''");
   assert.equal(quotePosix(element), "'x'\\''; echo hi; '\\'''");
   assert.equal(render({ argv: ['node', element], cwd: '.' }), psLine('C:\\work\\repo', "'node'", "'x''; echo hi; '''"));
-  assert.equal(render({ argv: ['node', element], cwd: '.', shell: 'posix' }), posixLine('C:/work/repo', "'node'", "'x'\\''; echo hi; '\\'''"));
+  assert.equal(render({ argv: ['node', element], cwd: '.', shell: 'posix' }), gitBashLine('C:/work/repo', "'node'", "'x'\\''; echo hi; '\\'''"));
   // Every single quote is accounted for: the quoted form splits back into the original text.
   const quoted = quotePowerShell(element);
   assert.equal(quoted.slice(1, -1).replaceAll("''", "'"), element);
@@ -106,7 +111,7 @@ test('C-13 path characters in the repository root are quoted, never interpreted'
   const root = "C:\\wo'rk [x]\\$h ome\\é-repo";
   assert.equal(render({ repositoryRoot: root, cwd: 'a b/c[1]' }), psLine("C:\\wo''rk [x]\\$h ome\\é-repo\\a b\\c[1]", "'./gradlew.bat'", "':composeApp:checkSharedSources'"));
   assert.equal(render({ repositoryRoot: root, cwd: 'a b/c[1]', shell: 'posix' }),
-    posixLine("C:/wo'\\''rk [x]/$h ome/é-repo/a b/c[1]", "'./gradlew.bat'", "':composeApp:checkSharedSources'"));
+    gitBashLine("C:/wo'\\''rk [x]/$h ome/é-repo/a b/c[1]", "'./gradlew.bat'", "':composeApp:checkSharedSources'"));
   const linux = "/wo'rk [x]/$h ome/é-repo";
   assert.equal(render({ repositoryRoot: linux, platform: 'linux', shell: 'posix', cwd: '.', argv: ['true'] }), posixLine("/wo'\\''rk [x]/$h ome/é-repo", "'true'"));
 });
@@ -155,4 +160,31 @@ test('AT-07 the renderer does not re-implement the Windows argument rules (the l
   assert.doesNotThrow(() => render({ argv: ['node', 'dir\\'] }));
   assert.doesNotThrow(() => render({ argv: ['node', 'a"b'] }));
   assert.doesNotThrow(() => render({ argv: ['./gradlew.bat', 'a&b'] }));
+});
+
+test('R-3 Git Bash lines carry exactly one MSYS_NO_PATHCONV/MSYS2_ARG_CONV_EXCL prefix before a0; Linux POSIX and PowerShell never do', () => {
+  const argv = ['node', '/probe-leading-slash', '--opt=/x/y', '/a:/b', '//double', '-I/inc', 'key=/v', 'x;/y', '/', 'C:/kept'];
+  const quoted = argv.map(value => "'" + value + "'");
+  const bash = render({ shell: 'posix', argv, cwd: 'apps/mobile' });
+  // Golden string: the assignments follow `&&` directly and precede the quoted a0; values are single-quoted, never rewritten.
+  assert.equal(bash, "cd -- 'C:/work/repo/apps/mobile' && MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' " + quoted.join(' '));
+  assert.equal(bash.split('MSYS_NO_PATHCONV=1').length, 2, 'applied once, per command, never as a global export');
+  assert.ok(!/(^|[;&|]\s*)(export|set)\s/.test(bash), 'no export or set: the variables are per-command assignments');
+  assert.ok(!bash.includes('\\'), 'backslashes are never rendered under Git Bash');
+  for (const form of [
+    render({ shell: 'posix', platform: 'linux', repositoryRoot: '/work/repo', argv, cwd: 'apps/mobile' }),
+    render({ shell: 'powershell', argv, cwd: 'apps/mobile' }),
+    render({ shell: 'powershell', platform: 'linux', repositoryRoot: '/work/repo', argv, cwd: 'apps/mobile' })
+  ]) assert.ok(!form.includes('MSYS'), form);
+  assert.equal(render({ shell: 'posix', platform: 'linux', repositoryRoot: '/work/repo', argv, cwd: 'apps/mobile' }), posixLine('/work/repo/apps/mobile', ...quoted));
+  assert.equal(render({ shell: 'powershell', argv, cwd: 'apps/mobile' }), psLine('C:\\work\\repo\\apps\\mobile', ...argv.map(value => "'" + value + "'")));
+});
+
+test('R-3 the Git Bash prefix is the same for the repository root, a nested cwd and extra arguments; the exit status form is unchanged', () => {
+  for (const cwd of ['.', 'apps/mobile', 'a b/c[1]']) {
+    const line = render({ shell: 'posix', cwd, argv: ['./gradlew.bat', ':task', '/extra'] });
+    assert.ok(line.includes("' && MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' './gradlew.bat' ':task' '/extra'"), line);
+    assert.ok(line.startsWith("cd -- 'C:/work/repo"), line);
+    assert.ok(!line.includes('kordrunOk') && !line.includes('LASTEXITCODE'), 'no PowerShell-style status handling in the Git Bash form: bash reports the command status itself');
+  }
 });

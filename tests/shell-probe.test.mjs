@@ -187,18 +187,37 @@ for (const spec of SHELLS) {
     assert.equal(existsSync(join(f.root, 'probe-marker.txt')), false);
   });
 
-  test(`${label} R3.8 a leading-/ argument is recorded: literal, or MSYS-converted under Git Bash`, t => {
+  test(`${label} F001/R-3 a leading-/ argument arrives exactly as given (no MSYS conversion accepted)`, t => {
     const f = prepare(t);
     if (!f) return;
     const result = f.run(f.line({ argv: f.node(['/probe-leading-slash']) }));
     assert.equal(result.status, 0, result.out);
     assert.equal(result.probe.argc, 1);
-    const [received] = result.probe.args;
-    const literal = received === '/probe-leading-slash';
-    const converted = spec.id === 'git-bash' && /^[A-Za-z]:[\\/].*probe-leading-slash$/.test(received);
-    // Documented, not mitigated (contract section 7): the renderer never converts argv elements.
-    assert.ok(literal || converted, `unexpected leading-/ argument form: ${received}`);
-    t.diagnostic(`${spec.id}: leading-/ argument arrived as ${JSON.stringify(received)} (${literal ? 'literal' : 'converted'})`);
+    assert.deepEqual(result.probe.args, ['/probe-leading-slash'], 'a converted value such as C:/Program Files/Git/probe-leading-slash is a failure');
+  });
+
+  test(`${label} F001/R-3 path-like values arrive literally: /probe-leading-slash, --opt=/x/y, /a:/b, //double, -I/inc, key=/v, x;/y, / and C:/kept`, t => {
+    const f = prepare(t);
+    if (!f) return;
+    const args = ['/probe-leading-slash', '--opt=/x/y', '/a:/b', '//double', '-I/inc', 'key=/v', 'x;/y', '/', 'C:/kept'];
+    const result = f.run(f.line({ argv: f.node(args) }));
+    assert.equal(result.status, 0, result.out);
+    assert.equal(result.probe?.argc, args.length, result.out);
+    // Compared element by element so a failure names the value that was rewritten.
+    args.forEach((value, index) => assert.equal(result.probe.args[index], value, `argument ${index} was rewritten`));
+    assert.deepEqual(result.probe.args, args);
+    assert.equal(existsSync(join(f.root, 'probe-marker.txt')), true, 'the probe ran in the rendered directory');
+  });
+
+  test(`${label} F001/R-3 the exit status and a missing program are unaffected by the path-conversion settings`, t => {
+    const f = prepare(t);
+    if (!f) return;
+    const seven = f.run(f.line({ argv: f.node(['/x']) }), { env: { PROBE_EXIT: '7' } });
+    assert.equal(seven.status, 7, seven.out);
+    assert.deepEqual(seven.probe.args, ['/x']);
+    const missing = f.run(f.line({ argv: ['kordrun-no-such-program-xyz', '/x'] }));
+    assert.notEqual(missing.status, 0, missing.out);
+    assert.equal(missing.probe, null);
   });
 
   if (spec.shell === 'powershell') {
@@ -241,6 +260,37 @@ for (const spec of SHELLS) {
       assert.deepEqual(ok.probe.args, ['alpha', 'two words', ':task:check']);
       const seven = f.run(f.line({ argv: ['./probe.cmd', 'x'] }), { env: { PROBE_EXIT: '7' } });
       assert.equal(seven.status, 7, seven.out);
+    });
+  }
+
+  if (IS_WINDOWS) {
+    test(`${label} F001/R-3 m-4 a probe.cmd batch target receives path-like values exactly as given`, t => {
+      const f = prepare(t);
+      if (!f) return;
+      f.put('probe.cmd', `@echo off
+"${process.execPath}" "%~dp0probe.mjs" %*
+exit /b %ERRORLEVEL%
+`);
+      const args = ['/probe-leading-slash', '--opt=/x/y', '/a:/b', '//double', '-I/inc', 'key=/v', 'x;/y', '/', 'C:/kept'];
+      const result = f.run(f.line({ argv: ['./probe.cmd', ...args] }));
+      assert.equal(result.status, 0, result.out);
+      // What cmd.exe hands to node is asserted exactly: a value rewritten by MSYS (a drive path) or split by cmd.exe fails here.
+      assert.equal(result.probe?.argc, args.length, result.out);
+      args.forEach((value, index) => assert.equal(result.probe.args[index], value, `argument ${index} arrived as ${JSON.stringify(result.probe.args[index])}`));
+    });
+  }
+
+  if (spec.shell === 'posix') {
+    test(`${label} F001/R-3 m-4 the per-command MSYS variables are unset again in the same bash session after the command`, t => {
+      const f = prepare(t);
+      if (!f) return;
+      const line = f.line({ argv: f.node(['/x', 'key=/v']) });
+      const after = "printf 'AFTER:[%s][%s]\n' \"${MSYS_NO_PATHCONV-unset}\" \"${MSYS2_ARG_CONV_EXCL-unset}\" >&2";
+      const result = f.run(`${line}; ${after}`, { env: { MSYS_NO_PATHCONV: undefined, MSYS2_ARG_CONV_EXCL: undefined } });
+      assert.equal(result.status, 0, result.out);
+      assert.deepEqual(result.probe.args, ['/x', 'key=/v'], 'the prefixed command received its values literally');
+      assert.ok(result.stderr.includes('AFTER:[unset][unset]'), `the variables leaked into the session: ${result.stderr}`);
+      assert.equal(process.env.MSYS_NO_PATHCONV, undefined, 'the test process itself was not changed');
     });
   }
 

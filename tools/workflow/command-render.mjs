@@ -8,7 +8,8 @@ const CONTROL = /[\u0000-\u001f\u007f]/u;
 // PowerShell's tokenizer also treats these as single quotes inside a single-quoted string; doubling each one keeps
 // the element literal. ASCII-only text is affected exactly as the contract states ("' doubled").
 const PS_QUOTES = /['‘’‚‛]/gu;
-const PS_SUFFIX = '; $kordrunOk = $?; if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE } elseif ($kordrunOk) { exit 0 } else { exit 1 }';
+const GIT_BASH_LITERAL = "MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ";
+const PS_SUFFIX ='; $kordrunOk = $?; if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE } elseif ($kordrunOk) { exit 0 } else { exit 1 }';
 
 function renderError(message) {
   return Object.assign(new TypeError(message), { code: 'ERR_KORDRUN_RENDER' });
@@ -55,7 +56,10 @@ export function nativeCwd({ repositoryRoot, cwd, platform, shell } = {}) {
   return path;
 }
 
-/** One line for the agent's own shell tool. PowerShell keeps the native exit status (R3.3); POSIX && keeps it exactly. */
+/**
+ * One line for the agent's own shell tool. PowerShell keeps the native exit status (R3.3); POSIX && keeps it exactly.
+ * Git Bash (windows + posix) adds MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' before the quoted argv (F001 R-3).
+ */
 export function renderCommand({ argv, cwd, repositoryRoot, platform, shell } = {}) {
   if (!Array.isArray(argv) || argv.length === 0) throw renderError('argv must be a non-empty array.');
   argv.forEach((element, index) => checkText(element, 'argv element ' + index));
@@ -64,5 +68,9 @@ export function renderCommand({ argv, cwd, repositoryRoot, platform, shell } = {
     return 'Set-Location -LiteralPath ' + quotePowerShell(directory) + ' -ErrorAction Stop; $global:LASTEXITCODE = $null; & ' +
       argv.map(quotePowerShell).join(' ') + PS_SUFFIX;
   }
-  return 'cd -- ' + quotePosix(directory) + ' && ' + argv.map(quotePosix).join(' ');
+  // Git Bash (MSYS) rewrites POSIX-looking arguments for native programs (/x, --opt=/x, key=/v, //y, -I/inc …).
+  // Per-command assignments switch that off for this one command only; they are not set in the calling shell, but
+  // the command's own child processes inherit them. Applied to every Git Bash line for one predictable form.
+  const prefix = platform === 'windows' ? GIT_BASH_LITERAL : '';
+  return 'cd -- ' + quotePosix(directory) + ' && ' + prefix + argv.map(quotePosix).join(' ');
 }

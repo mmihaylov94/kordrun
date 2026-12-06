@@ -142,7 +142,7 @@ The runtime passes the consuming repository's root (never the plugin directory) 
 - Recording user-instruction overrides (delivery mode, profiles, caps, `extra_verification`). Only launch-argument overrides are recorded. A resolution failure prints its diagnostics and is not recorded.
 - Machine-local inputs: none are passed (A-03 is a named deferral), and the file location and format and the collector and Claude-executable defaults are undefined.
 - The `.dayflow/agent-audit` binding/event store, and the `report --all` and `--saved` output under `.dayflow/`.
-- YAML-based workflow discovery (the coordinator supplies the workflow inventory), `integration_id` binding for required checks, and persistence of user-instruction overrides such as `additional_commands`.
+- YAML-based workflow discovery (the coordinator supplies the workflow inventory) and persistence of user-instruction overrides such as `additional_commands`.
 - Renaming `dayflow-*` names and `DAYFLOW_*` variables.
 - An active Dayflow `kordrun.config.json` and Dayflow resolution-equality checks (E-01 to E-10).
 - Hosted Linux and Windows CI results for this change, which belong to the pull request.

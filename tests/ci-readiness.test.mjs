@@ -13,7 +13,8 @@ import {
   LINUX, WINDOWS, WORKFLOW_FILE, WORKFLOW_NAME, SAMPLE_HEAD, PR_VIEW_6, RUN_LIST_6, RULES_BRANCHES_MAIN, BRANCH_MAIN, BRANCH_PROTECTION_MAIN_STDERR,
   BRANCH_NOT_FOUND_STDERR, PROTECTION_NOT_FOUND_STDERR, FORBIDDEN_STDERR, RULES_FORBIDDEN_STDERR,
   checkRun, externalCheckRun, statusContext, successChecks, prView, runEntry, rulesWith, unknownRule, legacyBranch, adminProtection, failed, raw, defaultWorkflows, writeGhCase,
-  SAMPLES, utf16le, utf16be, utf8bom, ps51Stderr
+  SAMPLES, utf16le, utf16be, utf8bom, ps51Stderr,
+  ACTIONS_APP_ID, OTHER_APP_ID, providerRun, checkRunsPage, checkRunsPages
 } from './ci-fixtures.mjs';
 import { verificationConfig, verificationProject, decisionsFor, standardDecisions, selectBuildCheck, ciReadinessIn, saveEvidence, writeTaskFile, recordLegacyDelivery, parsed, check as verifyCheck, idOf } from './verification-fixtures.mjs';
 
@@ -343,6 +344,18 @@ test('AT-10 decision table on an unconfigured (bootstrap) task: check states, re
     expectInvalid((await evaluate(env, 'inv-bad-file', { workflows: [{ file: 'tooling.yml', name: WORKFLOW_NAME, applicable: true, expected_checks: [LINUX], note: null }] })));
   });
 
+  await step('F001/m-1 a non-applicable workflow needs a non-empty note: missing, null or empty is exit 2 bundle-inventory at its note pointer', async () => {
+    const base = { file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [] };
+    for (const [id, workflow] of [['missing', base], ['null', { ...base, note: null }], ['empty', { ...base, note: '' }]]) {
+      const out = expectInvalid(await evaluate(env, 'm1-note-' + id, { workflows: [workflow], rulesets: rulesWith({ contexts: null }), runs: [] }), 'bundle-inventory');
+      assert.ok(out.diagnostics.some(item => item.code === 'bundle-inventory' && item.pointer === '/workflow_inventory/workflows/0/note'), `${id}: ${JSON.stringify(out.diagnostics)}`);
+    }
+    // An applicable workflow still needs no note.
+    const { note, ...withoutNote } = defaultWorkflows()[0];
+    assert.ok(note);
+    expectDecision(await evaluate(env, 'm1-applicable-no-note', { workflows: [withoutNote] }), 'ready');
+  });
+
   await step('AC12 a workflow marked not applicable adds no expected checks, but every observed check still counts', async () => {
     const notApplicable = [{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [LINUX, WINDOWS], note: 'path filters exclude this change' }];
     const out = expectDecision((await evaluate(env, 'inv-not-applicable', { workflows: notApplicable, rulesets: rulesWith({ contexts: null }), runs: [] })), 'ready');
@@ -460,7 +473,9 @@ test('AT-10 decision table on an unconfigured (bootstrap) task: check states, re
       recheck: raw(utf8bom(JSON.stringify({ headRefOid: env.head }))),
       runs: raw(utf16le(JSON.stringify([runEntry({ head: env.head })]))),
       rulesets: raw(utf16be(JSON.stringify(rulesWith()))),
-      branch: raw(utf16le(JSON.stringify(SAMPLES.branch)))
+      branch: raw(utf16le(JSON.stringify(SAMPLES.branch))),
+      // The ruleset binds both checks to GitHub Actions, so the check_runs observation is needed as well (F001/R-1), here as UTF-8 with a BOM.
+      checkRuns: raw(utf8bom(JSON.stringify(checkRunsPage([providerRun(LINUX, { head: env.head }), providerRun(WINDOWS, { head: env.head })]))))
     };
     const out = expectDecision((await evaluate(env, 'enc-sources', encoded)), 'ready');
     assert.equal(out.required_set.readable, true);
@@ -766,3 +781,310 @@ test('F7 a configured task whose configuration was never adopted is exit 3 confi
 
 // Keep the imports that only some builds of the table use referenced.
 void [idOf, verifyCheck, saveEvidence];
+
+// ---------------------------------------------------------------------------------------------------------------
+// F001 R-1: a required check is bound to its provider. Ruleset `integration_id` and legacy `app_id` (branch and admin shapes)
+// are kept per requirement; the check_runs observation (`gh api .../commits/<head>/check-runs --paginate --slurp`) is the
+// evidence of who posted a check. The check_runs fixtures are constructed (see ci-fixtures.mjs); `checkRuns` defaults to a page
+// consistent with the rollup, `null` means not observed.
+
+test('F001/R-1 required-check provider identity: ruleset integration_id and legacy app_id bind a requirement to its provider', async t => {
+  const env = bootstrapEnv(t, { slug: 'ci-provider' });
+  const step = (title, fn) => t.test(title, fn);
+  const head = env.head;
+  const statusOnly = [statusContext(LINUX, 'SUCCESS'), statusContext(WINDOWS, 'SUCCESS')];
+  const linuxOnly = { workflows: [{ ...defaultWorkflows()[0], expected_checks: [LINUX] }] };
+  const requirements = out => [...out.required_set.requirements].sort((a, b) => (a.context + a.provider_id + a.source).localeCompare(b.context + b.provider_id + b.source));
+  const actions = (...names) => checkRunsPage(names.map(name => providerRun(name, { head })));
+
+  await step('R-1 a ruleset requirement from GitHub Actions is satisfied by a check run of that app, and requirements record the provider', async () => {
+    const out = expectDecision(await evaluate(env, 'p-ok'), 'ready');
+    assert.deepEqual(requirements(out), [
+      { context: LINUX, provider_id: ACTIONS_APP_ID, source: 'ruleset' },
+      { context: WINDOWS, provider_id: ACTIONS_APP_ID, source: 'ruleset' }
+    ]);
+    assert.deepEqual([...out.required_set.github_required].sort(), [LINUX, WINDOWS], 'github_required stays the list of names');
+    assert.equal(out.required_set.integration_ids, undefined, 'integration_ids is replaced by requirements');
+    const providers = checkOf(out, LINUX).providers;
+    assert.ok(providers, 'each check entry describes its providers');
+    assert.ok(JSON.stringify(providers).includes(String(ACTIONS_APP_ID)), JSON.stringify(providers));
+  });
+
+  await step('R-1 the slurped form (an array of pages) is accepted: a requirement may be found on any page', async () => {
+    const pages = checkRunsPages([providerRun(LINUX, { head })], [providerRun(WINDOWS, { head })]);
+    assert.ok(Array.isArray(pages) && pages.length === 2);
+    expectDecision(await evaluate(env, 'p-pages', { checkRuns: pages }), 'ready');
+    expectDecision(await evaluate(env, 'p-pages-empty-first', { checkRuns: checkRunsPages([], [providerRun(LINUX, { head }), providerRun(WINDOWS, { head })]) }), 'ready');
+  });
+
+  await step('R-1 a same-name StatusContext success never satisfies a provider-bound ruleset requirement: check-provider-mismatch', async () => {
+    const out = expectDecision(await evaluate(env, 'p-status', { checks: statusOnly, checkRuns: checkRunsPage([]) }), 'unverified');
+    for (const name of [LINUX, WINDOWS]) {
+      assert.ok(reasonOf(out, 'check-provider-mismatch', name), JSON.stringify(out.reasons));
+      assert.equal(checkOf(out, name).satisfied, false);
+    }
+  });
+
+  await step('R-1 a same-name check run from another app never satisfies it either: check-provider-mismatch', async () => {
+    const other = checkRunsPage([providerRun(LINUX, { app: OTHER_APP_ID, head }), providerRun(WINDOWS, { app: OTHER_APP_ID, head })]);
+    const both = expectDecision(await evaluate(env, 'p-other-app', { checkRuns: other }), 'unverified');
+    assert.ok(reasonOf(both, 'check-provider-mismatch', LINUX) && reasonOf(both, 'check-provider-mismatch', WINDOWS));
+    const mixed = expectDecision(await evaluate(env, 'p-mixed-app', { checkRuns: checkRunsPage([providerRun(LINUX, { head }), providerRun(WINDOWS, { app: OTHER_APP_ID, head })]) }), 'unverified');
+    assert.ok(reasonOf(mixed, 'check-provider-mismatch', WINDOWS));
+    assert.equal(reasonOf(mixed, 'check-provider-mismatch', LINUX), undefined, 'the correctly provided check is not reported');
+    assert.equal(checkOf(mixed, LINUX).satisfied, true);
+  });
+
+  await step('R-1 check_runs not observed is provider-evidence-missing (unverified); unreadable or invalid is provider-evidence-unreadable', async () => {
+    const missing = expectDecision(await evaluate(env, 'p-not-observed', { checkRuns: null }), 'unverified');
+    assert.ok(reasonOf(missing, 'provider-evidence-missing'), JSON.stringify(missing.reasons));
+    const unreadable = expectDecision(await evaluate(env, 'p-forbidden', { checkRuns: failed(FORBIDDEN_STDERR) }), 'unverified');
+    assert.ok(reasonOf(unreadable, 'provider-evidence-unreadable'), JSON.stringify(unreadable.reasons));
+    const invalid = expectDecision(await evaluate(env, 'p-invalid', { checkRuns: raw('{"unexpected": true}') }), 'unverified');
+    assert.ok(reasonOf(invalid, 'provider-evidence-unreadable'), JSON.stringify(invalid.reasons));
+    assert.equal(reasonOf(invalid, 'provider-evidence-missing'), undefined);
+  });
+
+  await step('R-1 a matching provider run that fails blocks and one that is pending is pending, whatever the rollup says', async () => {
+    const failing = expectDecision(await evaluate(env, 'p-fail', { checkRuns: checkRunsPage([providerRun(LINUX, { head, conclusion: 'failure' }), providerRun(WINDOWS, { head })]) }), 'blocked');
+    assert.ok(failing.reasons.some(item => item.effect === 'blocked'), JSON.stringify(failing.reasons));
+    const pending = expectDecision(await evaluate(env, 'p-pending', {
+      checkRuns: checkRunsPage([providerRun(LINUX, { head, status: 'in_progress' }), providerRun(WINDOWS, { head })]),
+      runs: [runEntry({ head, status: 'in_progress' })]
+    }), 'pending');
+    assert.equal(checkOf(pending, WINDOWS).satisfied, true);
+    assert.equal(checkOf(pending, LINUX).satisfied, false);
+    // Consistent rollup and check runs: a failing Actions check blocks.
+    expectDecision(await evaluate(env, 'p-fail-rollup', { checks: [checkRun(LINUX, { conclusion: 'FAILURE' }), checkRun(WINDOWS)] }), 'blocked');
+  });
+
+  await step('R-1 an unrestricted ruleset requirement (integration_id absent or null) keeps today\'s behaviour: a status context satisfies it', async () => {
+    for (const [id, integrationId] of [['absent', false], ['null', null]]) {
+      const out = expectDecision(await evaluate(env, 'p-any-' + id, { rulesets: rulesWith({ integrationId }), checks: statusOnly, checkRuns: null }), 'ready');
+      assert.deepEqual(requirements(out), [
+        { context: LINUX, provider_id: null, source: 'ruleset' },
+        { context: WINDOWS, provider_id: null, source: 'ruleset' }
+      ], id);
+    }
+  });
+
+  await step('R-1 legacy `contexts` strings and checks with app_id -1 or null are unrestricted; a positive app_id binds (branch shape)', async () => {
+    const none = { rulesets: rulesWith({ contexts: null }), checks: statusOnly, checkRuns: null };
+    const viaContexts = expectDecision(await evaluate(env, 'p-legacy-contexts', { ...none, branch: legacyBranch({ contexts: [LINUX] }) }), 'ready');
+    assert.deepEqual(requirements(viaContexts), [{ context: LINUX, provider_id: null, source: 'legacy' }]);
+    for (const [id, appId] of [['minus-one', -1], ['null', null]]) {
+      const out = expectDecision(await evaluate(env, 'p-legacy-' + id, { ...none, branch: legacyBranch({ checks: [LINUX], appId }) }), 'ready');
+      assert.deepEqual(requirements(out), [{ context: LINUX, provider_id: null, source: 'legacy' }], id);
+    }
+    const bound = { rulesets: rulesWith({ contexts: null }), branch: legacyBranch({ checks: [LINUX], appId: ACTIONS_APP_ID }) };
+    const mismatch = expectDecision(await evaluate(env, 'p-legacy-status', { ...bound, checks: statusOnly, checkRuns: checkRunsPage([]) }), 'unverified');
+    assert.ok(reasonOf(mismatch, 'check-provider-mismatch', LINUX), JSON.stringify(mismatch.reasons));
+    const ok = expectDecision(await evaluate(env, 'p-legacy-ok', { ...bound }), 'ready');
+    assert.deepEqual(requirements(ok), [{ context: LINUX, provider_id: ACTIONS_APP_ID, source: 'legacy' }]);
+    const wrongApp = expectDecision(await evaluate(env, 'p-legacy-other-app', { ...bound, checkRuns: checkRunsPage([providerRun(LINUX, { app: OTHER_APP_ID, head }), providerRun(WINDOWS, { head })]) }), 'unverified');
+    assert.ok(reasonOf(wrongApp, 'check-provider-mismatch', LINUX));
+    expectDecision(await evaluate(env, 'p-legacy-unobserved', { ...bound, checkRuns: null }), 'unverified');
+  });
+
+  await step('R-1 the admin protection endpoint keeps app_id per check as well', async () => {
+    const noChecks = legacyBranch({ withChecks: false });
+    const base = { rulesets: rulesWith({ contexts: null }), branch: noChecks };
+    const bound = { ...base, protection: adminProtection({ checks: [LINUX], appId: ACTIONS_APP_ID }) };
+    const ok = expectDecision(await evaluate(env, 'p-admin-ok', bound), 'ready');
+    assert.deepEqual(requirements(ok), [{ context: LINUX, provider_id: ACTIONS_APP_ID, source: 'legacy' }]);
+    const mismatch = expectDecision(await evaluate(env, 'p-admin-status', { ...bound, checks: statusOnly, checkRuns: checkRunsPage([]) }), 'unverified');
+    assert.ok(reasonOf(mismatch, 'check-provider-mismatch', LINUX));
+    const any = expectDecision(await evaluate(env, 'p-admin-any', { ...base, protection: adminProtection({ checks: [LINUX], appId: null }), checks: statusOnly, checkRuns: null }), 'ready');
+    assert.deepEqual(requirements(any), [{ context: LINUX, provider_id: null, source: 'legacy' }]);
+  });
+
+  await step('R-1 two requirements for one name must each be satisfied: one bound and one unrestricted, or two different providers', async () => {
+    const both = { ...linuxOnly, rulesets: rulesWith({ contexts: [LINUX] }), branch: legacyBranch({ contexts: [LINUX] }) };
+    const ok = expectDecision(await evaluate(env, 'p-two-ok', { ...both, checks: [checkRun(LINUX)] }), 'ready');
+    assert.deepEqual(requirements(ok), [
+      { context: LINUX, provider_id: null, source: 'legacy' },
+      { context: LINUX, provider_id: ACTIONS_APP_ID, source: 'ruleset' }
+    ].sort((a, b) => (a.context + a.provider_id + a.source).localeCompare(b.context + b.provider_id + b.source)));
+    // The unrestricted one is met by the status context, the bound one is not: the check is not ready.
+    const onlyStatus = expectDecision(await evaluate(env, 'p-two-status', { ...both, checks: [statusContext(LINUX, 'SUCCESS')], checkRuns: checkRunsPage([]) }), 'unverified');
+    assert.ok(reasonOf(onlyStatus, 'check-provider-mismatch', LINUX));
+    // Two providers for the same name.
+    const twoApps = { ...linuxOnly, rulesets: rulesWith({ contexts: [LINUX] }), branch: legacyBranch({ checks: [LINUX], appId: OTHER_APP_ID }) };
+    const one = expectDecision(await evaluate(env, 'p-two-apps-one', { ...twoApps, checks: [checkRun(LINUX)], checkRuns: checkRunsPage([providerRun(LINUX, { head })]) }), 'unverified');
+    assert.ok(reasonOf(one, 'check-provider-mismatch', LINUX));
+    expectDecision(await evaluate(env, 'p-two-apps-both', { ...twoApps, checks: [checkRun(LINUX)], checkRuns: checkRunsPage([providerRun(LINUX, { head }), providerRun(LINUX, { app: OTHER_APP_ID, head, id: 9001 })]) }), 'ready');
+  });
+
+  await step('R-1 fail-closed choices: a matching run that is skipped or neutral is blocked required-check-skipped; an unknown state is check-unverified', async () => {
+    for (const conclusion of ['skipped', 'neutral']) {
+      const out = expectDecision(await evaluate(env, 'p-run-' + conclusion, { checkRuns: checkRunsPage([providerRun(LINUX, { head, conclusion }), providerRun(WINDOWS, { head })]) }), 'blocked');
+      assert.ok(reasonOf(out, 'required-check-skipped', LINUX), `${conclusion}: ${JSON.stringify(out.reasons)}`);
+      assert.equal(checkOf(out, LINUX).satisfied, false);
+    }
+    for (const [id, entry] of [['conclusion', providerRun(LINUX, { head, conclusion: 'something_new' })], ['status', providerRun(LINUX, { head, status: 'parked' })]]) {
+      const out = expectDecision(await evaluate(env, 'p-unknown-' + id, { checkRuns: checkRunsPage([entry, providerRun(WINDOWS, { head })]) }), 'unverified');
+      assert.ok(reasonOf(out, 'check-unverified', LINUX), `${id}: ${JSON.stringify(out.reasons)}`);
+      assert.equal(checkOf(out, LINUX).satisfied, false);
+    }
+  });
+
+  await step('R-1 fail-closed choice: a same-name rollup CheckRun with no check run on the head is check-provider-mismatch, never satisfied', async () => {
+    const out = expectDecision(await evaluate(env, 'p-rollup-only', { checks: [checkRun(LINUX), checkRun(WINDOWS)], checkRuns: checkRunsPage([providerRun(WINDOWS, { head })]) }), 'unverified');
+    assert.ok(reasonOf(out, 'check-provider-mismatch', LINUX), JSON.stringify(out.reasons));
+    assert.equal(checkOf(out, LINUX).satisfied, false);
+    assert.equal(checkOf(out, WINDOWS).satisfied, true);
+    // Check runs of an earlier commit never count for the intended head.
+    const stale = expectDecision(await evaluate(env, 'p-earlier-sha', { checkRuns: checkRunsPage([providerRun(LINUX, { head: 'c'.repeat(40) }), providerRun(WINDOWS, { head })]) }), 'unverified');
+    assert.equal(checkOf(stale, LINUX).satisfied, false);
+  });
+
+  await step('F001/m-2 the mismatch message names the provider ID; same-name rollup CheckRuns with no attributed check run are counted separately as unattributed', async () => {
+    const rollupOnly = expectDecision(await evaluate(env, 'm2-unattributed', { checks: [checkRun(LINUX), checkRun(WINDOWS)], checkRuns: checkRunsPage([providerRun(WINDOWS, { head })]) }), 'unverified');
+    const reason = reasonOf(rollupOnly, 'check-provider-mismatch', LINUX);
+    // The message is the check name, then the provider sentence (the coordinator's wording starts at 'no run from provider').
+    const sentence = `no run from provider ${ACTIONS_APP_ID} on the head; same-name results from other or unattributed providers do not satisfy it`;
+    assert.equal(reason.message, `${LINUX}: ${sentence}`);
+    assert.deepEqual(checkOf(rollupOnly, LINUX).providers, { required_ids: [ACTIONS_APP_ID], matched: 0, other: 0, unattributed: 1 });
+    assert.deepEqual(checkOf(rollupOnly, WINDOWS).providers, { required_ids: [ACTIONS_APP_ID], matched: 1, other: 0, unattributed: 0 });
+    const status = expectDecision(await evaluate(env, 'm2-status', { checks: statusOnly, checkRuns: checkRunsPage([]) }), 'unverified');
+    assert.deepEqual(checkOf(status, LINUX).providers, { required_ids: [ACTIONS_APP_ID], matched: 0, other: 1, unattributed: 0 }, 'a status context is another provider, not unattributed');
+    assert.equal(reasonOf(status, 'check-provider-mismatch', LINUX).message, `${LINUX}: ${sentence}`);
+    const otherApp = expectDecision(await evaluate(env, 'm2-other-app', { checkRuns: checkRunsPage([providerRun(LINUX, { app: OTHER_APP_ID, head }), providerRun(WINDOWS, { head })]) }), 'unverified');
+    assert.deepEqual(checkOf(otherApp, LINUX).providers, { required_ids: [ACTIONS_APP_ID], matched: 0, other: 1, unattributed: 0 }, 'the rollup CheckRun is attributed to the other app by check_runs');
+  });
+
+  await step('R-1 a legacy checks[] entry with its mirrored contexts string is one bound requirement, not an extra unrestricted one', async () => {
+    const mirrored = { rulesets: rulesWith({ contexts: null }), branch: legacyBranch({ checks: [LINUX], contexts: [LINUX], appId: ACTIONS_APP_ID }) };
+    const bound = expectDecision(await evaluate(env, 'p-mirrored-ok', mirrored), 'ready');
+    assert.deepEqual(requirements(bound), [{ context: LINUX, provider_id: ACTIONS_APP_ID, source: 'legacy' }]);
+    const status = expectDecision(await evaluate(env, 'p-mirrored-status', { ...mirrored, checks: statusOnly, checkRuns: checkRunsPage([]) }), 'unverified');
+    assert.ok(reasonOf(status, 'check-provider-mismatch', LINUX), 'the mirrored contexts string does not make a status context enough');
+    // A context with no checks[] entry stays unrestricted next to a bound one.
+    const mixed = expectDecision(await evaluate(env, 'p-mirrored-extra', { ...mirrored, branch: legacyBranch({ checks: [LINUX], contexts: [LINUX, WINDOWS], appId: ACTIONS_APP_ID }) }), 'ready');
+    assert.deepEqual(requirements(mixed), [
+      { context: LINUX, provider_id: ACTIONS_APP_ID, source: 'legacy' },
+      { context: WINDOWS, provider_id: null, source: 'legacy' }
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// F001 R-2: every applicable-workflow result is explicit. A skipped, neutral or unrecognised run is never ready; a valid workflow
+// exclusion ({workflow, reason}) covers only skipped and neutral runs and never satisfies a declared or required check.
+
+test('F001/R-2 applicable workflow results: skipped, neutral and unrecognised runs, workflow exclusions and the empty expected_checks case', async t => {
+  const env = bootstrapEnv(t, { slug: 'ci-workflow-results' });
+  const step = (title, fn) => t.test(title, fn);
+  const head = env.head;
+  const emptyExpected = [{ ...defaultWorkflows()[0], expected_checks: [] }];
+  const noRequired = { rulesets: rulesWith({ contexts: null }), workflows: emptyExpected };
+  const run = (conclusion, extra = {}) => runEntry({ head, conclusion, ...extra });
+  const exclude = (file = WORKFLOW_FILE) => [{ workflow: file, reason: 'the workflow is path-filtered and legitimately skipped for this change' }];
+  const invalidAt = (r, pointer, code) => {
+    assert.equal(r.status, 2, r.raw);
+    assert.equal(r.out.kind, 'kordrun-diagnostics');
+    assert.ok(r.out.diagnostics.some(item => String(item.pointer).startsWith(pointer) && item.code === code), `expected ${code} at ${pointer}: ${JSON.stringify(r.out.diagnostics)}`);
+  };
+
+  await step('R-2 skipped and neutral runs are unverified (workflow-run-skipped-without-exclusion), with and without emitted checks', async () => {
+    for (const conclusion of ['skipped', 'neutral']) {
+      for (const [label, checks] of [['no-checks', []], ['checks', successChecks()]]) {
+        const out = expectDecision(await evaluate(env, `r2-${conclusion}-${label}`, { ...noRequired, checks, runs: [run(conclusion)] }), 'unverified');
+        assert.ok(reasonOf(out, 'workflow-run-skipped-without-exclusion', WORKFLOW_FILE), `${conclusion}/${label}: ${JSON.stringify(out.reasons)}`);
+      }
+    }
+  });
+
+  await step('R-2 an unrecognised conclusion or status is unverified (workflow-run-unrecognized), never ready', async () => {
+    for (const [id, entry] of [['conclusion', run('something_new')], ['status', runEntry({ head, status: 'parked', conclusion: '' })]]) {
+      for (const [label, checks] of [['no-checks', []], ['checks', successChecks()]]) {
+        const out = expectDecision(await evaluate(env, `r2-unknown-${id}-${label}`, { ...noRequired, checks, runs: [entry] }), 'unverified');
+        assert.ok(reasonOf(out, 'workflow-run-unrecognized', WORKFLOW_FILE), `${id}/${label}: ${JSON.stringify(out.reasons)}`);
+      }
+    }
+  });
+
+  await step('R-2 a skipped run with an expected check still named expected: the run result is reported and the check is not satisfied by the skip', async () => {
+    const out = expectDecision(await evaluate(env, 'r2-expected', { checks: [], runs: [run('skipped')] }), 'unverified');
+    assert.ok(reasonOf(out, 'workflow-run-skipped-without-exclusion', WORKFLOW_FILE));
+    assert.ok(reasonOf(out, 'check-missing', LINUX), JSON.stringify(out.reasons));
+  });
+
+  await step('R-2 a required check pending on the skipped workflow stays non-ready alongside the workflow reason', async () => {
+    const out = expectDecision(await evaluate(env, 'r2-required-pending', {
+      checks: [checkRun(LINUX, { status: 'IN_PROGRESS' }), checkRun(WINDOWS)], runs: [run('skipped')]
+    }), 'unverified');
+    assert.ok(reasonOf(out, 'workflow-run-skipped-without-exclusion', WORKFLOW_FILE));
+    assert.equal(checkOf(out, LINUX).state, 'in_progress');
+    assert.equal(checkOf(out, LINUX).satisfied, false);
+  });
+
+  await step('R-2 a valid workflow exclusion covers skipped and neutral runs (ready) but nothing else', async () => {
+    for (const conclusion of ['skipped', 'neutral']) {
+      for (const [label, checks] of [['no-checks', []], ['checks', successChecks()]]) {
+        const out = expectDecision(await evaluate(env, `r2-excluded-${conclusion}-${label}`, { ...noRequired, checks, runs: [run(conclusion)], exclusions: exclude() }), 'ready');
+        assert.equal(reasonOf(out, 'workflow-run-skipped-without-exclusion'), undefined);
+      }
+    }
+    // It does not cover an unrecognised run next to a skipped one.
+    const unknown = expectDecision(await evaluate(env, 'r2-excluded-plus-unknown', { ...noRequired, checks: [], runs: [run('skipped', { id: 1 }), run('something_new', { id: 2 })], exclusions: exclude() }), 'unverified');
+    assert.ok(reasonOf(unknown, 'workflow-run-unrecognized', WORKFLOW_FILE));
+    assert.equal(reasonOf(unknown, 'workflow-run-skipped-without-exclusion'), undefined);
+    // A failing run is still blocked.
+    expectDecision(await evaluate(env, 'r2-excluded-plus-failure', { ...noRequired, checks: [], runs: [run('skipped', { id: 1 }), run('failure', { id: 2 })], exclusions: exclude() }), 'blocked');
+  });
+
+  await step('R-2 a workflow exclusion never satisfies a declared or GitHub-required check: it is still missing', async () => {
+    const out = expectDecision(await evaluate(env, 'r2-excluded-required', { checks: [], runs: [run('skipped')], exclusions: exclude() }), 'unverified');
+    assert.ok(reasonOf(out, 'check-missing', LINUX), JSON.stringify(out.reasons));
+    assert.equal(checkOf(out, LINUX).satisfied, false);
+    assert.equal(reasonOf(out, 'workflow-run-skipped-without-exclusion'), undefined, 'the skipped run itself is excluded');
+  });
+
+  await step('R-2 invalid workflow exclusions are exit 2: not in the inventory, not applicable, no skipped run, or both/neither of check and workflow', async () => {
+    const skipped = { ...noRequired, checks: [], runs: [run('skipped')] };
+    invalidAt(await evaluate(env, 'r2-bad-unknown', { ...skipped, exclusions: exclude('.github/workflows/other.yml') }), '/exclusions/0', 'exclusion-workflow-not-applicable');
+    invalidAt(await evaluate(env, 'r2-bad-not-applicable', {
+      ...skipped, workflows: [{ ...emptyExpected[0], applicable: false, note: 'path filters exclude this change' }], exclusions: exclude()
+    }), '/exclusions/0', 'exclusion-workflow-not-applicable');
+    invalidAt(await evaluate(env, 'r2-bad-no-skipped', { ...noRequired, checks: successChecks(), runs: [run('success')], exclusions: exclude() }), '/exclusions/0', 'exclusion-workflow-not-skipped');
+    invalidAt(await evaluate(env, 'r2-bad-only-unknown', { ...noRequired, checks: [], runs: [run('something_new')], exclusions: exclude() }), '/exclusions/0', 'exclusion-workflow-not-skipped');
+    invalidAt(await evaluate(env, 'r2-bad-both', { ...skipped, exclusions: [{ workflow: WORKFLOW_FILE, check: LINUX, reason: 'both set' }] }), '/exclusions/0', 'bundle-exclusions');
+    invalidAt(await evaluate(env, 'r2-bad-neither', { ...skipped, exclusions: [{ reason: 'nothing named' }] }), '/exclusions/0', 'bundle-exclusions');
+    invalidAt(await evaluate(env, 'r2-bad-duplicate', { ...skipped, exclusions: [...exclude(), ...exclude()] }), '/exclusions/1', 'exclusion-duplicate');
+    // An unreadable run list cannot prove a skipped run, so a workflow exclusion is refused.
+    invalidAt(await evaluate(env, 'r2-bad-unreadable-runs', { ...noRequired, checks: [], runs: failed(FORBIDDEN_STDERR), exclusions: exclude() }), '/exclusions/0', 'exclusion-workflow-not-skipped');
+    // The existing check exclusion form is unchanged.
+    expectDecision(await evaluate(env, 'r2-check-form', { checks: [...successChecks(), checkRun('Optional (Linux)', { conclusion: 'SKIPPED' })], exclusions: [{ check: 'Optional (Linux)', reason: 'only for Android' }] }), 'ready');
+  });
+
+  await step('F001/m-1 runs of a non-applicable workflow (with its note) and of an uninventoried workflow are listed, not-applicable and uninventoried, without gating', async () => {
+    const note = 'path filters exclude this change';
+    const notApplicable = [{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [], note }];
+    const listed = expectDecision(await evaluate(env, 'm1-not-applicable', { workflows: notApplicable, rulesets: rulesWith({ contexts: null }), checks: [], runs: [run('skipped')] }), 'ready');
+    assert.equal(listed.inventory.other_runs.length, 1, JSON.stringify(listed.inventory));
+    assert.deepEqual({ workflow: listed.inventory.other_runs[0].workflow, file: listed.inventory.other_runs[0].file, disposition: listed.inventory.other_runs[0].disposition, note: listed.inventory.other_runs[0].note, conclusion: listed.inventory.other_runs[0].conclusion },
+      { workflow: WORKFLOW_NAME, file: WORKFLOW_FILE, disposition: 'not-applicable', note, conclusion: 'skipped' });
+    assert.equal(listed.reasons.length, 0, 'a non-applicable workflow never gates');
+    // An unrecognised or failing run of a non-applicable workflow is still only listed.
+    expectDecision(await evaluate(env, 'm1-not-applicable-failed', { workflows: notApplicable, rulesets: rulesWith({ contexts: null }), checks: [], runs: [run('failure')] }), 'ready');
+    const stranger = expectDecision(await evaluate(env, 'm1-uninventoried', { ...noRequired, checks: [], runs: [run('success', { id: 1 }), runEntry({ head, workflowName: 'Some other workflow', conclusion: 'skipped', id: 2 })] }), 'ready');
+    assert.equal(stranger.inventory.other_runs.length, 1, JSON.stringify(stranger.inventory));
+    assert.equal(stranger.inventory.other_runs[0].disposition, 'uninventoried');
+    assert.equal(stranger.inventory.other_runs[0].workflow, 'Some other workflow');
+    assert.equal(stranger.inventory.other_runs[0].file, null);
+    assert.equal(stranger.inventory.matched_runs[0].runs.length, 1, 'the applicable workflow lists only its own run');
+  });
+
+  await step('R-2 a success run next to a skipped run of the same workflow is still unverified until it is excluded', async () => {
+    const mixed = { ...noRequired, checks: successChecks(), runs: [run('success', { id: 1 }), run('skipped', { id: 2 })] };
+    const out = expectDecision(await evaluate(env, 'r2-mixed', mixed), 'unverified');
+    assert.ok(reasonOf(out, 'workflow-run-skipped-without-exclusion', WORKFLOW_FILE));
+    expectDecision(await evaluate(env, 'r2-mixed-excluded', { ...mixed, exclusions: exclude() }), 'ready');
+  });
+
+  await step('R-2 an applicable workflow with an empty expected_checks list and only successful runs stays ready (legitimate case)', async () => {
+    expectDecision(await evaluate(env, 'r2-empty-success', { ...noRequired, checks: [], runs: [run('success')] }), 'ready');
+    expectDecision(await evaluate(env, 'r2-empty-success-checks', { ...noRequired, checks: successChecks(), runs: [run('success')] }), 'ready');
+  });
+});

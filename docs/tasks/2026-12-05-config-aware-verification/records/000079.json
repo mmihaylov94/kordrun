@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 79,
+  "recorded_at": "2026-12-06T04:50:10.314Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D034",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/034-test-writer-fix-result.md",
+    "runtime_id": "af5bd8e22fce47edd"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/034-test-writer-fix-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "972a6463f5a7fc93a0ab85cf3ec6c58b3df753e09fbb8f071db30dab1b10957c"
+  }
+}

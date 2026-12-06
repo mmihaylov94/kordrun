@@ -26,14 +26,23 @@ configured and unconfigured tasks alike; it decides nothing without them.
    - branch: gh api repos/<slug>/branches/<encoded default_branch>
    - branch_protection (admin endpoint; needed only when branch shows legacy protection enabled
      without readable required_status_checks): gh api repos/<slug>/branches/<encoded default_branch>/protection
+   - check_runs (required whenever a ruleset integration_id or legacy app_id binds a required check to a
+     provider; capture it routinely): gh api repos/<slug>/commits/<intended_head>/check-runs --paginate --slurp
    gh pr checks <pr> --json name,state,bucket,link,event,workflow is useful context, not an input.
 2. Write evidence/ci/NNN/bundle.json (schema_version 1): intended_head (the local commit you pushed),
    base_branch (default_branch), each call as {path, exit_status, stderr_path} with task-relative paths
-   (head_recheck, rulesets, branch, branch_protection may be null; null means not observed);
+   (head_recheck, rulesets, branch, branch_protection, check_runs may be null; null means not observed;
+   a provider-bound required check is satisfied only by that app's check runs on the head, never by a
+   same-name status or another app's run);
    workflow_inventory.workflows listing every .yml/.yaml file at the head as {file, name, applicable,
-   expected_checks, note} (name as gh run list shows it; expected_checks are exact job/check names the
-   applicable workflows produce for this change); exclusions [{check, reason}] only for checks observed
-   skipped/neutral whose condition deliberately excludes this change; manual_acceptance [{id, status:
+   expected_checks, note} (name as gh run list shows it; applicable false needs a note explaining why
+   it does not apply, and runs of such or uninventoried workflows are only listed, under
+   inventory.other_runs; expected_checks are exact job/check names the applicable workflows produce
+   for this change; [] is valid when its runs must simply succeed);
+   exclusions [{check, reason}] only for checks observed skipped/neutral, or [{workflow, reason}] (the
+   inventory file) only for an applicable workflow with a skipped/neutral run on the head, each when its
+   condition deliberately excludes this change; a workflow exclusion never satisfies a declared or
+   required check, and skipped, neutral or unrecognised workflow runs are otherwise unverified; manual_acceptance [{id, status:
    pending|satisfied, evidence_path, reason}] with exactly the applicable IDs of the verification
    evidence (unconfigured: from project guidance); carried_gates [{task, item, disposition:
    carried|resolved, evidence_path}] settling every open item of earlier_tasks (an unreadable earlier

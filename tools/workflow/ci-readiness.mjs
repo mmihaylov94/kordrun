@@ -9,7 +9,7 @@ const PENDING = new Set(['QUEUED', 'IN_PROGRESS', 'WAITING', 'PENDING', 'REQUEST
 const NON_CHECK_RULES = new Set(['deletion', 'creation', 'update', 'non_fast_forward', 'pull_request', 'required_linear_history',
   'required_signatures', 'commit_message_pattern', 'commit_author_email_pattern', 'committer_email_pattern',
   'branch_name_pattern', 'tag_name_pattern']);
-const SOURCES = ['pr_view', 'head_recheck', 'run_list', 'rulesets', 'branch', 'branch_protection'];
+const SOURCES = ['pr_view', 'head_recheck', 'run_list', 'rulesets', 'branch', 'branch_protection', 'check_runs'];
 const REQUIRED_SOURCES = new Set(['pr_view', 'run_list']);
 const TOP_KEYS = new Set(['schema_version', 'intended_head', 'base_branch', ...SOURCES, 'workflow_inventory', 'exclusions',
   'manual_acceptance', 'carried_gates', 'verification', 'note']);
@@ -93,10 +93,24 @@ export function classifyRun(run) {
     status: status.toLowerCase() || null, conclusion: conclusion.toLowerCase() || null, effect, url: typeof run?.url === 'string' ? run.url : null };
 }
 
-const statusChecksOf = rsc => [
-  ...(Array.isArray(rsc?.contexts) ? rsc.contexts.filter(text) : []),
-  ...(Array.isArray(rsc?.checks) ? rsc.checks.map(item => item?.context).filter(text) : []),
-];
+// F001 R-1: legacy required_status_checks keep their provider. checks[].app_id binds when it is a positive
+// integer (null, absent or -1 means any provider); contexts strings mean any provider. GitHub mirrors every
+// checks[] entry into contexts, so a context already listed in checks[] adds no second requirement.
+const providerOf = value => (Number.isInteger(value) && value > 0 ? value : null);
+const legacyRequirementsOf = rsc => {
+  const fromChecks = Array.isArray(rsc?.checks) ? rsc.checks.filter(item => text(item?.context)).map(item => ({ context: item.context, provider_id: providerOf(item.app_id) })) : [];
+  const named = new Set(fromChecks.map(item => item.context));
+  const fromContexts = Array.isArray(rsc?.contexts) ? rsc.contexts.filter(text).filter(context => !named.has(context)).map(context => ({ context, provider_id: null })) : [];
+  return [...fromChecks, ...fromContexts];
+};
+
+/** GitHub REST check run (commits/<sha>/check-runs) -> { name, head_sha, status, conclusion, effect, app_id, app_slug }. */
+export function classifyApiCheckRun(run) {
+  const classified = classifyRun(run);
+  return { name: typeof run?.name === 'string' ? run.name : null, head_sha: typeof run?.head_sha === 'string' ? run.head_sha : null,
+    status: classified.status, conclusion: classified.conclusion, effect: classified.effect,
+    app_id: Number.isInteger(run?.app?.id) ? run.app.id : null, app_slug: typeof run?.app?.slug === 'string' ? run.app.slug : null };
+}
 
 /** Bundle shape (R3.5). Returns diagnostics; empty means the shape is valid. */
 export function validateBundle(bundle) {
@@ -134,6 +148,7 @@ export function validateBundle(bundle) {
       if (typeof wf.applicable !== 'boolean') out.push(diag('bundle-inventory', at + '/applicable', 'applicable must be true or false'));
       if (!Array.isArray(wf.expected_checks) || !wf.expected_checks.every(text)) out.push(diag('bundle-inventory', at + '/expected_checks', 'expected_checks must be an array of exact check names'));
       if (wf.note !== undefined && wf.note !== null && typeof wf.note !== 'string') out.push(diag('bundle-inventory', at + '/note', 'note must be text'));
+      else if (wf.applicable === false && !text(wf.note)) out.push(diag('bundle-inventory', at + '/note', 'a non-applicable workflow needs a note explaining why it does not apply to this change'));
     });
   }
   const list = (key, check) => {
@@ -142,7 +157,10 @@ export function validateBundle(bundle) {
     if (!Array.isArray(value)) { out.push(diag('bundle-' + key, '/' + key, key + ' must be an array')); return; }
     value.forEach((item, index) => { const problem = isObject(item) ? check(item) : 'entries must be objects'; if (problem) out.push(diag('bundle-' + key, '/' + key + '/' + index, problem)); });
   };
-  list('exclusions', item => (!text(item.check) ? 'check must be an exact check name' : !text(item.reason) ? 'reason must explain why the condition excludes this change' : null));
+  list('exclusions', item => ((item.check === undefined) === (item.workflow === undefined) ? 'set exactly one of check (an exact check name) or workflow (an inventory file)'
+    : item.check !== undefined && !text(item.check) ? 'check must be an exact check name'
+      : item.workflow !== undefined && !text(item.workflow) ? 'workflow must be an inventory workflow file'
+        : !text(item.reason) ? 'reason must explain why the condition excludes this change' : null));
   list('manual_acceptance', item => (!text(item.id) ? 'id is required'
     : !['pending', 'satisfied'].includes(item.status) ? 'status must be pending or satisfied'
       : item.evidence_path !== null && item.evidence_path !== undefined && !safeTaskRelative(item.evidence_path) ? 'evidence_path must be a task-relative path'
@@ -223,7 +241,7 @@ export function normalize({ bundle, sources = {}, workflow_files: workflowFiles 
       if (type === 'required_status_checks') {
         const items = rule.parameters?.required_status_checks;
         if (!Array.isArray(items) || !items.every(item => text(item?.context))) { rulesets.uninspectable.push(type); continue; }
-        for (const item of items) rulesets.checks.push({ context: item.context, integration_id: item.integration_id ?? null, ruleset_id: rule.ruleset_id ?? null });
+        for (const item of items) rulesets.checks.push({ context: item.context, provider_id: Number.isInteger(item.integration_id) ? item.integration_id : null, ruleset_id: rule.ruleset_id ?? null });
       } else if (NON_CHECK_RULES.has(type)) rulesets.ignored.push(type);
       else rulesets.uninspectable.push(type);
     }
@@ -234,7 +252,7 @@ export function normalize({ bundle, sources = {}, workflow_files: workflowFiles 
     const source = sources.branch;
     const json = parseJson(source, 'branch', diagnostics);
     const gh = parseGhError(source?.stderr);
-    branch = { readable: false, not_found: false, protected: null, legacy: 'unreadable', checks: [], error: null };
+    branch = { readable: false, not_found: false, protected: null, legacy: 'unreadable', checks: [], requirements: [], error: null };
     if (isObject(json)) {
       branch.readable = true;
       branch.protected = typeof json.protected === 'boolean' ? json.protected : null;
@@ -242,7 +260,7 @@ export function normalize({ bundle, sources = {}, workflow_files: workflowFiles 
       const rsc = protection?.required_status_checks;
       if (isObject(protection)) {
         if (protection.enabled === false || rsc?.enforcement_level === 'off') branch.legacy = 'none';
-        else if (protection.enabled === true && isObject(rsc)) { branch.legacy = 'checks'; branch.checks = statusChecksOf(rsc); }
+        else if (protection.enabled === true && isObject(rsc)) { branch.legacy = 'checks'; branch.requirements = legacyRequirementsOf(rsc); branch.checks = branch.requirements.map(item => item.context); }
         else if (protection.enabled === true) branch.legacy = 'needs-admin';
         else { branch.legacy = 'unreadable'; branch.error = 'protection.enabled is not a boolean'; }
       } else if (json.protected === false) branch.legacy = 'none';
@@ -258,11 +276,27 @@ export function normalize({ bundle, sources = {}, workflow_files: workflowFiles 
   if (bundle.branch_protection) {
     const source = sources.branch_protection;
     const json = parseJson(source, 'branch_protection', diagnostics);
-    protection = { readable: false, not_protected: false, checks: [], error: null };
-    if (isObject(json)) { protection.readable = true; protection.checks = statusChecksOf(json.required_status_checks); }
+    protection = { readable: false, not_protected: false, checks: [], requirements: [], error: null };
+    if (isObject(json)) { protection.readable = true; protection.requirements = legacyRequirementsOf(json.required_status_checks); protection.checks = protection.requirements.map(item => item.context); }
     else if (json !== undefined) diagnostics.push(diag('source-shape', '/branch_protection', 'branch_protection must be the protection JSON object'));
     else if (NOT_PROTECTED.test(String(source?.stderr ?? ''))) { protection.readable = true; protection.not_protected = true; }
     else protection.error = errorText(source, 'branches/<name>/protection call failed');
+  }
+
+  // F001 R-1: check runs with their provider (gh api .../commits/<sha>/check-runs [--paginate --slurp]).
+  let checkRuns = null;
+  if (bundle.check_runs) {
+    const source = sources.check_runs;
+    let json;
+    if (source?.exit_status === 0) { try { json = JSON.parse(source.stdout); } catch { json = undefined; } }
+    const pages = Array.isArray(json) ? json : isObject(json) ? [json] : null;
+    const ok = Boolean(pages) && pages.every(page => isObject(page) && Array.isArray(page.check_runs));
+    const all = ok ? pages.flatMap(page => page.check_runs).map(classifyApiCheckRun) : [];
+    checkRuns = {
+      readable: ok,
+      error: ok ? null : source?.exit_status === 0 ? 'check_runs is not the check-runs JSON object or an array of its pages' : errorText(source, 'check-runs call failed'),
+      on_head: all.filter(run => run.head_sha === intended), other_sha_count: all.filter(run => run.head_sha !== intended).length,
+    };
   }
 
   // m6: inventory must equal the .yml/.yaml files at the intended head exactly.
@@ -281,9 +315,9 @@ export function normalize({ bundle, sources = {}, workflow_files: workflowFiles 
     diagnostics,
     observed: {
       intended_head: intended, base_branch: bundle.base_branch, local_head: localHead,
-      pr, head_recheck: headRecheck, rollup, runs, rulesets, branch, branch_protection: protection,
+      pr, head_recheck: headRecheck, rollup, runs, rulesets, branch, branch_protection: protection, check_runs: checkRuns,
       inventory: { files: treeFiles, workflows: bundle.workflow_inventory.workflows.map(wf => ({ file: wf.file, name: wf.name, applicable: wf.applicable, expected_checks: [...wf.expected_checks], note: wf.note ?? null })) },
-      exclusions: (bundle.exclusions ?? []).map(item => ({ check: item.check, reason: item.reason })),
+      exclusions: (bundle.exclusions ?? []).map(item => (item.workflow !== undefined ? { workflow: item.workflow, reason: item.reason } : { check: item.check, reason: item.reason })),
       manual: (bundle.manual_acceptance ?? []).map(item => withEvidence({ id: item.id, status: item.status, evidence_path: item.evidence_path, reason: item.reason ?? null })),
       carried: (bundle.carried_gates ?? []).map(item => withEvidence({ task: item.task, item: item.item, disposition: item.disposition, evidence_path: item.evidence_path })),
       verification: bundle.verification ? { evidence_path: bundle.verification.evidence_path, check: verificationCheck } : null,
@@ -301,26 +335,34 @@ function requiredSet(o, add, warnings) {
   if (!rulesets.readable) add('unverified', 'required-set', 'rulesets-unreadable', 'GitHub rulesets could not be read: ' + rulesets.error);
   else if (!rulesetsReadable) add('unverified', 'required-set', 'ruleset-rule-uninspectable', 'the required set cannot be established: uninspectable rule types ' + [...new Set(rulesets.uninspectable)].join(', '));
 
-  let legacy = { readable: false, via: null, checks: [], error: null };
+  let legacy = { readable: false, via: null, checks: [], requirements: [], error: null };
   const branch = o.branch;
   if (!branch) legacy.error = 'branches/<name> was not observed';
   else if (branch.not_found) {
     legacy.error = 'base branch not found';
     add('blocked', 'required-set', 'base-branch-not-found', 'GitHub reports the base branch ' + o.base_branch + ' as not found');
   } else if (!branch.readable || branch.legacy === 'unreadable') legacy.error = branch.error ?? 'branch protection state unreadable';
-  else if (branch.legacy === 'none') legacy = { readable: true, via: 'branch', checks: [], error: null };
-  else if (branch.legacy === 'checks') legacy = { readable: true, via: 'branch', checks: [...branch.checks], error: null };
+  else if (branch.legacy === 'none') legacy = { readable: true, via: 'branch', checks: [], requirements: [], error: null };
+  else if (branch.legacy === 'checks') legacy = { readable: true, via: 'branch', checks: [...branch.checks], requirements: [...branch.requirements], error: null };
   else if (!o.branch_protection) legacy.error = 'legacy protection is enabled without readable required checks; the admin protection endpoint was not observed';
-  else if (o.branch_protection.readable) legacy = { readable: true, via: 'admin', checks: [...o.branch_protection.checks], error: null };
+  else if (o.branch_protection.readable) legacy = { readable: true, via: 'admin', checks: [...o.branch_protection.checks], requirements: [...o.branch_protection.requirements], error: null };
   else legacy.error = o.branch_protection.error;
   if (!legacy.readable && !branch?.not_found) add('unverified', 'required-set', 'legacy-protection-unreadable', 'legacy branch protection could not be read: ' + legacy.error);
 
   const githubRequired = [...new Set([...rulesets.checks.map(item => item.context), ...legacy.checks])];
+  const requirements = [];
+  const seen = new Set();
+  for (const item of [...rulesets.checks.map(check => ({ context: check.context, provider_id: check.provider_id, source: 'ruleset' })),
+    ...legacy.requirements.map(check => ({ context: check.context, provider_id: check.provider_id, source: 'legacy' }))]) {
+    const key = JSON.stringify([item.context, item.provider_id, item.source]);
+    if (!seen.has(key)) { seen.add(key); requirements.push(item); }
+  }
   return {
     readable: rulesetsReadable && legacy.readable,
     github_required: githubRequired,
+    requirements,
     sources: {
-      rulesets: { readable: rulesetsReadable, checks: rulesets.checks.map(item => item.context), integration_ids: rulesets.checks.map(item => ({ context: item.context, integration_id: item.integration_id })),
+      rulesets: { readable: rulesetsReadable, checks: rulesets.checks.map(item => item.context),
         ignored_rule_types: [...new Set(rulesets.ignored)], uninspectable_rule_types: [...new Set(rulesets.uninspectable)], error: rulesets.readable ? null : rulesets.error },
       legacy,
     },
@@ -371,7 +413,19 @@ export function evaluateReadiness(normalized, policy = {}) {
   // Exclusions: only for checks observed on the head as skipped or neutral (M8).
   const entriesFor = name => o.rollup.entries.filter(entry => entry.name === name);
   const exclusions = new Map();
+  const workflowExclusions = new Map();
+  const applicable = o.inventory.workflows.filter(wf => wf.applicable);
+  const runsOf = wf => o.runs.on_head.filter(run => run.workflow === wf.name);
   o.exclusions.forEach((item, index) => {
+    if (item.workflow !== undefined) {
+      // F001 R-2: a workflow exclusion covers only that applicable workflow's skipped/neutral runs on the head.
+      const wf = applicable.find(entry => entry.file === item.workflow);
+      if (workflowExclusions.has(item.workflow)) diagnostics.push(diag('exclusion-duplicate', '/exclusions/' + index, 'duplicate exclusion for workflow ' + item.workflow));
+      else if (!wf) diagnostics.push(diag('exclusion-workflow-not-applicable', '/exclusions/' + index, 'workflow exclusion ' + item.workflow + ' must name an applicable inventory workflow'));
+      else if (!o.runs.readable || !runsOf(wf).some(run => run.effect === 'skipped' || run.effect === 'neutral')) diagnostics.push(diag('exclusion-workflow-not-skipped', '/exclusions/' + index, 'workflow exclusion ' + item.workflow + ' is valid only when the workflow has a skipped or neutral run on the head'));
+      else workflowExclusions.set(item.workflow, item.reason);
+      return;
+    }
     const entries = entriesFor(item.check);
     if (exclusions.has(item.check)) diagnostics.push(diag('exclusion-duplicate', '/exclusions/' + index, 'duplicate exclusion for ' + item.check));
     else if (!o.rollup.readable || !entries.length) diagnostics.push(diag('exclusion-unobserved', '/exclusions/' + index, 'exclusion for ' + item.check + ' names a check not observed on the head'));
@@ -385,7 +439,6 @@ export function evaluateReadiness(normalized, policy = {}) {
   const note = (name, source) => { if (!sources.has(name)) sources.set(name, []); if (!sources.get(name).includes(source)) sources.get(name).push(source); };
   for (const name of declaredNames) note(name, 'declared');
   for (const name of requiredNames) note(name, 'required');
-  const applicable = o.inventory.workflows.filter(wf => wf.applicable);
   for (const wf of applicable) for (const name of wf.expected_checks) {
     note(name, 'expected');
     if (!expectedBy.has(name)) expectedBy.set(name, []);
@@ -427,22 +480,71 @@ export function evaluateReadiness(normalized, policy = {}) {
         else [effect, reason] = ['unverified', state + ' without a recorded exclusion reason'];
       } else [state, effect, reason] = ['ambiguous', 'unverified', 'ambiguous duplicate results'];
     }
-    checks.push({ name, sources: from, state, satisfied: effect === 'ready', effect, reason });
+    if (!(effect in RANK)) [state, effect, reason] = ['unverified', 'unverified', 'unrecognized evaluation state'];
     if (effect !== 'ready') {
       const code = effect === 'blocked' && (state === 'skipped' || state === 'neutral') ? 'required-check-skipped'
         : effect === 'blocked' ? 'check-failing' : state === 'missing' ? 'check-missing'
           : state === 'skipped' || state === 'neutral' ? 'skipped-without-exclusion' : 'check-' + effect;
       add(effect, 'ci', code, name + ': ' + reason, name);
     }
+
+    // F001 R-1: a provider-bound requirement is satisfied only by check runs of that app on the intended head.
+    const providerIds = [...new Set(required.requirements.filter(item => item.context === name && item.provider_id !== null).map(item => item.provider_id))];
+    let providers = null;
+    if (providerIds.length) {
+      const sameName = o.check_runs?.readable ? o.check_runs.on_head.filter(run => run.name === name) : [];
+      const matched = sameName.filter(run => providerIds.includes(run.app_id));
+      const other = sameName.filter(run => !providerIds.includes(run.app_id)).length + entries.filter(entry => entry.kind !== 'CheckRun').length;
+      // Same-name rollup CheckRuns beyond those check_runs attributes to an app (all of them when check_runs is unreadable).
+      const unattributed = Math.max(0, entries.filter(entry => entry.kind === 'CheckRun').length - sameName.length);
+      providers = { required_ids: providerIds, matched: matched.length, other, unattributed };
+      for (const id of providerIds) {
+        const runs = sameName.filter(run => run.app_id === id);
+        let result = null;
+        if (!o.check_runs) result = ['unverified', 'provider-evidence-missing', 'requires provider ' + id + ' but check_runs was not observed'];
+        else if (!o.check_runs.readable) result = ['unverified', 'provider-evidence-unreadable', 'requires provider ' + id + ' but check_runs could not be read: ' + o.check_runs.error];
+        else if (runs.some(run => run.effect === 'failing')) { const run = runs.find(item => item.effect === 'failing'); result = ['blocked', 'check-failing', 'a provider ' + id + ' run concluded ' + run.conclusion, run.conclusion]; }
+        else if (runs.some(run => run.effect === 'pending')) result = ['pending', 'check-pending', 'a provider ' + id + ' run is not completed', runs.find(run => run.effect === 'pending').status];
+        else if (runs.length && runs.every(run => run.effect === 'success')) result = null;
+        else if (runs.length && runs.every(run => run.effect === 'skipped' || run.effect === 'neutral')) result = ['blocked', 'required-check-skipped', 'the provider ' + id + ' run is ' + runs[0].effect];
+        else if (runs.length) result = ['unverified', 'check-unverified', 'a provider ' + id + ' run has an unrecognized state'];
+        else if (entries.length || sameName.length) result = ['unverified', 'check-provider-mismatch', 'no run from provider ' + id + ' on the head; same-name results from other or unattributed providers do not satisfy it'];
+        // No result at all: the by-name missing/pending evaluation above already applies.
+        if (!result) continue;
+        add(result[0], 'ci', result[1], name + ': ' + result[2], name);
+        if (RANK[result[0]] > RANK[effect]) [state, effect, reason] = [result[3] ?? (result[1] === 'check-provider-mismatch' ? 'provider-mismatch' : result[1]), result[0], result[2]];
+      }
+    }
+    checks.push({ name, sources: from, state, satisfied: effect === 'ready', effect, reason, providers });
   }
 
   // Applicable workflows and their runs on the exact head.
   const matchedRuns = applicable.map(wf => ({ file: wf.file, name: wf.name, runs: o.runs.on_head.filter(run => run.workflow === wf.name).map(run => ({ id: run.id, status: run.status, conclusion: run.conclusion, url: run.url })) }));
+  // F001 m-1: on-head runs of non-applicable or uninventoried workflows are listed for the record; they do not gate
+  // (their checks still count by name in checks[] and every declared/required check stays enforced).
+  const otherRuns = o.runs.on_head.filter(run => !applicable.some(wf => wf.name === run.workflow)).map(run => {
+    const wf = o.inventory.workflows.find(entry => entry.name === run.workflow);
+    return { workflow: run.workflow, file: wf?.file ?? null, disposition: wf ? 'not-applicable' : 'uninventoried', note: wf?.note ?? null,
+      id: run.id, status: run.status, conclusion: run.conclusion, url: run.url };
+  });
+  // F001 R-2: every run of an applicable workflow gets an explicit disposition; the worst one is reported.
   if (o.runs.readable) for (const wf of applicable) {
-    const runs = o.runs.on_head.filter(run => run.workflow === wf.name);
-    if (!runs.length) add('unverified', 'ci', 'workflow-run-missing', 'applicable workflow ' + wf.file + ' has no run on the intended head (check its triggers, path filters and draft/ready_for_review conditions)', wf.file);
-    else if (runs.some(run => run.effect === 'pending')) add('pending', 'ci', 'workflow-run-pending', 'applicable workflow ' + wf.file + ' is still running', wf.file);
-    else if (runs.some(run => run.effect === 'failing')) add('blocked', 'ci', 'workflow-run-failed', 'applicable workflow ' + wf.file + ' concluded ' + runs.find(run => run.effect === 'failing').conclusion, wf.file);
+    const runs = runsOf(wf);
+    if (!runs.length) { add('unverified', 'ci', 'workflow-run-missing', 'applicable workflow ' + wf.file + ' has no run on the intended head (check its triggers, path filters and draft/ready_for_review conditions)', wf.file); continue; }
+    const dispositions = runs.map(run => {
+      if (run.effect === 'success') return null;
+      if (run.effect === 'failing') return ['blocked', 'workflow-run-failed', 'applicable workflow ' + wf.file + ' concluded ' + run.conclusion];
+      if (run.effect === 'pending') return ['pending', 'workflow-run-pending', 'applicable workflow ' + wf.file + ' is still running'];
+      if (run.effect === 'skipped' || run.effect === 'neutral') {
+        return workflowExclusions.has(wf.file) ? null
+          : ['unverified', 'workflow-run-skipped-without-exclusion', 'applicable workflow ' + wf.file + ' run is ' + run.effect + ' without a recorded workflow exclusion'];
+      }
+      return ['unverified', 'workflow-run-unrecognized', 'applicable workflow ' + wf.file + ' run has an unrecognized status/conclusion (' + (run.status ?? '?') + '/' + (run.conclusion ?? '?') + ')'];
+    }).filter(Boolean);
+    if (workflowExclusions.has(wf.file)) notes.push('workflow ' + wf.file + ' skipped/neutral runs excluded: ' + workflowExclusions.get(wf.file) + ' (never satisfies a declared or required check)');
+    if (!dispositions.length) continue;
+    const worstRun = dispositions.reduce((acc, item) => (RANK[item[0]] > RANK[acc[0]] ? item : acc));
+    add(worstRun[0], 'ci', worstRun[1], worstRun[2], wf.file);
   }
 
   const noCi = required.readable && required.github_required.length === 0 && !(declared?.length) && applicable.length === 0 &&
@@ -537,11 +639,11 @@ export function evaluateReadiness(normalized, policy = {}) {
     head, local_head: o.local_head,
     required_set: required, declared,
     checks, manual, carried_gates: carriedGates,
-    verification, inventory: { files: o.inventory.files, matched_runs: matchedRuns },
+    verification, inventory: { files: o.inventory.files, matched_runs: matchedRuns, other_runs: otherRuns },
     reasons, warnings, notes,
     observed: {
       pr: { head: o.pr.head, base: o.pr.base, is_draft: o.pr.is_draft, state: o.pr.state, url: o.pr.url, readable: o.pr.readable, error: o.pr.error },
-      head_recheck: o.head_recheck, rollup: o.rollup, runs: o.runs, exclusions: o.exclusions,
+      head_recheck: o.head_recheck, rollup: o.rollup, runs: o.runs, check_runs: o.check_runs ?? null, exclusions: o.exclusions,
       workflow_inventory: o.inventory.workflows, branch_tasks: o.branch_tasks,
     },
   };

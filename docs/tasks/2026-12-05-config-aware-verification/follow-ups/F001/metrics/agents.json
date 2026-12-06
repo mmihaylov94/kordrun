@@ -1,0 +1,763 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-06T05:05:08.547Z",
+  "is_provisional": true,
+  "scope": {
+    "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+    "task_paths": [
+      "docs/tasks/2026-12-05-config-aware-verification"
+    ],
+    "mode": "local_capture",
+    "follow_up": {
+      "id": "F001",
+      "measurement": "observed_time_window_not_exact_round_attribution",
+      "start_inclusive": "2026-12-06T04:06:52.158Z",
+      "end_exclusive": "2026-12-06T05:05:08.546Z",
+      "closed": false,
+      "recorded_elapsed_ms": 3496388,
+      "missing_timestamp_events_excluded": 0,
+      "session_ids": [
+        "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d"
+      ]
+    }
+  },
+  "coverage": {
+    "bound_sessions": 1,
+    "event_records": 216,
+    "unbound_event_records_excluded": 0,
+    "identical_event_records_discarded": 0,
+    "preserved_sessions": 0
+  },
+  "summary": {
+    "agent_rows": 6,
+    "unidentified_lifecycle_rows": 1,
+    "coordinator_rows": 1,
+    "other_rows": 1,
+    "api_request_count": 196,
+    "tokens": {
+      "input_tokens": 2812,
+      "output_tokens": 208801,
+      "cache_read_tokens": 46591163,
+      "cache_creation_tokens": 3001345
+    },
+    "token_field_coverage": {
+      "input_tokens": 196,
+      "output_tokens": 196,
+      "cache_read_tokens": 196,
+      "cache_creation_tokens": 196
+    },
+    "total_tokens": 49804121,
+    "observed_event_span_ms": 3479295,
+    "api_duration_ms": 2026912,
+    "duplicate_requests_discarded": 0,
+    "conflicting_request_duplicates": 0,
+    "requests_without_identity": 0
+  },
+  "notes": [
+    "Provisional snapshot: late, dropped or disabled telemetry may be missing; a stop hook does not prove complete capture.",
+    "Tokens are sums of observed API requests, including cache tokens. Agent-result final-request token counts are not used.",
+    "Request effort is separate from stop-hook effort settings. Configured/requested profiles are not proof of runtime selection.",
+    "Agent active time, observed event span and API-request time are different measures. Parallel durations are not task wall time.",
+    "Stopped means a lifecycle/result event was observed, not that review or task acceptance passed.",
+    "Follow-up F001: observed requests in the recorded window for explicitly bound parent sessions. This is not exact per-round attribution or active work time.",
+    "Entry requests, boundary-crossing calls, clock differences and delayed/missing telemetry limit this window. Late observations use their event timestamp; missing timestamps are excluded. Cumulative task totals remain authoritative observed totals."
+  ],
+  "agents": [
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": "a0f860c0249e6208a",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:implementer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 1,
+      "completed_activations": 1,
+      "first_observed_at": "2026-12-06T04:11:43.804Z",
+      "last_observed_at": "2026-12-06T04:12:43.262Z",
+      "observed_span_ms": 59458,
+      "active_duration_ms": 59458,
+      "observed_closed_interval_ms": 59458,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 6,
+      "api_duration_ms": 57425,
+      "tokens": {
+        "input_tokens": 14,
+        "output_tokens": 4619,
+        "cache_read_tokens": 1407755,
+        "cache_creation_tokens": 285952
+      },
+      "token_field_coverage": {
+        "input_tokens": 6,
+        "output_tokens": 6,
+        "cache_read_tokens": 6,
+        "cache_creation_tokens": 6
+      },
+      "total_tokens": 1698340,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": "a33480d2e62277284",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [
+        "kordrun:docs-updater"
+      ],
+      "configured_models": [
+        "sonnet"
+      ],
+      "configured_efforts": [
+        "medium"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-sonnet-5-5"
+      ],
+      "observed_request_efforts": [
+        "medium"
+      ],
+      "stop_hook_effort_settings": [
+        "medium"
+      ],
+      "status": "stopped",
+      "activations": 1,
+      "completed_activations": 1,
+      "first_observed_at": "2026-12-06T04:23:59.594Z",
+      "last_observed_at": "2026-12-06T04:24:53.495Z",
+      "observed_span_ms": 53901,
+      "active_duration_ms": 53901,
+      "observed_closed_interval_ms": 53901,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 7,
+      "api_duration_ms": 50672,
+      "tokens": {
+        "input_tokens": 16,
+        "output_tokens": 8133,
+        "cache_read_tokens": 767472,
+        "cache_creation_tokens": 139491
+      },
+      "token_field_coverage": {
+        "input_tokens": 7,
+        "output_tokens": 7,
+        "cache_read_tokens": 7,
+        "cache_creation_tokens": 7
+      },
+      "total_tokens": 915112,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": "a5076bb8380a8bd62",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-06T04:42:22.734Z",
+      "last_observed_at": "2026-12-06T04:42:22.734Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": "ae844ca2aa2ba39d5",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [
+        "kordrun:implementer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 2,
+      "completed_activations": 2,
+      "first_observed_at": "2026-12-06T04:11:45.964Z",
+      "last_observed_at": "2026-12-06T04:41:51.403Z",
+      "observed_span_ms": 1805439,
+      "active_duration_ms": 715888,
+      "observed_closed_interval_ms": 715888,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 20,
+      "api_duration_ms": 276081,
+      "tokens": {
+        "input_tokens": 44,
+        "output_tokens": 27102,
+        "cache_read_tokens": 3876806,
+        "cache_creation_tokens": 731313
+      },
+      "token_field_coverage": {
+        "input_tokens": 20,
+        "output_tokens": 20,
+        "cache_read_tokens": 20,
+        "cache_creation_tokens": 20
+      },
+      "total_tokens": 4635265,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": "aef8e03c2e36eda2b",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:code-reviewer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "xhigh"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "xhigh"
+      ],
+      "stop_hook_effort_settings": [
+        "xhigh"
+      ],
+      "status": "stopped",
+      "activations": 2,
+      "completed_activations": 2,
+      "first_observed_at": "2026-12-06T04:33:23.220Z",
+      "last_observed_at": "2026-12-06T05:03:32.338Z",
+      "observed_span_ms": 1809118,
+      "active_duration_ms": 290149,
+      "observed_closed_interval_ms": 290149,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 25,
+      "api_duration_ms": 278774,
+      "tokens": {
+        "input_tokens": 54,
+        "output_tokens": 21766,
+        "cache_read_tokens": 7645825,
+        "cache_creation_tokens": 700486
+      },
+      "token_field_coverage": {
+        "input_tokens": 25,
+        "output_tokens": 25,
+        "cache_read_tokens": 25,
+        "cache_creation_tokens": 25
+      },
+      "total_tokens": 8368131,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": "af5bd8e22fce47edd",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:test-writer"
+      ],
+      "configured_models": [
+        "sonnet"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-sonnet-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 3,
+      "completed_activations": 3,
+      "first_observed_at": "2026-12-06T04:11:48.033Z",
+      "last_observed_at": "2026-12-06T04:49:48.499Z",
+      "observed_span_ms": 2280466,
+      "active_duration_ms": 1216977,
+      "observed_closed_interval_ms": 1216977,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 41,
+      "api_duration_ms": 374746,
+      "tokens": {
+        "input_tokens": 90,
+        "output_tokens": 52047,
+        "cache_read_tokens": 11266956,
+        "cache_creation_tokens": 935014
+      },
+      "token_field_coverage": {
+        "input_tokens": 41,
+        "output_tokens": 41,
+        "cache_read_tokens": 41,
+        "cache_creation_tokens": 41
+      },
+      "total_tokens": 12254107,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": null,
+      "scope": "compaction",
+      "query_source": "compact",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-06T04:42:21.897Z",
+      "last_observed_at": "2026-12-06T04:42:21.897Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 1,
+      "api_duration_ms": 68912,
+      "tokens": {
+        "input_tokens": 2382,
+        "output_tokens": 7973,
+        "cache_read_tokens": 365860,
+        "cache_creation_tokens": 131
+      },
+      "token_field_coverage": {
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "cache_read_tokens": 1,
+        "cache_creation_tokens": 1
+      },
+      "total_tokens": 376346,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "compaction",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-05-config-aware-verification",
+      "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+      "agent_id": null,
+      "scope": "coordinator",
+      "query_source": "sdk",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-06T04:06:57.818Z",
+      "last_observed_at": "2026-12-06T05:04:57.113Z",
+      "observed_span_ms": 3479295,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 96,
+      "api_duration_ms": 920302,
+      "tokens": {
+        "input_tokens": 212,
+        "output_tokens": 87161,
+        "cache_read_tokens": 21260489,
+        "cache_creation_tokens": 208958
+      },
+      "token_field_coverage": {
+        "input_tokens": 96,
+        "output_tokens": 96,
+        "cache_read_tokens": 96,
+        "cache_creation_tokens": 96
+      },
+      "total_tokens": 21556820,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "coordinator",
+      "source_generated_at": "2026-12-06T05:05:08.547Z",
+      "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635"
+    }
+  ],
+  "report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635",
+  "provenance": {
+    "sessions": [
+      {
+        "session_id": "372808f5-afb4-4ce9-8ff1-d1416d6bdf1d",
+        "source_generated_at": "2026-12-06T05:05:08.547Z",
+        "source_report_id": "a56cedfa-202a-4eae-9cd3-34b4923cb635",
+        "source_event_ids": [
+          "01610185-d5c2-4e23-852e-d6b2f6ef5f3d",
+          "0238907a-4997-463e-84ab-d414c151164d",
+          "0280d96f-4b28-448e-b77f-ad426cb780c7",
+          "046d4852-51d9-4bcd-be61-b0f46c6664fe",
+          "0657980e-115b-4518-b621-ba48e0beda50",
+          "096d4c2a-2c15-42f8-b971-04a8109afbc0",
+          "09d89dfe-ba5b-4bae-9ddd-bbf5f0264053",
+          "0a2681d5-8482-4aee-a709-28d161115329",
+          "0be14012-63c4-431f-b9d4-3ee3ba6a8c77",
+          "0ca6fa00-8cf2-4c2c-9930-e6dae9241df2",
+          "0cd924cb-0397-4ea2-a019-95e8e90564ec",
+          "0d0321c0-436e-4b19-b649-4ce30580a75a",
+          "0d56c8b4-2580-4d52-bb7c-c409fd6388c0",
+          "0d8882d3-5b6d-4ec2-be1b-57b20eac4373",
+          "11209db1-5691-4da5-a280-e21ee66aa60f",
+          "11c109b0-1b4e-4255-b078-6af6a8b5f691",
+          "11cf3a62-0356-47f6-a62f-cdec03380d7c",
+          "125a7235-3625-451e-b0a3-e48c70ed9162",
+          "13e1cdaf-c16c-41d0-b89b-c68342e1cd31",
+          "157968dd-05ff-4426-a83c-c5999966c40a",
+          "16647438-2c73-424e-a132-30a11723fa58",
+          "16b5b624-773e-4751-99c9-6439b783c55c",
+          "1aa04ccb-1630-4984-b74a-e9a98bbc525c",
+          "1e625d36-a7a3-448c-b797-6720a9c2648e",
+          "1f1b5e18-4dee-4f39-b5ab-223f04f0c056",
+          "2176b3e4-1cfa-4663-94b8-4aa072941b59",
+          "237dd89d-0c2d-423d-ac10-23cdf094816b",
+          "24407b1c-c987-4e6d-9534-c41d3e28c829",
+          "2671ff2b-43cf-4f21-9aa3-bdcf61c5289f",
+          "269e4ca1-c779-4db5-b880-036038635e43",
+          "2710004f-f4cf-4976-940b-46ecffb48243",
+          "27cc6eef-3806-4269-a5d5-a8da72fc5a2e",
+          "2823e8fe-f24b-4bcc-91cc-4bd27ba6c4b5",
+          "28f41bf4-e6c8-4509-847a-5a2408e0436d",
+          "2a770dc3-4c44-48b3-b775-55e73c75f37d",
+          "2b29c5cd-a9b1-48f8-af8b-cf008c0cbbad",
+          "2bb73a29-14e4-48aa-958e-cd0ae3dccb1c",
+          "2d64a7b0-5ad9-4e91-8c72-8a460698b483",
+          "2e5a5c07-f12e-4039-b079-77901c6dd3a6",
+          "2f2e1a79-cf10-4082-9a18-34a8be054f99",
+          "2f952b5d-2f1f-488f-ab17-63894cb26457",
+          "2fe9afe5-79ba-4e00-94c8-f8b5e19cd40a",
+          "36bb9f3e-1e7d-44a9-ad86-ad07888fe628",
+          "36e96d91-4e66-4e76-9877-4c2a19cc002a",
+          "3743c84f-754c-4832-8db1-1ffe03861c9b",
+          "3d533b58-7c0e-409e-90d0-70f7ce917a16",
+          "409dfde6-9fa5-47b4-8060-9af3bcff7c77",
+          "41440c2c-4ef3-4d4c-a660-ac39c913b02d",
+          "4183af8a-b1c9-478e-bf6d-30e8b120206b",
+          "4228bf4c-9908-4d6f-a24c-96e355cd40a2",
+          "42ef8661-bc17-4c2b-97ee-ccd6b5ad6625",
+          "4487cbcd-5c3a-4844-9955-92842fa602c9",
+          "46328c46-6568-4a43-bf24-cf1f6c309e96",
+          "470b74a1-be44-4c43-a4b1-cebdff8e2330",
+          "4739021c-e986-4efc-a16b-7ab4d1b9cefe",
+          "4a38740d-52a0-4161-8e10-fca92d6f62cc",
+          "4bae5034-ee77-4e0b-825a-03f9b374864c",
+          "4cc88f20-a405-4275-8d57-eadd0fd64463",
+          "52a4aed5-991d-47f0-a102-27e51865838e",
+          "5385fbc2-b7c5-4ec5-9ddc-e4edd37e6909",
+          "55b8d386-231c-4c67-bab6-a23e1a310fee",
+          "55cf3b42-74f8-466a-b9a3-03b9da6c557b",
+          "56245b74-e6fe-4c50-bdb7-f74fdddaadcb",
+          "5711cf26-6435-43bf-b453-46ed1fe4416a",
+          "57a27c1f-5e2b-4e2a-a6ab-18d5fb3360be",
+          "5918aeb5-05d4-4621-b12c-04bdb8a9d4a6",
+          "5bcbc1cb-75b7-4600-b608-3e3f49b45990",
+          "5d41a99f-b9b3-4a2d-ae0d-e3602df7a56e",
+          "5e30822d-a612-4219-b64b-7f1f47a5e4f3",
+          "5f84af8c-ce0a-4926-b0bb-edd8c0a7db73",
+          "6003ca8a-bb81-44f4-906e-3ed26676fe8f",
+          "60295b27-595f-459e-96c6-2791c3702ba0",
+          "60522482-36ba-4cb6-b963-d8d12024ea53",
+          "63bf76ee-45f8-4299-a64d-54e033182cf6",
+          "64b6c149-70df-453a-88cd-d7d5805d1a35",
+          "66c4d11f-34ca-49dc-9738-c7e8663257b7",
+          "66f8331e-36a5-4292-a9cd-edc772eafbdd",
+          "67e884af-4a66-4562-b894-102f106f4c9c",
+          "68fc5fea-cfd6-449c-afd8-180d3d8e29ac",
+          "69b8c565-ba8d-47ec-8ef2-4092c49a2be9",
+          "69c4e284-5a20-41ec-9545-79cdb91b9854",
+          "69ce7e90-c03f-463a-9369-aa2ad62a7290",
+          "6a644a6b-0ae6-4d97-a438-7f83d043a712",
+          "6adca3d1-94d4-4972-8c31-716dd630e60c",
+          "6c2a2b65-0e5d-4fb5-a336-2545876d34d2",
+          "6cf8f90f-b5ca-48c8-a4ec-ee094e8f191a",
+          "6e316a11-dfea-4372-be34-eab22036e404",
+          "6e98757d-40dd-4512-90d8-d5ae51024afc",
+          "6fd91f3d-dc7f-47bf-828f-3e431fca9e39",
+          "701380d7-3fe1-4de9-963d-6c8728462363",
+          "725d5aa3-5307-4f13-a8a6-740829db13cf",
+          "727ee2b7-685a-4db2-8897-0cf36eeaa345",
+          "7500582f-a70d-4f5c-8031-2a0c7ffed4af",
+          "759b3b9d-20b6-4369-ab42-87a4d26b6b1d",
+          "773abc04-27fc-4fed-b371-09e20a2652e2",
+          "77a2dabd-b96a-420e-bbce-9c4c5f594c9b",
+          "7b553c05-a7ea-4e74-9f22-bb34cc904260",
+          "7c36c401-88af-4ef2-9fae-24d8504fa1d2",
+          "7cbb596e-da68-48f4-a6eb-5b55beebcd4b",
+          "7da8012d-d221-4822-a3ed-5d4ddfc85cb0",
+          "7e2cc432-59a2-4a3c-a6fa-301d776cdeb7",
+          "7f44969d-6de9-4ebe-9920-efc108e560c8",
+          "7f66b93c-27c2-4958-a31d-d955a7c1e935",
+          "7fab69a6-5c6d-4e1c-af3a-ff65222c5a59",
+          "805e89f7-3879-4ec5-931f-369f85721730",
+          "826beeca-2e31-4899-b585-e294ff4779d9",
+          "82f544af-aa06-4e20-a93b-11d091c020fc",
+          "853c1dc8-6653-44c7-b67c-4c3528e86756",
+          "86071494-6ba9-4162-9b89-033a5adab9ee",
+          "8760bb11-1952-4d21-a016-7dc7fef51620",
+          "8968efa9-f29e-417d-857c-94438c0d995c",
+          "8e26007b-396f-4dc5-b62e-81836fa2d988",
+          "8e7ec550-5f20-4c14-9544-3077116e7486",
+          "8f44397c-1af5-47cf-8e6d-ec0ac39085d2",
+          "8f6c903b-53d1-49fa-a85c-c1802b15faa3",
+          "8ff5592b-37db-4b11-b84a-d480413dee54",
+          "8ff87f4e-7cf9-4fae-a9d9-cd0ed3f0e852",
+          "92b22215-2fd9-4571-a928-d610a4842df2",
+          "93017eb1-92d4-4291-8d29-a113c90ad32e",
+          "93b27de8-6e31-4e35-8d4b-3ece1fb892c3",
+          "93e231fa-618a-4e82-92eb-e990df3cb933",
+          "96243945-eaf7-4969-820b-df56e20d703e",
+          "9664c109-4911-48cb-bc51-8c7cebec89a4",
+          "96d3afce-3801-41c8-be11-7a498394fbfb",
+          "9796d7cc-5668-4ad6-b700-1d5d7519319d",
+          "9892a937-b740-43af-9ab9-0ae3abe5960f",
+          "9a1ddea2-462e-44d6-bb48-dac19ffa7c4a",
+          "9aea54d3-f0d4-4c21-a16f-f01d0b8cdf11",
+          "9bb29106-b263-481a-887a-e269906d15f4",
+          "9bbd24f9-68d9-4b5a-9bc0-2ab191abee9c",
+          "9f5c4eaa-6886-4357-96b7-ee77274da993",
+          "a04c7dc9-5736-496a-a6a3-154d954c4d0b",
+          "a315d234-4e71-42d7-935e-cb94ddab4722",
+          "a55c13f3-1746-4f16-9ef3-6affadec4a64",
+          "a637667c-c81d-452a-89db-37eff4c2366f",
+          "a6c614ce-e55a-429f-ba4a-4d99743e35be",
+          "a6c96fc8-aeab-40a2-9e35-dd6fe6924482",
+          "a8667734-9e95-48ae-a94c-9cf22724cd86",
+          "a8f7fc44-75c8-4206-b2e3-bbf4a818a0bd",
+          "a907d468-3299-4b15-ae50-1663de91926d",
+          "a9345d65-d4a5-4fb8-9328-ed70630c6503",
+          "a97e0e47-4121-4cb5-9d8d-5abf281cb3fe",
+          "aa5f6490-8929-44f7-952c-aa826ce04910",
+          "aa65315c-eecf-4d9e-8e65-419434615220",
+          "ab6fa0d0-dba0-42af-ac1a-215da73744ad",
+          "acc4a4d7-5ca0-479b-bee4-fdaac322ea0d",
+          "adb1934a-ff5d-4eee-b738-8ca0acb2a5bc",
+          "ae7affe8-5ed0-402d-94cf-b2df05b35c0f",
+          "af1756ef-86c4-4b4a-9c31-5f266565e2b7",
+          "b11a0732-8d70-49fc-815b-605868f23337",
+          "b3790da2-fb54-4e72-be43-48bee4c0bc97",
+          "b4f0681d-78e0-41cd-8d1c-faf625c96556",
+          "b5c27e36-5b43-4b3c-9e3c-de6ae379a4bf",
+          "b772863b-074c-485f-9fc3-b6610affaf7f",
+          "bb1d0bb6-d66c-4481-bb08-9277e5864789",
+          "bb4713d0-1e34-4d25-bbc1-4cfff04c18c0",
+          "bb5cfe79-7571-4091-af02-aa82a5924142",
+          "bb5edbdf-4416-4aab-8603-b0ba299b9b8a",
+          "bc7a07c6-19b8-4075-8085-95f725c0f656",
+          "bd8b9f3a-6570-4f53-910a-31af35e88bff",
+          "c0240c6b-2fce-4aa8-a34e-21aab32996e3",
+          "c1e3dc90-db1b-4af5-81c9-0e8842224cf6",
+          "c4e83033-3f53-467e-829c-e173423666db",
+          "c515b420-673a-4050-a853-a8b4f2b347a5",
+          "c57d200c-f85b-454b-a0e6-0d58a8fa118b",
+          "c5859241-3d85-4523-a8ea-764aeaa198a1",
+          "c85b70d3-3e26-43c5-b34d-d07ad29a44dc",
+          "c8c97f79-5a82-4ae4-aa33-52b430f82f25",
+          "c9319164-751b-4bb0-9c1f-d1af5fbb602f",
+          "cbae3c7b-865c-4804-b3cd-48afdabd72b2",
+          "cce60b65-a3e0-4441-bd84-7dfcdf79f170",
+          "cd91e551-6b6f-4169-b84b-d2cb5e893029",
+          "ce216abe-982b-4f82-80e8-5332ee7258e5",
+          "cebc7705-5f75-4c41-a63c-e6a9eb4a733d",
+          "d012426d-9cb2-48ac-a6ff-7757b8708175",
+          "d1c2fe71-44da-4e40-a387-211591120a9d",
+          "d326f4c3-f299-43ab-88aa-273bcf0c59e9",
+          "d3937ba3-792b-4dbf-8636-dac9f2040ff4",
+          "d40e71ab-4533-439b-ba1c-0ee3abdd6c6a",
+          "d65ead38-5749-443b-bd00-84f143586a4f",
+          "db160453-523f-438c-b8cc-6b1515ed37f6",
+          "dbff1eb5-4f5c-4f82-83df-168b20bba18b",
+          "dc2731fa-c746-4e8d-b1ab-a0d3fdb4d92e",
+          "dcbe9546-b368-4a8f-a66c-b300a176b29e",
+          "dd0b754b-d0bf-4308-9025-bcf72d63c903",
+          "dd90abe8-b850-47f4-be7c-a0fae56e63f8",
+          "dde2d63f-dbc4-477f-9ab9-b476d564cbdb",
+          "df5d42bd-84dd-46c7-9fca-34d0fc5b3906",
+          "e197f457-fa5e-4617-a0cb-fa7f347bb1b1",
+          "e19ba9b1-1e09-4ba8-af86-36dd9c4a2aeb",
+          "e1a50502-f192-4a60-80e4-e0611636f915",
+          "e2c9823d-1d04-4cf0-84b0-a36f3949b69c",
+          "e34aafa0-6fdc-4f3d-a452-138f4853eb6f",
+          "e3cc85cf-734f-46d5-ab71-96a4f6cf9d1a",
+          "e3de5a6b-52c9-4b32-bf23-648e6aa58df1",
+          "e4b21645-4bd7-45ff-bc19-a323e5c6dbe7",
+          "e521e601-f698-4364-83ee-25bfd4e5f096",
+          "e5b0dbf8-1b38-4011-8a74-ebd0c08cc432",
+          "e6073cb0-b21b-4446-9ee5-f026d0a61eae",
+          "e86b49ed-0ba6-4556-89d4-30cbe268fb56",
+          "ea2653bc-de2e-4c64-94bc-b5fc43f1ebe1",
+          "edf97fad-517e-4061-82be-9c6a92a731c1",
+          "ef671e84-aad7-4187-b8b1-0da85d30ed4e",
+          "f3190fae-bbfd-44f9-b54f-250dc894c8c6",
+          "f347102c-8376-4470-b315-a387f4a6b0bd",
+          "f3e52c1d-ff90-4473-a9e1-35726439bb24",
+          "f5178b73-fe53-457c-805e-376951b2762b",
+          "f616c5a3-048e-4d6d-bc2f-c67bb06a4554",
+          "f649a421-f761-498a-b129-b02232fa25ea",
+          "f69df4dd-59e8-434e-aff7-f4ad56fda926",
+          "f78ac377-d381-4210-85d5-e8ce3781f73d",
+          "f8943518-1856-43f3-9559-d9f164d10381",
+          "f8f01859-8c53-48e6-ae43-485a1a238e90",
+          "faf54529-42d6-492f-88df-64c6f23c0ccc",
+          "fb5f2724-1aa1-4a8f-92ae-0917668527f0",
+          "fbe01aa6-44a8-4267-b484-54a38d7aa208"
+        ],
+        "first_observed_at": "2026-12-06T04:06:57.818Z",
+        "last_observed_at": "2026-12-06T05:04:57.113Z"
+      }
+    ],
+    "preserved_session_ids": []
+  }
+}

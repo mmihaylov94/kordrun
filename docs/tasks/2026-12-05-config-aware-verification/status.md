@@ -1,23 +1,22 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-06T00:02:23.284Z.
+Recorded through: 2026-12-06T05:05:09.284Z.
 
-Stage: Delivery observed: published
+Stage: verify
 
-Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
+Next: Run the local full check alone on F001 snapshot 007, then the WSL Linux full check; then the targeted re-review (D035).
 
-Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
+Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
-Evidence: [evidence/018-publication.md](evidence/018-publication.md)
-
-PR: https://github.com/mmihaylov94/kordrun/pull/7
-Observed head: f6742536300f797d176deab53172cc6f35226b05
+F001 repair round 1 (1 of 2): m-1/m-2 (D033), m-1/m-2/m-4 tests (D034), m-2/m-3 contract and validation-case prose by the coordinator. Non-audit writes frozen; snapshot follow-ups/F001/evidence/007-content.json supersedes 003.
 
 Recorded open items:
-- Verify required Linux and Windows CI on the audit closure head (observed on the PR, not in this audit)
-- Mark the PR ready after the closure head passes
-- Owner review and merge decision (no automatic merge)
+- Local and WSL Linux full checks on F001 snapshot 007
+- Targeted re-review of repair round 1 (D035)
+- F001 outcome report
+- Return PR 7 to draft, commit, push, hosted Linux/Windows CI on the new head, head recheck, mark ready (no merge)
+- Refresh the PR description
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |
@@ -28,6 +27,14 @@ Recorded open items:
 | W-tests | kordrun:test-writer | af5bd8e22fce47edd | completed |
 | W-reviewer | kordrun:code-reviewer | aef8e03c2e36eda2b | completed |
 | W-docs | kordrun:docs-updater | a33480d2e62277284 | completed |
+
+## Follow-ups
+
+| Round | Context | Recorded start | Recorded finish | Outcome |
+| --- | --- | --- | --- | --- |
+| F001 | continued | 2026-12-06T04:06:52.158Z | 2026-12-06T05:05:09.284Z | completed |
+
+Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
 
 Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.
 

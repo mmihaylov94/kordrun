@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 80,
+  "recorded_at": "2026-12-06T04:50:30.200Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Run the local full check alone on F001 snapshot 007, then the WSL Linux full check; then the targeted re-review (D035).",
+    "open_items": [
+      "Local and WSL Linux full checks on F001 snapshot 007",
+      "Targeted re-review of repair round 1 (D035)",
+      "F001 outcome report",
+      "Return PR 7 to draft, commit, push, hosted Linux/Windows CI on the new head, head recheck, mark ready (no merge)",
+      "Refresh the PR description"
+    ],
+    "summary": "F001 repair round 1 (1 of 2): m-1/m-2 (D033), m-1/m-2/m-4 tests (D034), m-2/m-3 contract and validation-case prose by the coordinator. Non-audit writes frozen; snapshot follow-ups/F001/evidence/007-content.json supersedes 003."
+  },
+  "evidence": null
+}

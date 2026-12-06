@@ -1,28 +1,28 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-06T00:02:24.433Z. Report: 2c904d4e-2a96-48f7-9128-4ce097a42b4b. **Provisional.**
+Generated: 2026-12-06T05:05:02.857Z. Report: 20b8e27a-6fe7-4882-96dd-c624ca025d4b. **Provisional.**
 
-Observed API requests: 777. Total tokens with all fields present: 135282991.
+Observed API requests: 989. Total tokens with all fields present: 188960330.
 
-Observed event span: 13534682 ms. API-request time: 8274155 ms. These are not summed agent/task wall time.
+Observed event span: 31689272 ms. API-request time: 10409763 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:plan-critic | claude-opus-5-5 | xhigh | unavailable | 26 | 54 | 45997 | 1944666 | 125901 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:implementer | claude-opus-5-5 | high | unavailable | 104 | 214 | 112563 | 19346603 | 1225832 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:implementer | claude-opus-5-5 | high | unavailable | 110 | 228 | 117182 | 20754358 | 1511784 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:planner | claude-opus-5-5 | high | unavailable | 40 | 84 | 65551 | 4453809 | 368866 | stopped | unavailable |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:docs-updater | claude-sonnet-5-5 | medium | 228557 | 25 | 52 | 35843 | 1460411 | 194937 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:implementer | claude-opus-5-5 | high | 1238990 | 61 | 126 | 84305 | 7890285 | 534512 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 89 | 186 | 64686 | 15536927 | 1005699 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 204 | 2596 | 295378 | 34374309 | 1316854 | stopped | agent:custom |
-| docs/tasks/2026-12-05-config-aware-verification / compaction | claude-opus-5-5 | high | unavailable | 1 | 2195 | 8648 | 363720 | 4957 | request_observations | compact |
-| docs/tasks/2026-12-05-config-aware-verification / coordinator | claude-opus-5-5 | high | unavailable | 211 | 496 | 208459 | 39913359 | 536631 | request_observations | sdk |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:docs-updater | claude-sonnet-5-5 | medium | 282458 | 32 | 68 | 43976 | 2227883 | 334428 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:implementer | claude-opus-5-5 | high | 1954878 | 81 | 170 | 111407 | 11767091 | 1265825 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 114 | 240 | 86452 | 23182752 | 1706185 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 245 | 2686 | 347425 | 45641265 | 2251868 | stopped | agent:custom |
+| docs/tasks/2026-12-05-config-aware-verification / compaction | claude-opus-5-5 | high | unavailable | 2 | 4577 | 16621 | 729580 | 5088 | request_observations | compact |
+| docs/tasks/2026-12-05-config-aware-verification / coordinator | claude-opus-5-5 | high | unavailable | 323 | 744 | 303942 | 64807923 | 976374 | request_observations | sdk |
 | docs/tasks/2026-12-05-config-aware-verification / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 7580 | 54 | 0 | 0 | request_observations | generate_session_title |
 | docs/tasks/2026-12-05-config-aware-verification / unattributed | claude-opus-5-5 | high | unavailable | 14 | 7084 | 58 | 3740919 | 1585 | request_observations | prompt_suggestion |
 
 ## Unidentified lifecycle observations
 
-16 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
+17 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
 
 | Task | Session | Observed agent ID | Last observed | Tokens / active duration |
 | --- | --- | --- | --- | --- |
@@ -32,6 +32,7 @@ Observed event span: 13534682 ms. API-request time: 8274155 ms. These are not su
 | docs/tasks/2026-12-05-config-aware-verification | 372808f5-afb4-4ce9-8ff1-d1416d6bdf1d | a2d7bf27becdb11d9 | 2026-12-05T22:54:12.744Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-verification | 372808f5-afb4-4ce9-8ff1-d1416d6bdf1d | a37fee47584ec5e1d | 2026-12-05T21:28:52.340Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-verification | 372808f5-afb4-4ce9-8ff1-d1416d6bdf1d | a4fbe7fa46b2ae980 | 2026-12-05T23:07:40.033Z | unavailable |
+| docs/tasks/2026-12-05-config-aware-verification | 372808f5-afb4-4ce9-8ff1-d1416d6bdf1d | a5076bb8380a8bd62 | 2026-12-06T04:42:22.734Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-verification | 372808f5-afb4-4ce9-8ff1-d1416d6bdf1d | a57ff1d98a7e4b96d | 2026-12-05T22:12:49.929Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-verification | 372808f5-afb4-4ce9-8ff1-d1416d6bdf1d | a61bd6963d5c7591d | 2026-12-05T22:46:49.038Z | unavailable |
 | docs/tasks/2026-12-05-config-aware-verification | 372808f5-afb4-4ce9-8ff1-d1416d6bdf1d | a61cc6f52fe132450 | 2026-12-05T22:35:50.633Z | unavailable |
@@ -65,6 +66,8 @@ Missing token fields remain unavailable; known fields can be partial subtotals. 
 - a37fee47584ec5e1d: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a4fbe7fa46b2ae980: No per-request token telemetry captured; token values are unavailable.
 - a4fbe7fa46b2ae980: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
+- a5076bb8380a8bd62: No per-request token telemetry captured; token values are unavailable.
+- a5076bb8380a8bd62: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a57ff1d98a7e4b96d: No per-request token telemetry captured; token values are unavailable.
 - a57ff1d98a7e4b96d: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a61bd6963d5c7591d: No per-request token telemetry captured; token values are unavailable.

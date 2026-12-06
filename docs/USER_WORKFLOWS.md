@@ -125,7 +125,7 @@ merge automatically. Default tool permissions still apply.
 - Not enforced or not migrated: concurrency, delivery mode and the configured model, effort and
   `max_turns` (listed as not applied); the runtime never executes a configured command. User-instruction
   overrides, machine-local inputs, the `.dayflow/agent-audit` store and `DAYFLOW_*` names, the legacy
-  start-task CLI, validator profiles, YAML-based workflow discovery, `integration_id` binding and any
+  start-task CLI, validator profiles, YAML-based workflow discovery and any
   active Dayflow configuration remain unmigrated. Hosted CI results belong to the pull request.
 - A configured `scratch_dir` must already be ignored. Run `prepare` before `start`: it adds the
   `.kordrun/` fallback (unconfigured repositories) and the `.dayflow/` store to Git's local exclude
