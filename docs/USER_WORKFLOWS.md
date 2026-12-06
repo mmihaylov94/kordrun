@@ -169,7 +169,7 @@ separate final-commit/CI observations. This is coordinator-authored evidence, no
 
 Global hooks write nothing for unbound or legacy Dayflow sessions. Binding opts one actual session
 into Kordrun capture. Before binding, SessionStart and any early requests may be absent. Configured,
-requested and observed profiles stay separate. When a task has profile evidence, the report adds a "Dispatch profiles" section comparing to-send, installed, hook-sent and observed values. Observations are attributed to a dispatch only when its runtime ID belongs to that dispatch alone. An original call and its resumes show unknown per-dispatch observations, and their shared telemetry appears once under "Shared runtime telemetry". Reports retain missing/partial capture warnings.
+requested and observed profiles stay separate. When a task has profile evidence, the report adds a "Dispatch profiles" section comparing to-send, installed, hook-sent and observed values. Observations are attributed to a dispatch only when its runtime ID belongs to that dispatch alone. An original call and its resumes, or a call that Claude continued automatically (several activations under one runtime ID), show unknown per-dispatch observations, and their shared telemetry appears once under "Shared runtime telemetry". Reports retain missing/partial capture warnings.
 
 Binding registers the project/session with an existing compatible local collector store when present.
 It never installs, starts or changes the collector service or telemetry settings. Without that store,

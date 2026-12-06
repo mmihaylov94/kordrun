@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 99,
+  "recorded_at": "2026-12-06T10:42:45.749Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "F002 verify",
+    "next_action": "Full npm run check on snapshot a2c97228 (coordinator, sole runner) and independent W-reviewer review",
+    "open_items": [
+      "full check result",
+      "independent review of G1",
+      "outcome, reports and delivery"
+    ],
+    "summary": null
+  },
+  "evidence": null
+}

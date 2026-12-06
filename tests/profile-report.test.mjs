@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bindTask, writeEvent } from '../tools/workflow/agent-audit.mjs';
-import { aggregate, aggregateSaved, exportReport, exportSaved, toCsv, toMarkdown } from '../tools/workflow/audit-report.mjs';
+import { aggregate, aggregateSaved, dispatchProfiles, exportReport, exportSaved, toCsv, toMarkdown } from '../tools/workflow/audit-report.mjs';
 import { evaluateProfile, evaluationInput } from '../tools/workflow/dispatch-profile.mjs';
 import { configResolutions, readTaskRecords, recordTask, workerState } from '../tools/workflow/task-record.mjs';
 import { pluginProfiles } from './config-fixtures.mjs';
@@ -875,4 +875,226 @@ test('F001 R1 m3 (fixture) a non-resume dispatch without a runtime ID has unknow
   const rows = linesOf(r.markdown(), 'D001').join('\n');
   assert.ok(rows.includes(UNKNOWN_NONE), rows);
   assert.ok(!cellsOf(linesOf(r.markdown(), 'D001')[0]).includes('not observed'), 'the Sent (hook) cell does not claim "not observed"');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// F002: an automatic continuation (two activations under one runtime ID, no dispatch record for the second)
+
+/**
+ * O6: the original call (start, stop, the Agent call's PostToolUse with what was sent) and, much later, a second
+ * SubagentStart for the same agent ID with nothing recorded for it; the only API requests come after that second start.
+ */
+const continued = (agent = 'agent-plan', requests = 3, { first = [1, 3, 4], second = [20, 30], requestAt = 21 } = {}) => [
+  start(first[0], agent, 'planner'),
+  stop(first[1], agent, 'planner', 'medium'),
+  agentCall(first[2], agent, 'planner', { requested_model: 'sonnet', requested_effort: 'low', configured_model: 'sonnet', configured_effort: 'low' }),
+  start(second[0], agent, 'planner'),
+  ...Array.from({ length: requests }, (_, index) => api(requestAt + index, agent, { observed_model: MODEL, observed_effort: 'low' })),
+  stop(second[1], agent, 'planner', 'medium')
+];
+const agentRow = (json, id) => json.agents.find(row => row.scope === 'agent' && row.agent_id === id);
+
+test('F002 (a) (fixture) an automatic continuation under one runtime ID is shared runtime telemetry, not the original dispatch\'s observation (JSON and Markdown)', t => {
+  const r = project(t);
+  r.bind();
+  r.dispatch('D001', 'W-plan', 'planner');
+  r.finish('D001', 'agent-plan', 'partial');
+  r.events(continued());
+  r.exportAll();
+  const json = r.json(), markdown = r.markdown();
+  const item = byId(json).D001;
+  assert.equal(agentRow(json, 'agent-plan').activations, 2, 'the fixture has two activations and three requests, all after the second start');
+  assert.equal(agentRow(json, 'agent-plan').api_request_count, 3);
+  assert.deepEqual([item.mode, item.outcome], ['new', 'partial']);
+  // Observations: unknown, with the shared values reported once.
+  assert.deepEqual([item.observed.models, item.observed.request_efforts, item.observed.stop_hook_efforts, item.observed.requests], [null, null, null, null]);
+  assert.equal(item.hook_configured, null);
+  assert.deepEqual([item.comparisons.observed_model, item.comparisons.observed_effort], [UNKNOWN_SHARED, UNKNOWN_SHARED]);
+  assert.equal(item.observation_attribution, 'shared_runtime');
+  assert.equal(item.lifecycle_activations, 2);
+  // D-31: what the original Agent call sent stays with the single new dispatch.
+  assert.deepEqual(item.sent, { models: ['sonnet'], efforts: ['low'], agent_call_observed: true });
+  assert.deepEqual([item.comparisons.sent_model, item.comparisons.sent_effort], ['sent as prescribed', 'sent as prescribed']);
+  assert.ok(!JSON.stringify(item.observed).includes(MODEL));
+  // No dispatch record is manufactured for the continuation.
+  assert.deepEqual(json.dispatches.map(entry => entry.dispatch_id), ['D001']);
+  assert.equal(json.dispatch_shared_runtime.length, 1);
+  const [entry] = json.dispatch_shared_runtime;
+  assert.equal(entry.runtime_id, 'agent-plan');
+  assert.deepEqual(entry.dispatch_ids, ['D001']);
+  assert.equal(entry.activations, 2);
+  assert.deepEqual([entry.observed.models, entry.observed.request_efforts, entry.observed.requests], [[MODEL], ['low'], 3], 'the request count appears once, in the shared entry');
+  assert.match(entry.note, /continuation/i);
+  // Markdown: the dispatch rows say unknown and carry no model or match; the shared table has the runtime ID and the activation count.
+  const rows = linesOf(markdown, 'D001').join('\n');
+  assert.ok(rows.includes(UNKNOWN_SHARED), rows);
+  assert.doesNotMatch(rows, new RegExp(MODEL + '|matches|consistent \\(alias family\\)'));
+  const table = sectionOf(markdown, SHARED_HEADING);
+  const line = table.split('\n').find(candidate => candidate.includes('agent-plan'));
+  assert.ok(line, table);
+  assert.ok(cellsOf(line).includes('2'), 'the activation count: ' + line);
+  assert.ok(cellsOf(line).includes('3'), 'the request count, once: ' + line);
+  assert.ok(table.includes(MODEL));
+});
+
+test('F002 (b) (fixture) a single activation stays attributable to its dispatch with its values and comparisons; without lifecycle evidence it stays attributable with a limitation note', async t => {
+  await t.test('one start/stop pair with requests', sub => {
+    const r = project(sub);
+    r.bind();
+    r.dispatch('D001', 'W-plan', 'planner');
+    r.finish('D001', 'agent-plan');
+    r.events(originalCall());
+    r.exportAll();
+    const json = r.json(), markdown = r.markdown();
+    const item = byId(json).D001;
+    assert.equal(agentRow(json, 'agent-plan').activations, 1);
+    assert.equal(item.lifecycle_activations, 1);
+    assert.equal(item.observation_attribution, 'dispatch');
+    assert.deepEqual([item.observed.models, item.observed.request_efforts, item.observed.stop_hook_efforts, item.observed.requests], [[MODEL], ['low'], ['medium'], 2]);
+    assert.deepEqual(item.hook_configured, { models: ['sonnet'], efforts: ['low'] });
+    assert.deepEqual([item.comparisons.observed_model, item.comparisons.observed_effort], ['consistent (alias family)', 'matches']);
+    assert.deepEqual(json.dispatch_shared_runtime, []);
+    assert.ok(linesOf(markdown, 'D001').join('\n').includes(MODEL));
+  });
+  await t.test('requests but no lifecycle hooks at all', sub => {
+    const r = project(sub);
+    r.bind();
+    r.dispatch('D001', 'W-plan', 'planner');
+    r.finish('D001', 'agent-plan');
+    r.events([api(3, 'agent-plan', { observed_model: MODEL, observed_effort: 'low' })]);
+    r.exportAll();
+    const item = byId(r.json()).D001;
+    assert.equal(item.lifecycle_activations, null, 'no lifecycle evidence is null, not zero');
+    assert.equal(item.observation_attribution, 'dispatch', 'a continuation cannot be ruled out, but nothing shows one: a limitation, not a downgrade');
+    assert.deepEqual(item.observed.models, [MODEL]);
+    assert.ok(item.notes.some(note => /lifecycle evidence/i.test(note)), JSON.stringify(item.notes));
+    assert.deepEqual(r.json().dispatch_shared_runtime, []);
+  });
+});
+
+test('F002 (c) (fixture) a shared entry with a recorded resume carries the observed activation count, counting a continuation as well', async t => {
+  const resumed = (sub, events) => {
+    const r = project(sub);
+    r.bind();
+    r.dispatch('D001', 'W-plan', 'planner');
+    r.finish('D001', 'agent-plan');
+    r.dispatch('D002', 'W-plan', 'planner');
+    r.finish('D002', 'agent-plan');
+    r.events(events);
+    r.exportAll();
+    return r.json();
+  };
+  await t.test('one activation', sub => {
+    const json = resumed(sub, originalCall());
+    const [entry] = json.dispatch_shared_runtime;
+    assert.deepEqual([entry.runtime_id, entry.dispatch_ids, entry.activations, entry.observed.requests], ['agent-plan', ['D001', 'D002'], 1, 2]);
+    assert.deepEqual(json.dispatches.map(item => item.lifecycle_activations), [1, 1]);
+    assert.ok(json.dispatches.every(item => item.observation_attribution === 'shared_runtime'));
+  });
+  await t.test('a recorded resume and an automatic continuation', sub => {
+    const json = resumed(sub, continued());
+    const [entry] = json.dispatch_shared_runtime;
+    assert.deepEqual([entry.dispatch_ids, entry.activations, entry.observed.requests], [['D001', 'D002'], 2, 3]);
+    assert.deepEqual(json.dispatches.map(item => item.lifecycle_activations), [2, 2]);
+  });
+});
+
+test('F002 (d) (fixture) a follow-up window cannot hide an earlier activation: sharing and the activation count are task-wide, request counts stay in the window', t => {
+  // The in-scope dispatch is a resume recorded inside the round (D002). A new dispatch cannot honestly be recorded inside the round
+  // for an activation that ran before it, and no dispatch is manufactured for the continuation.
+  const r = project(t);
+  r.bind();
+  r.dispatch('D001', 'W-plan', 'planner');
+  r.finish('D001', 'agent-plan');
+  // Before the round (outside its window): the first activation, its Agent call and one request.
+  r.events([start(1, 'agent-plan', 'planner'), api(2, 'agent-plan', { observed_model: MODEL, observed_effort: 'low' }),
+    stop(3, 'agent-plan', 'planner', 'medium'), agentCall(4, 'agent-plan', 'planner', { requested_model: 'sonnet', requested_effort: 'low', configured_model: 'sonnet', configured_effort: 'low' })]);
+  startRound(r, 'F001');
+  assert.equal(r.dispatch('D002', 'W-plan', 'planner').decision, 'resume');
+  r.finish('D002', 'agent-plan');
+  // Inside the window: a second activation with three requests.
+  r.events([start(live(1), 'agent-plan', 'planner'), ...[2, 3, 4].map(offset => api(live(offset), 'agent-plan', { observed_model: MODEL, observed_effort: 'low', request_id: 'in-window-' + offset })),
+    stop(live(5), 'agent-plan', 'planner', 'medium')]);
+  const exported = r.exportAll({ followUp: 'F001', now: new Date(Date.now() + 60_000) });
+  assert.deepEqual(exported.report.dispatches.map(item => item.dispatch_id), ['D002']);
+  const json = r.json('follow-ups/F001/metrics'), markdown = r.markdown('follow-ups/F001/metrics');
+  // The windowed row alone sees one activation and only the in-window requests.
+  assert.deepEqual([agentRow(json, 'agent-plan').activations, agentRow(json, 'agent-plan').api_request_count], [1, 3]);
+  const item = byId(json).D002;
+  assert.equal(item.observation_attribution, 'shared_runtime');
+  assert.equal(item.lifecycle_activations, 2, 'task-wide: the earlier activation is outside the window');
+  assert.deepEqual([item.observed.models, item.observed.requests, item.hook_configured], [null, null, null]);
+  const [entry] = json.dispatch_shared_runtime;
+  assert.equal(entry.runtime_id, 'agent-plan');
+  assert.equal(entry.activations, 2, 'task-wide');
+  assert.equal(entry.observed.requests, 3, 'only the in-window requests; the earlier request is not counted');
+  const line = sectionOf(markdown, SHARED_HEADING).split('\n').find(candidate => candidate.includes('agent-plan'));
+  assert.ok(line, 'a Shared runtime telemetry row');
+  assert.ok(cellsOf(line).includes('2') && cellsOf(line).includes('3') && !cellsOf(line).includes('4'), line);
+  assert.ok(!linesOf(markdown, 'D002').join('\n').includes('matches'));
+});
+
+test('F002 (e) (fixture) request counts are not counted twice next to an automatic continuation', t => {
+  const r = project(t);
+  r.bind();
+  r.dispatch('D001', 'W-plan', 'planner');
+  r.finish('D001', 'agent-plan', 'partial');
+  r.dispatch('D002', 'W-impl', 'implementer');
+  r.finish('D002', 'agent-impl');
+  r.events([...continued(), start(11, 'agent-impl', 'implementer'),
+    agentCall(12, 'agent-impl', 'implementer', { requested_model: 'haiku', requested_effort: 'max', observed_model: 'claude-haiku-5-5', models_used: ['claude-haiku-5-5'], configured_model: 'haiku', configured_effort: 'max' }),
+    api(13, 'agent-impl', { observed_model: 'claude-haiku-5-5', observed_effort: 'max' }), stop(14, 'agent-impl', 'implementer', 'max')]);
+  r.exportAll();
+  const json = r.json();
+  const by = byId(json);
+  assert.equal(by.D002.observation_attribution, 'dispatch');
+  assert.equal(by.D002.observed.requests, 1);
+  assert.equal(by.D001.observed.requests, null);
+  const rowTotal = json.agents.filter(row => row.scope === 'agent').reduce((sum, row) => sum + row.api_request_count, 0);
+  const perDispatch = json.dispatches.reduce((sum, item) => sum + (item.observed.requests ?? 0), 0);
+  const shared = json.dispatch_shared_runtime.reduce((sum, entry) => sum + entry.observed.requests, 0);
+  assert.equal(rowTotal, 4);
+  assert.equal(perDispatch + shared, rowTotal, 'the continuation\'s requests appear once, in the shared entry');
+  assert.deepEqual(json.dispatch_shared_runtime.map(entry => [entry.runtime_id, entry.observed.requests]), [['agent-plan', 3]]);
+});
+
+test('F002 (f) (fixture) dispatchProfiles takes its activation count from the unwindowed lifecycle input, not from the windowed events or a constant', t => {
+  // Real, verified records from the recorder: one new configured planner dispatch D001 and its result carrying runtime ID R.
+  const r = project(t);
+  r.dispatch('D001', 'W-plan', 'planner');
+  r.finish('D001', 'agent-plan');
+  const records = readTaskRecords(r.p.root, r.taskPath, { tasksRoot: TASKS_ROOT });
+  // The windowed export row sees one activation and three requests; the task has two distinct SubagentStart hooks for R.
+  const row = { scope: 'agent', agent_id: 'agent-plan', activations: 1, api_request_count: 3, observed_models: [MODEL], observed_request_efforts: ['low'],
+    stop_hook_effort_settings: ['medium'], configured_models: ['sonnet'], configured_efforts: ['low'], requested_models: ['sonnet'], requested_efforts: ['low'], reported_completed_calls: 1 };
+  const bindings = [{ session_id: SESSION, task_path: r.taskPath }];
+  const first = { ...start(1, 'agent-plan', 'planner'), event_id: 'start-first' };
+  const second = { ...start(20, 'agent-plan', 'planner'), event_id: 'start-second' };
+  const windowed = [first];
+  const run = lifecycle => dispatchProfiles({ records, agents: [row], events: windowed, bindings, taskPath: r.taskPath, ...lifecycle });
+
+  const wide = run({ lifecycleEvents: [first, second], lifecycleBindings: bindings });
+  const [item] = wide.dispatches;
+  assert.equal(item.dispatch_id, 'D001');
+  assert.equal(item.observation_attribution, 'shared_runtime', 'two task-wide activations make the only dispatch shared');
+  assert.equal(item.lifecycle_activations, 2);
+  assert.deepEqual([item.observed.models, item.observed.request_efforts, item.observed.stop_hook_efforts, item.observed.requests], [null, null, null, null]);
+  assert.equal(item.hook_configured, null);
+  assert.deepEqual([item.comparisons.observed_model, item.comparisons.observed_effort], [UNKNOWN_SHARED, UNKNOWN_SHARED]);
+  assert.equal(wide.shared.length, 1);
+  assert.deepEqual([wide.shared[0].runtime_id, wide.shared[0].dispatch_ids, wide.shared[0].activations, wide.shared[0].observed.requests],
+    ['agent-plan', ['D001'], 2, 3], 'the windowed request count, once');
+
+  // The same input with the lifecycle set equal to the windowed set: one activation, attributable.
+  const narrow = run({ lifecycleEvents: windowed, lifecycleBindings: bindings });
+  const [single] = narrow.dispatches;
+  assert.equal(single.observation_attribution, 'dispatch');
+  assert.equal(single.lifecycle_activations, 1);
+  assert.deepEqual([single.observed.models, single.observed.requests], [[MODEL], 3]);
+  assert.deepEqual(narrow.shared, []);
+  // Omitting the lifecycle input falls back to the windowed set (the default), so the behaviour is unchanged for callers that pass nothing.
+  assert.deepEqual(run({}).dispatches[0].lifecycle_activations, 1);
+  // Duplicate delivery of one start (same event ID) is one activation; a start outside the bound sessions is not counted.
+  const duplicated = run({ lifecycleEvents: [first, { ...first }, { ...second, session_id: 'other-session' }], lifecycleBindings: bindings });
+  assert.equal(duplicated.dispatches[0].lifecycle_activations, 1);
 });

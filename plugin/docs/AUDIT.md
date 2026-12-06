@@ -311,8 +311,17 @@ telemetry" table (an entry for every runtime ID used by several dispatches or by
 Hook-sent values stay with the single new or replacement dispatch of that ID; with no runtime ID
 they are null (unknown). A resume shows "nothing sent": this follows from the mechanism, because
 SendMessage carries no model or effort parameter; it is not an observation. A dispatch without a
-runtime ID or observed row is `not_joined` (`unknown (no attributable telemetry)`). Telemetry is
-never split by timing, record order or lifecycle counts, and a recorded dispatch or result does not
+runtime ID or observed row is `not_joined` (`unknown (no attributable telemetry)`). A runtime ID
+with more than one activation (distinct SubagentStart hooks, for example an automatic continuation
+that has no dispatch record) is also `shared_runtime`, even with a single dispatch; hook-sent values
+stay with that dispatch. Activations (`lifecycle_activations`, and `activations` in each shared entry)
+are counted task-wide from the unwindowed bound-session events or the rows' activations, whichever
+is larger, while requests and observed values follow the export window. In a follow-up export the
+rows are windowed, so an activation outside the window that has no local raw events (for example
+from another clone or machine) cannot be counted, and the dispatch may then stay attributable.
+A dispatch with no lifecycle
+evidence stays attributable with the note that an automatic continuation cannot be ruled out.
+Telemetry is never split by timing, record order or lifecycle counts, and a recorded dispatch or result does not
 establish what ran. If the task records fail verification, the task export omits the section with a
 note. The CSV, --all and --saved exports are unchanged.
 A preserved (immutable, referenced) snapshot keeps the `dispatches` section it was saved with; a new
