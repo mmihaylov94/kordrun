@@ -1,21 +1,23 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-05T23:55:20.092Z.
+Recorded through: 2026-12-06T00:02:23.284Z.
 
-Stage: deliver
+Stage: Delivery observed: published
 
-Next: Commit the K-8 fix, push, recheck hosted CI on the new head, run AC20, then mark ready if all gates pass.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
 
-K-8 fix verified locally (evidence/016: Windows full check and WSL Linux full check passed); D026 accepted; outcome 002 recorded.
+Evidence: [evidence/018-publication.md](evidence/018-publication.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/7
+Observed head: f6742536300f797d176deab53172cc6f35226b05
 
 Recorded open items:
-- Commit and push the K-8 fix
-- Hosted Linux and Windows checks on the new head
-- AC20 non-deciding ci-readiness run against this task PR
-- Mark PR 7 ready only after the gates pass (no merge)
+- Verify required Linux and Windows CI on the audit closure head (observed on the PR, not in this audit)
+- Mark the PR ready after the closure head passes
+- Owner review and merge decision (no automatic merge)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

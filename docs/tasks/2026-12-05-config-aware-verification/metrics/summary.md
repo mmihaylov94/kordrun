@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-05T23:55:19.490Z. Report: 8ff50ae3-352d-46c8-9d23-eaa769b3a55a. **Provisional.**
+Generated: 2026-12-06T00:02:24.433Z. Report: 2c904d4e-2a96-48f7-9128-4ce097a42b4b. **Provisional.**
 
-Observed API requests: 767. Total tokens with all fields present: 133014442.
+Observed API requests: 777. Total tokens with all fields present: 135282991.
 
-Observed event span: 13109294 ms. API-request time: 8192441 ms. These are not summed agent/task wall time.
+Observed event span: 13534682 ms. API-request time: 8274155 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -16,7 +16,7 @@ Observed event span: 13109294 ms. API-request time: 8192441 ms. These are not su
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 89 | 186 | 64686 | 15536927 | 1005699 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-verification / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 204 | 2596 | 295378 | 34374309 | 1316854 | stopped | agent:custom |
 | docs/tasks/2026-12-05-config-aware-verification / compaction | claude-opus-5-5 | high | unavailable | 1 | 2195 | 8648 | 363720 | 4957 | request_observations | compact |
-| docs/tasks/2026-12-05-config-aware-verification / coordinator | claude-opus-5-5 | high | unavailable | 201 | 474 | 201353 | 37664928 | 523641 | request_observations | sdk |
+| docs/tasks/2026-12-05-config-aware-verification / coordinator | claude-opus-5-5 | high | unavailable | 211 | 496 | 208459 | 39913359 | 536631 | request_observations | sdk |
 | docs/tasks/2026-12-05-config-aware-verification / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 7580 | 54 | 0 | 0 | request_observations | generate_session_title |
 | docs/tasks/2026-12-05-config-aware-verification / unattributed | claude-opus-5-5 | high | unavailable | 14 | 7084 | 58 | 3740919 | 1585 | request_observations | prompt_suggestion |
 
