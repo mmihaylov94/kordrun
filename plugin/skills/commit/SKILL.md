@@ -13,10 +13,17 @@ unless push/PR was also requested. Respect plan-only, local-only and wait-for-re
 
 1. Join all active workers before delivery; no background writer may still change this checkout.
    Inspect git status --short -uall, git diff, git diff --staged, recent log, current branch and remote.
-   Confirm the task's recorded branch (never main, master, origin's default branch or detached HEAD),
-   starting ref/SHA and expected origin. Bug records require bug/. An explicitly selected branch can
+   Run node "${CLAUDE_PLUGIN_ROOT}/tools/workflow/plugin-runtime.mjs" delivery-context <task-dir> and
+   use its JSON for every later step: remote, default_branch, protected_branches, prefixes,
+   repository_slug, argv and earlier_tasks (configured values from the latest verified resolution,
+   otherwise origin, task.json default_branch, feat/ and bug/ with a derived slug). Remote URLs are
+   never printed; do not echo them yourself. Exit 3 is a precondition (for example changed
+   configuration: resume first). If ok is false, stop delivery and report problems[] (wrong branch;
+   main/master/HEAD, default, remote-HEAD or protected branch; bug branch without the configured bug
+   prefix; missing remote; fetch or push URL not naming the configured slug). Never switch remotes,
+   branches or URLs to make it pass. Confirm the starting ref/SHA. An explicitly selected branch can
    be reused; otherwise it was created at entry, before edits. Do not create another branch at delivery.
-   On reused branches inspect the complete PR diff against the recorded default branch as well as this task's change; retain
+   On reused branches inspect the complete PR diff against default_branch as well as this task's change; retain
    earlier evidence, identify inherited work and do not claim this task verified unrelated changes.
    Preserve unrelated staged/unstaged changes. If ownership is mixed within a file, isolate safely or
    ask; never include unrelated hunks just because the filename belongs to the task.
@@ -46,20 +53,21 @@ unless push/PR was also requested. Respect plan-only, local-only and wait-for-re
    task records. Match the repository's commit style with a short imperative subject and useful why.
    Write multiline commit text to a temporary file and use git commit -F. Never amend, force, bypass
    hooks or change Git identity. Separate unrelated concerns; do not split the audit from its feature.
-5. Verify the commit/tree and working status. Query PRs for the exact head branch and recorded default-branch base.
-   Before pushing updates to an open ready PR, convert it to draft (gh pr ready <number> --undo).
-   If that fails, stop publication and report why; do not leave unverified updates marked ready.
-   Push only this branch with an explicit refspec (git push -u origin HEAD:refs/heads/<task-branch>).
+5. Verify the commit/tree and working status. Query PRs with argv.pr_lookup (exact head branch,
+   default_branch base, --repo repository_slug). Before pushing updates to an open ready PR, convert it
+   to draft (argv.pr_convert_to_draft with the number). If that fails, stop publication and report why;
+   do not leave unverified updates marked ready. Push only this branch with the explicit refspec in
+   argv.push (git push -u <remote> HEAD:refs/heads/<task-branch>); never --force, never another refspec.
    Never push to a default/protected branch. Update the existing open PR rather than creating a duplicate. For a closed,
    unmerged PR, reopen it when the task calls for continuing/reopening it, then keep it draft for checks;
    otherwise ask whether to reopen or create a replacement. A merged PR is not reopened: create a new PR
-   only if a real diff remains against the recorded default branch. Record any inherited/dependent work.
-   If no applicable PR exists, create a draft with gh pr create --draft --base <recorded-default-branch> --head <task-branch>
-   --title <title> --body-file <temporary-file>. Use a file for multiline body updates too.
+   only if a real diff remains against default_branch. Record any inherited/dependent work.
+   If no applicable PR exists, create a draft with argv.pr_create_draft, replacing only <title> and
+   <body-file> (a temporary file). Use a file for multiline body updates too.
    Include problem/result, validation, limitations and links to this and relevant earlier task records.
 6. Invoke kordrun:ci. Remote CI cannot precede this first commit/push. Keep the PR draft until its
    current head satisfies applicable checks and required local/manual acceptance for the entire PR,
-   including outstanding gates from earlier tasks on a reused branch. Do not merge.
+   including outstanding gates from earlier tasks on a reused branch (earlier_tasks). Do not merge.
    Failures return through focused fix/test/review/docs and a new commit; recheck that new head.
 7. Reconcile remaining gates and supply explicit open_items (or []) in each delivery record. Preserve historical checkpoints; do not leave completed push/check items in current status. Record publication/observed checks once in immutable evidence and a task-record delivery entry; link that evidence from delivery.md and the PR body. Before an audit closure commit, the generated published status must direct readers to the PR for later final-head CI/readiness, not leave obsolete push/check instructions. Do not claim a
    commit contains its own hash or its future CI outcome. See the audit closure rule in the workflow

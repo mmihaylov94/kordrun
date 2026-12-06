@@ -11,8 +11,10 @@ The package must keep `private: true`. No install lifecycle scripts or implicit 
 Step 4 preserved the extracted implementation. The owner brought forward a minimal user-level
 workflow bootstrap; see docs/USER_WORKFLOWS.md. The step 5 configuration loader slice exists in
 tools/workflow/config-*.mjs (docs/CONFIG_LOADER.md), and plugin task startup and resume consume it
-through tools/workflow/project-context.mjs. Other consumer migration and the remaining plugin/service
-acceptance belong to later work. Do not describe inactive templates, unmigrated consumers or untested
+through tools/workflow/project-context.mjs. For configured tasks the runtime's verify,
+delivery-context and ci-readiness commands (test, commit and ci skills) also consume it; they render
+commands but never execute them. The legacy start-task CLI, validator profiles, override recording and
+the remaining plugin/service acceptance belong to later work. Do not describe inactive templates, unmigrated consumers or untested
 platform support as operational.
 
 The definitions under templates/dayflow/.claude are inactive source material. Do not invoke them as
@@ -45,7 +47,7 @@ new-session reconstruction is an explicit fallback. Follow the installed protoco
 and audit recorder. Context reuse never guarantees cache hits.
 A valid kordrun.config.json is resolved by plugin startup and resume and recorded as
 config-resolution evidence; an invalid one stops the command, with no fallback to bootstrap defaults.
-Commands, verification and CI settings, configured model profiles, user-instruction overrides, machine-local inputs,
+Configured model profiles, user-instruction overrides, machine-local inputs,
 validator profiles and the legacy start-task CLI are not migrated. This repository has no active
 kordrun.config.json. Do not
 activate the imported Dayflow templates or install/update collector services as a workflow side effect.

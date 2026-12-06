@@ -194,6 +194,23 @@ a run invalidates the relevant evidence. Failed or missing checks cannot be reus
 At delivery, consult this evidence once. Do not repeat a successful suite just because a new stage
 started or prose was corrected. Every newly published head still requires its applicable remote CI.
 
+For a configured task, the verification evidence is an immutable `evidence/NNN-verification.json` in the
+task directory, not a record type. It holds the content manifest and fingerprint, runner-reported
+results, review-only results with reviewer, manual status (satisfied only with in-task evidence),
+additional checks, and a `reuse` entry with the exact manifest `content_delta` when reusing earlier
+checks. Check it with:
+
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" verify check <task-dir> --evidence <file>
+
+The check reports `current` or `stale` against the current content and resolved configuration (a
+different platform is `platform-differs`), the verdict, pending manual and review-only items and the
+evidence's sha256, which the result quotes. Exit 0 means current and passed, or current `review-only`
+with every applicable review-only rule reviewed (never "verification passed"); 1 means stale, failed,
+incomplete or unreviewed review-only; 2 invalid evidence (for example an absolute path or the
+repository root in it); 3 a precondition. UTF-16 and BOM files from Windows PowerShell 5.1 redirection
+are decoded, but capture through the Bash tool or PowerShell 7. The CI bundle references this file and
+`ci-readiness` applies the same check. Records and generated views are unchanged.
+
 ## Numbered follow-ups
 
 Feature and bug tasks share this additive event type. Updated recorders read old records unchanged;

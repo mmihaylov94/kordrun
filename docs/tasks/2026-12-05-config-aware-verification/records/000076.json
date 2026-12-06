@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "sequence": 76,
+  "recorded_at": "2026-12-06T04:40:53.299Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D033",
+    "worker_id": "W-impl-b",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "ae844ca2aa2ba39d5",
+    "profile": {
+      "model": "installed",
+      "effort": "installed"
+    },
+    "phase": "repair",
+    "group": "F001-G4",
+    "dependencies": [
+      "D032"
+    ],
+    "ownership": [
+      "tools/workflow/ci-readiness.mjs",
+      "plugin/skills/ci/SKILL.md"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "follow-ups/F001/agents/033-implementer-b-fix-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/033-implementer-b-fix-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "dd2800cd92cc3177ff62132d815002f68af086bb4e6e6086793f4bf0353f9966"
+  }
+}

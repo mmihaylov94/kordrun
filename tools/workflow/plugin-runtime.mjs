@@ -9,10 +9,10 @@ import { git, planTask, applyTask, writeTask, taskMetadata } from './start-task.
 import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir } from './agent-audit.mjs';
 import { openStore, pathKey } from './audit-store.mjs';
 import {
-  main as record, readTaskRecords, initializeTask, appendConfigResolution, configResolutions, latestConfigResolution,
+  main as record, readTaskRecords, initializeTask, appendConfigResolution, configResolutions, latestConfigResolution, openItems,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
-import { main as fingerprint } from './fingerprint.mjs';
+import { main as fingerprint, manifest as manifestOf, compareManifests, validateManifest } from './fingerprint.mjs';
 // The hook never resolves configuration: hook processes do not load project-context.mjs or the loader.
 const hookEntry = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href && process.argv[2] === 'hook';
 const ctx = hookEntry ? null : await import('./project-context.mjs');
@@ -52,7 +52,8 @@ function smallJson(file, limit = 65536) {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > limit) throw new Error('Invalid workflow metadata.');
   return JSON.parse(readFileSync(file, 'utf8'));
 }
-function taskAt(root, taskPath, workflow) {
+/** Task metadata checks without the branch comparison. */
+function readTask(root, taskPath, workflow) {
   const bootstrapPath = taskPattern.test(taskPath ?? '');
   if (!bootstrapPath && !genericTaskPath(taskPath)) throw new Error('Use docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
   const directory = safe(root, taskPath);
@@ -63,8 +64,17 @@ function taskAt(root, taskPath, workflow) {
   if (task.runtime !== RUNTIME || task.id !== taskPath.split('/').at(-1)) throw new Error('Not a Kordrun bootstrap task.');
   if (!bootstrapPath && task.configuration?.mode !== 'configured') throw new Error('Use docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
   if (!['feature', 'bug'].includes(task.workflow) || (workflow && task.workflow !== workflow)) throw new Error('Task workflow does not match this entrypoint.');
-  if (git(root, 'branch', '--show-current') !== task.branch) throw new Error('Task branch differs from this checkout; resume on its recorded branch.');
   return task;
+}
+const BRANCH_MISMATCH = 'Task branch differs from this checkout; resume on its recorded branch.';
+function taskAt(root, taskPath, workflow) {
+  const task = readTask(root, taskPath, workflow);
+  if (git(root, 'branch', '--show-current') !== task.branch) throw new Error(BRANCH_MISMATCH);
+  return task;
+}
+/** F7 precondition failure: the verify, delivery-context and ci-readiness commands print it as JSON and exit 3. */
+export function preconditionError(code, message, details = {}) {
+  return Object.assign(new Error(message), { code: 'ERR_KORDRUN_PRECONDITION', precondition: code, details });
 }
 // Classification only (R3); integrity is verified by the recorder afterwards. Anything unreadable counts as
 // configured, so a configured task never degrades silently to the unconfigured path.
@@ -229,29 +239,143 @@ function enforcedDifferences(checkout, target) {
 }
 
 /** R4 steps 1-4 for a configured task: committed, valid configuration and immutable task identity. */
-function verifyConfigured(root, taskPath, task) {
+// Failures are precondition errors (same messages as before) so the step 5 consumers can map them to exit 3.
+function verifyConfigured(root, taskPath, task, { checkRoot = false } = {}) {
   const detected = ctx.detectConfig(root);
   if (!detected.present) {
-    throw new Error('task was initialized with configuration; ' + ctx.CONFIG_FILE + ' is missing on ' + task.branch + '; restore the committed file. A configured task never resumes unconfigured.');
+    throw preconditionError('config-missing', 'task was initialized with configuration; ' + ctx.CONFIG_FILE + ' is missing on ' + task.branch + '; restore the committed file. A configured task never resumes unconfigured.');
   }
-  ctx.requireCommitted(detected, 'commit or restore kordrun.config.json; resolutions record committed configuration only');
+  if (!detected.tracked || detected.modified) throw preconditionError('config-uncommitted', 'commit or restore kordrun.config.json; resolutions record committed configuration only');
   const current = ctx.loadProject(root, { task: { path: taskPath, overrides: ctx.launchOverrides(taskPath, task.launch_arguments) } });
-  if (!current.ok) throw ctx.diagnosticsError('The configuration does not resolve for this task; nothing was recorded.', current);
+  if (!current.ok) {
+    throw Object.assign(ctx.diagnosticsError('The configuration does not resolve for this task; nothing was recorded.', current),
+      { code: 'ERR_KORDRUN_PRECONDITION', precondition: 'config-invalid', details: { diagnostics: ctx.diagnosticLines(current) } });
+  }
   const tasksRoot = current.config.tasks.root;
-  readTaskRecords(root, taskPath, { tasksRoot });
+  if (checkRoot && parentOf(taskPath) !== tasksRoot) throw preconditionError('outside-tasks-root', OUTSIDE_ROOT);
+  const records = readTaskRecords(root, taskPath, { tasksRoot });
   const history = configResolutions(root, taskPath, { tasksRoot });
-  if (!history.length) throw new Error('initialization incomplete: task.json declares configuration but no config-resolution record exists; inspect and remove the incomplete task directory, then start again.');
+  if (!history.length) throw preconditionError('task-invalid', 'initialization incomplete: task.json declares configuration but no config-resolution record exists; inspect and remove the incomplete task directory, then start again.');
   const first = history[0], latest = history.at(-1);
   const fixed = ['workflow', 'branch', 'base', 'branch_mode'];
   if (ctx.taskSource(first.resolution, taskPath)?.sha256 !== ctx.taskSource(current.resolution, taskPath)?.sha256 ||
       fixed.some(key => first.resolution.effective?.task?.[key] !== current.resolution.effective?.task?.[key])) {
-    throw new Error('task.json is immutable; restore it from git');
+    throw preconditionError('task-json-immutable', 'task.json is immutable; restore it from git');
   }
   const projectId = current.resolution.project_id;
   if ((task.configuration?.project_id !== undefined && task.configuration.project_id !== projectId) || latest.event.project_id !== projectId) {
-    throw new Error('task identity (project.id, task ID) is fixed; restore project.id or start a new task');
+    throw preconditionError('identity-changed', 'task identity (project.id, task ID) is fixed; restore project.id or start a new task');
   }
-  return { current, tasksRoot, latest };
+  return { current, tasksRoot, latest, history, records };
+}
+
+const PRECONDITION = 'ERR_KORDRUN_PRECONDITION';
+/** Scrub this checkout's absolute root from messages that leave the runtime as JSON. */
+function scrubRoot(root, text) {
+  let value = String(text);
+  for (const form of new Set([root, root.replaceAll('\\', '/'), (() => { try { return realpathSync.native(root); } catch { return root; } })()])) value = value.split(form).join('<repository>');
+  return value;
+}
+/**
+ * Read-only task configuration for the step 5 consumers (verify, delivery-context, ci-readiness).
+ * bootstrap: { configured:false, state:'bootstrap', task, taskPath, tasksRoot:'docs/tasks', current_branch, branch_matches, policy }
+ * configured: { configured:true, state:'current'|'changed-unresolved', changed_sources, task, taskPath, tasksRoot, current_branch,
+ *   branch_matches, platform, config (live, loader-validated), resolution, warnings, policy,
+ *   latest:{ sequence, resolution_path, evidence_sha256, resolution }, history:[same shape, ascending] }
+ * Every other F7 precondition is thrown as preconditionError (a branch mismatch unless allowBranchMismatch).
+ */
+export function taskConfiguration(root, taskPath, { allowBranchMismatch = false } = {}) {
+  let task;
+  try { task = readTask(root, taskPath); } catch (error) { throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message))); }
+  const current_branch = tryGit(root, 'branch', '--show-current') || null;
+  const branch_matches = current_branch === task.branch;
+  if (!branch_matches && !allowBranchMismatch) {
+    throw preconditionError('task-branch-mismatch', BRANCH_MISMATCH, { recorded_branch: task.branch, current_branch });
+  }
+  const base = { task, taskPath, current_branch, branch_matches };
+  let configured;
+  try { configured = isConfiguredTask(root, taskPath, task); } catch (error) { throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message))); }
+  if (!configured) {
+    if (ctx.detectConfig(root).present) throw preconditionError('config-not-adopted', 'configuration not adopted for this task; run runtime resume ' + taskPath + ' first');
+    return { configured: false, state: 'bootstrap', ...base, tasksRoot: ctx.BOOTSTRAP_POLICY.tasksRoot, policy: ctx.BOOTSTRAP_POLICY };
+  }
+  let verified;
+  try { verified = verifyConfigured(root, taskPath, task, { checkRoot: true }); } catch (error) {
+    if (error.code === PRECONDITION) throw error;
+    throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message)));
+  }
+  const { current, tasksRoot, history: resolutions, records } = verified;
+  const history = resolutions.map(entry => ({ sequence: entry.sequence, resolution_path: entry.event.resolution_path,
+    evidence_sha256: records[entry.sequence - 1].evidence.sha256, resolution: entry.resolution }));
+  const latest = history.at(-1);
+  const changed = ctx.changedSources(latest.resolution, current.resolution);
+  return { configured: true, state: changed.length ? 'changed-unresolved' : 'current', changed_sources: changed, ...base, tasksRoot,
+    platform: ctx.platform(), config: current.config, resolution: current.resolution, warnings: current.warnings, policy: ctx.policyFrom(current), latest, history };
+}
+
+/**
+ * Earlier tasks recorded on the same branch with their latest open items (carried gates). Scans <tasksRoot>/* and
+ * docs/tasks. A task.json that cannot be parsed, or a task directory that is a link, cannot be attributed to a branch
+ * and is returned as { task, unreadable: true, error } whatever its branch; an earlier same-branch audit that cannot be
+ * read is returned the same way. Either must still be settled.
+ */
+export function listBranchTasks(root, { branch, tasksRoot = 'docs/tasks', exclude = null } = {}) {
+  const found = [];
+  for (const parent of new Set([tasksRoot, 'docs/tasks'])) {
+    let folder;
+    try { folder = safe(root, parent); if (!existsSync(folder) || !lstatSync(folder).isDirectory()) continue; } catch { continue; }
+    for (const name of readdirSync(folder).sort()) {
+      const taskPath = parent + '/' + name;
+      if (taskPath === exclude || !/^[a-z0-9][a-z0-9-]*$/.test(name)) continue;
+      let metadata;
+      try {
+        const directory = join(folder, name);
+        const stat = lstatSync(directory);
+        if (stat.isSymbolicLink()) throw new Error('task directory is a link');
+        if (!stat.isDirectory() || !existsSync(join(directory, 'task.json'))) continue;
+        metadata = smallJson(join(directory, 'task.json'));
+      } catch {
+        // Its branch cannot be determined, so it may carry gates for this branch: it must be settled (m-3).
+        found.push({ task: taskPath, unreadable: true, error: 'task.json unreadable; its branch cannot be determined' });
+        continue;
+      }
+      if (typeof metadata?.branch !== 'string' || metadata.branch !== branch) continue;
+      try {
+        const items = openItems(root, taskPath, { tasksRoot: parent });
+        found.push({ task: taskPath, open_items: items.items, reconciled: items.reconciled, source: items.source, sequence: items.sequence, unreadable: false });
+      } catch (error) {
+        found.push({ task: taskPath, unreadable: true, error: scrubRoot(root, firstLine(error.message)) });
+      }
+    }
+  }
+  return found;
+}
+
+const taskRelativePath = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !value.startsWith('/') &&
+  !/[\\:\u0000-\u001f\u007f]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..');
+function taskFilePath(root, taskPath, rel) {
+  if (!taskPattern.test(taskPath ?? '') && !genericTaskPath(taskPath)) throw new Error('Invalid task directory.');
+  if (!taskRelativePath(rel)) throw new Error('Task files must be named by a task-relative path: ' + JSON.stringify(String(rel).slice(0, 200)));
+  return safe(root, taskPath + '/' + rel);
+}
+/** Bytes of one regular file inside the task directory; links, junctions and paths leaving the task are refused. */
+export function readTaskFile(root, taskPath, rel, { maxBytes = 2 * 1024 * 1024 } = {}) {
+  const path = taskFilePath(root, taskPath, rel);
+  let stat;
+  try { stat = lstatSync(path); } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Task file not found: ' + rel);
+    throw new Error('Task file cannot be read: ' + rel);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Task file must be a regular file: ' + rel);
+  if (stat.size > maxBytes) throw new Error('Task file is too large: ' + rel);
+  return readFileSync(path);
+}
+/** True only for an existing regular file inside the task directory (false for links, invalid paths and anything else). */
+export function taskFileExists(root, taskPath, rel) {
+  try {
+    const stat = lstatSync(taskFilePath(root, taskPath, rel));
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch { return false; }
 }
 /** bind/record: a configured task must be resolved by resume after any configuration change. */
 function taskContext(root, taskPath, workflow) {
@@ -381,6 +505,30 @@ function fingerprintExclude(root) {
   if (!result.ok) throw ctx.diagnosticsError('kordrun.config.json is invalid; no fingerprint was computed.', result);
   return result.config.tasks.root;
 }
+// Step 5 consumers. Their modules (and through verification.mjs the loader) are imported only for their own commands,
+// so the hook path loads none of them. Each main returns { output, exitCode }; F7 exit codes 0/1/2/3.
+async function consumer(command, args, root, cwd) {
+  const deps = {
+    root, cwd, taskConfiguration, listBranchTasks, git, preconditionError,
+    readTaskFile: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
+    taskFileExists: (taskPath, rel) => taskFileExists(root, taskPath, rel),
+    manifest: ({ exclude } = {}) => manifestOf(root, { exclude: exclude ?? fingerprintExclude(root) }),
+    compareManifests, validateManifest, changedSources: (previous, next) => ctx.changedSources(previous, next),
+    checkVerification: async (taskPath, rel, options) => (await import('./verification.mjs')).checkEvidence(taskPath, rel, deps, options),
+  };
+  try {
+    let result;
+    if (command === 'verify') result = await (await import('./verification.mjs')).verifyMain(args, deps);
+    else if (command === 'delivery-context') result = await (await import('./delivery.mjs')).deliveryContextMain(args, deps);
+    else result = await (await import('./ci-readiness.mjs')).ciReadinessMain(args, deps);
+    console.log(JSON.stringify(result.output, null, 2));
+    return result.exitCode;
+  } catch (error) {
+    if (error?.code !== PRECONDITION) throw error;
+    console.log(JSON.stringify({ kind: 'kordrun-precondition', code: error.precondition, message: scrubRoot(root, error.message), details: error.details ?? {} }, null, 2));
+    return 3;
+  }
+}
 export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   const [command, ...args] = argv;
   if (command === 'hook') {
@@ -394,7 +542,10 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   if (!command || ['help', '--help'].includes(command)) {
     console.log('Kordrun runtime: prepare | start <slug> --prompt-file <file> [--workflow feature|bug] [--branch <name>] [--base <ref>]');
     console.log('resume <task-dir> [--workflow feature|bug] | bind <task-dir> --session <actual-id> | record <task-dir> --input <event.json> | report <task-dir> | fingerprint [--manifest]');
+    console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix | verify check <task-dir> --evidence <file>');
+    console.log('delivery-context <task-dir> | ci-readiness <task-dir> --input <bundle>   (JSON on stdout; exit 0 ok, 1 stale/not ready/problems, 2 invalid input, 3 precondition)');
     console.log('<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a repository with a committed kordrun.config.json.');
+    console.log('The runtime never executes configured commands; verify select only renders them for your permission-checked shell tool.');
     return;
   }
   const root = rootAt(cwd);
@@ -404,6 +555,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     if (!taskPattern.test(args[0] ?? '') && !genericTaskPath(args[0])) throw new Error('Supply one task directory: docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
     const tasksRoot = reportTasksRoot(root, args[0]); taskAt(root, args[0]); return report(args, root, { tasksRoot }); }
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
+  if (['verify', 'delivery-context', 'ci-readiness'].includes(command)) return consumer(command, args, root, cwd);
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
       'prompt-file': { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });

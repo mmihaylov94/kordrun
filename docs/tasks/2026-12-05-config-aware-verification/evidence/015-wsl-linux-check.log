@@ -1,0 +1,11 @@
+base: e7826cc
+ tests/verification.test.mjs     | 35 ++++++++++++++++++++---------------
+ tools/workflow/verification.mjs |  7 ++++++-
+ 2 files changed, 26 insertions(+), 16 deletions(-)
+node: v22.23.5
+# tests 919
+# pass 903
+# fail 0
+# skipped 16
+wall_s: 119
+EXIT=0
