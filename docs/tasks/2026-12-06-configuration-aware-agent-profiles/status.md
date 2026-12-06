@@ -1,19 +1,22 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-06T07:28:37.858Z.
+Recorded through: 2026-12-06T07:36:54.225Z.
 
-Stage: deliver
+Stage: Delivery observed: published
 
-Next: Commit the feature with its audit, push the branch and open a draft PR to main; then verify CI.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
 
-Final outcome 001 saved and recorded. Review gate closed; round-2 full check passed on snapshot 29087709 (evidence/011).
+Evidence: [evidence/012-publication.md](evidence/012-publication.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/9
+Observed head: 5eb26624440d8dcc6a08501acb1de7b7efa93e3f
 
 Recorded open items:
-- Commit, push and draft PR
-- Required Linux and Windows CI on the final PR head, then ready
+- Verify required Linux and Windows CI on the audit closure head (observed on the PR, not in this audit)
+- Mark the PR ready after the closure head passes
 - Owner review and merge decision (no automatic merge)
 
 | Worker | Role | Runtime ID | Reported state |

@@ -64,5 +64,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-06T07:27:41.804Z | checkpoint | — | deliver [records/000057.json](../records/000057.json) |
 | 2026-12-06T07:28:30.578Z | outcome | — | task / completed [records/000058.json](../records/000058.json) · [outcomes/001.md](../outcomes/001.md) |
 | 2026-12-06T07:28:37.858Z | checkpoint | — | deliver [records/000059.json](../records/000059.json) |
+| 2026-12-06T07:36:54.225Z | delivery | — | published [records/000060.json](../records/000060.json) · [evidence/012-publication.md](../evidence/012-publication.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
