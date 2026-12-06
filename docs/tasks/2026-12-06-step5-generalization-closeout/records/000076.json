@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "sequence": 76,
+  "recorded_at": "2026-12-06T21:22:55.959Z",
+  "event": {
+    "type": "delivery",
+    "state": "published",
+    "evidence_path": "evidence/018-publication-ci.md",
+    "head_sha": "97b03a3f421adda33ddcf58af341c59dedf8c118",
+    "pr_url": "https://github.com/mmihaylov94/kordrun/pull/10",
+    "open_items": [
+      "Hosted CI for the audit closure commit (final Kordrun PR head): its SHA, checks and readiness are reported in the PR body, not in this record",
+      "Mark Kordrun PR #10 and Dayflow PR #21 ready only after their final heads pass; merges are left to the owner (Kordrun first, then update the user-level plugin, then Dayflow)"
+    ]
+  },
+  "evidence": {
+    "path": "evidence/018-publication-ci.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "d3eb59641e0b655f10b0cdea36117731b74b2a8286d52b8939676a8b63650047"
+  }
+}
