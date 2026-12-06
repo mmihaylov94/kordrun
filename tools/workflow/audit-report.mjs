@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readEvents, readBindings } from './agent-audit.mjs';
 import { defaultDataDir, openStore, pathKey } from './audit-store.mjs';
-import { readFollowUp } from './task-record.mjs';
+import { readFollowUp, readTaskRecords } from './task-record.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'];
 const finiteCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -282,6 +282,52 @@ export function toCsv(report) {
 const md = value => String(value ?? 'unavailable').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('|', '\\|').replaceAll('\n', ' ').replaceAll('\r', ' ').replaceAll('`', "'");
 const number = value => value === null ? 'unavailable' : String(value);
+const FIELD_LABELS = { model: 'model', effort: 'effort', max_turns: 'maxTurns' };
+const shown = value => value === null || value === undefined ? 'not declared' : String(value);
+const tripleText = value => value ? PROFILE_FIELDS.map(field => FIELD_LABELS[field] + ' ' + shown(value[field])).join(', ') : null;
+const listText = values => values.length ? values.join(', ') : 'not observed';
+function toSendText(item) {
+  if (item.to_send) {
+    return PROFILE_FIELDS.filter(field => item.to_send[field]).map(field => FIELD_LABELS[field] + ' ' + shown(item.to_send[field].value) +
+      ' (' + (item.to_send[field].via === 'parameter' ? 'parameter' : 'installed definition file') + ')').join(', ');
+  }
+  if (item.in_effect_from) return 'nothing sent (resume); in effect from ' + item.in_effect_from;
+  if (item.legacy_profile) return 'profile (coordinator-reported, legacy): model ' + shown(item.legacy_profile.model) + ', effort ' + shown(item.legacy_profile.effort);
+  return null;
+}
+function warningText(warning) {
+  if (!plain(warning)) return String(warning);
+  const details = Object.entries(warning).filter(([key]) => key !== 'code').map(([key, value]) => key + ' ' + JSON.stringify(value));
+  return String(warning.code ?? 'warning') + (details.length ? ' (' + details.join(', ') + ')' : '');
+}
+function dispatchMarkdown(dispatches) {
+  const lines = ['', '## Dispatch profiles', '',
+    'Configured values come from the recorded profile evidence. "To send" values are runtime-computed; maxTurns and full model IDs are installed-definition-file values read from disk. ' +
+    'Sent values are the Agent call input observed by the hook. Observed models and request effort come from telemetry; stop-hook effort is shown separately. ' +
+    'Observed requests are not proof of cap enforcement. Resumes share one runtime row; observations are not split by dispatch or time.', '',
+    '| Dispatch | Worker | Mode | Role | Config record | Configured | To send (runtime-computed) | Installed definition file | Sent (hook) | Observed models | Observed request effort | Stop-hook effort | Observed requests (not proof of cap enforcement) | Outcome |',
+    '| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | ---: | --- |'];
+  for (const item of dispatches) {
+    const sent = item.mode === 'resume' ? 'nothing sent (resume)' : item.sent.agent_call_observed
+      ? 'model ' + (item.sent.models.join(', ') || 'none') + ', effort ' + (item.sent.efforts.join(', ') || 'none') : 'not observed';
+    lines.push('| ' + [item.dispatch_id, item.worker_id, item.mode, item.role, item.config_record,
+      tripleText(item.configured), toSendText(item), tripleText(item.installed_definition_file), sent,
+      listText(item.observed.models), listText(item.observed.request_efforts), listText(item.observed.stop_hook_efforts),
+      item.observed.requests ?? 'not observed', item.outcome_note ?? item.outcome ?? 'not recorded'].map(md).join(' | ') + ' |');
+  }
+  lines.push('', '| Dispatch | Sent vs prescribed: model | Sent vs prescribed: effort | Observed vs expected model | Prescribed vs observed request effort | Warnings, reason and notes |',
+    '| --- | --- | --- | --- | --- | --- |');
+  for (const item of dispatches) {
+    const remarks = [...item.warnings.map(warningText),
+      ...(item.reason ? ['reason: ' + item.reason] : []),
+      ...(item.profile_change ?? []).map(change => plain(change)
+        ? 'changed ' + String(change.field) + ': ' + JSON.stringify(change.from) + ' to ' + JSON.stringify(change.to) : String(change)),
+      ...item.notes];
+    lines.push('| ' + [item.dispatch_id, item.comparisons.sent_model, item.comparisons.sent_effort,
+      item.comparisons.observed_model, item.comparisons.observed_effort, remarks.join('; ') || 'none'].map(md).join(' | ') + ' |');
+  }
+  return lines;
+}
 export function toMarkdown(report) {
   const unidentified = report.agents.filter(row => observationKind(row) === 'unidentified_lifecycle');
   const ordinary = report.agents.filter(row => observationKind(row) !== 'unidentified_lifecycle');
@@ -316,6 +362,7 @@ export function toMarkdown(report) {
     for (const row of unidentified) lines.push('| ' + [row.task_path, row.session_id, row.agent_id,
       row.last_observed_at, 'unavailable'].map(md).join(' | ') + ' |');
   }
+  if (Array.isArray(report.dispatches) && report.dispatches.length) lines.push(...dispatchMarkdown(report.dispatches));
   lines.push('', 'Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.', '');
   for (const note of report.notes) lines.push('- ' + md(note));
   for (const row of report.agents) {
@@ -503,6 +550,130 @@ export function followUpWindow(events, round, now = new Date()) {
   } };
 }
 
+// Dispatch profiles: recorded profile evidence joined to observed agent rows by runtime ID. Built only
+// when at least one dispatch in scope carries profile_evidence, so unconfigured and legacy exports keep
+// their exact previous shape. Recorded values are runtime-computed or installed-definition-file values;
+// hook "sent" values and telemetry observations are reported beside them, never merged into them.
+const SENDABLE_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'];
+const PROFILE_FIELDS = ['model', 'effort', 'max_turns'];
+const REQUESTS_LABEL = 'observed requests; not proof of cap enforcement';
+const PARTIAL_NOTE = 'partial (reported); cap reach not established by hooks';
+const RESUME_SENDS_NOTHING = 'not applicable (resume sends nothing)';
+const NO_EVIDENCE = 'not applicable (no profile evidence)';
+const HOOK_CONFIGURED_NOTE = 'hook configured values reflect the resolution at hook time';
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const scalar = value => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) ? value : null;
+const copy = value => value === undefined ? null : JSON.parse(JSON.stringify(value));
+const profileTriple = value => plain(value) ? Object.fromEntries(PROFILE_FIELDS.map(field => [field, scalar(value[field])])) : null;
+const settingsOf = value => plain(value) ? Object.fromEntries(PROFILE_FIELDS.map(field => [field, plain(value[field])
+  ? { value: scalar(value[field].value), via: text(value[field].via) } : null])) : null;
+
+function sentComparison(prescribed, sent, callObserved) {
+  if (!prescribed || prescribed.value === null) return 'not applicable (nothing prescribed)';
+  if (!callObserved) return 'not observed';
+  if (prescribed.via === 'parameter') {
+    return sent.length === 1 && sent[0] === String(prescribed.value) ? 'sent as prescribed' : 'sent differs from prescribed';
+  }
+  return sent.length === 0 ? 'consistent (nothing sent)' : 'sent differs from prescribed';
+}
+
+function observedModelComparison(expected, observed) {
+  if (expected === 'inherit') return 'not comparable (inherit)';
+  if (expected === null || expected === undefined || !observed.length) return 'not observed';
+  if (SENDABLE_ALIASES.includes(expected)) {
+    return observed.every(id => id.includes('-' + expected + '-')) ? 'consistent (alias family)' : 'differs';
+  }
+  return observed.every(id => id === String(expected)) ? 'matches' : 'differs';
+}
+
+function observedEffortComparison(expected, observed) {
+  if (expected === null || expected === undefined || !observed.length) return 'not observed';
+  return observed.every(level => level === String(expected)) ? 'matches' : 'differs';
+}
+
+const differsFromHook = (configured, hook) => configured !== null && hook.length > 0 && !(hook.length === 1 && hook[0] === String(configured));
+
+export function dispatchProfiles({ records, agents, events = [], bindings = [], taskPath, round = null }) {
+  const results = new Map();
+  for (const record of records) if (record.event.type === 'result') results.set(record.event.dispatch_id, record.event);
+  // A follow-up export covers only dispatches recorded inside that round (by record sequence).
+  const dispatches = records.filter(record => record.event.type === 'dispatch' && (!round ||
+    (record.sequence > round.start.sequence && (!round.finish || record.sequence < round.finish.sequence))));
+  if (!dispatches.some(record => plain(record.event.profile_evidence))) return null;
+  const sessions = new Set(bindings.filter(binding => binding.task_path === taskPath).map(binding => binding.session_id));
+  const agentCalls = new Set(events.filter(event => event.kind === 'hook' && sessions.has(event.session_id) &&
+    ['PostToolUse', 'PostToolUseFailure'].includes(event.event) && text(event.agent_id)).map(event => event.agent_id));
+  const runtimeOf = event => text(event.runtime_id) ?? text(results.get(event.dispatch_id)?.runtime_id) ?? null;
+  const sharing = new Map();
+  for (const record of dispatches) {
+    const runtimeId = runtimeOf(record.event);
+    if (runtimeId) sharing.set(runtimeId, [...(sharing.get(runtimeId) ?? []), record.event.dispatch_id]);
+  }
+  return dispatches.map(record => {
+    const event = record.event;
+    const evidence = plain(event.profile_evidence) ? event.profile_evidence : null;
+    const runtimeId = runtimeOf(event);
+    const rows = runtimeId ? agents.filter(row => row.scope === 'agent' && row.agent_id === runtimeId) : [];
+    const merged = field => unique(rows.flatMap(row => Array.isArray(row[field]) ? row[field] : []));
+    const result = results.get(event.dispatch_id) ?? null;
+    const configured = evidence ? profileTriple(evidence.configured) : null;
+    const toSend = evidence ? settingsOf(evidence.requested) : null;
+    const inEffect = evidence ? settingsOf(evidence.in_effect) : null;
+    const expected = toSend ?? inEffect;
+    const hookConfigured = { models: merged('configured_models'), efforts: merged('configured_efforts') };
+    const sent = {
+      models: merged('requested_models'), efforts: merged('requested_efforts'),
+      agent_call_observed: Boolean(runtimeId) && (agentCalls.has(runtimeId) || rows.some(row =>
+        row.requested_models?.length || row.requested_efforts?.length || row.reported_completed_calls > 0)),
+    };
+    const observed = {
+      models: merged('observed_models'), request_efforts: merged('observed_request_efforts'),
+      stop_hook_efforts: merged('stop_hook_effort_settings'),
+      requests: rows.length ? sumKnown(rows.map(row => row.api_request_count)) : null, requests_label: REQUESTS_LABEL,
+    };
+    const resume = event.mode === 'resume';
+    const comparisons = evidence ? {
+      sent_model: resume ? RESUME_SENDS_NOTHING : sentComparison(toSend?.model, sent.models, sent.agent_call_observed),
+      sent_effort: resume ? RESUME_SENDS_NOTHING : sentComparison(toSend?.effort, sent.efforts, sent.agent_call_observed),
+      observed_model: observedModelComparison(expected?.model?.value, observed.models),
+      observed_effort: observedEffortComparison(expected?.effort?.value, observed.request_efforts),
+    } : { sent_model: NO_EVIDENCE, sent_effort: NO_EVIDENCE, observed_model: NO_EVIDENCE, observed_effort: NO_EVIDENCE };
+    const notes = [];
+    if (!evidence) notes.push(event.profile ? 'profile (coordinator-reported, legacy)' : 'no profile evidence recorded');
+    if (configured && (differsFromHook(configured.model, hookConfigured.models) || differsFromHook(configured.effort, hookConfigured.efforts))) {
+      notes.push(HOOK_CONFIGURED_NOTE);
+    }
+    if (!runtimeId) notes.push('runtime ID not recorded; observations cannot be joined');
+    else if (!rows.length) notes.push('no observed agent row for this runtime ID');
+    const shared = runtimeId ? sharing.get(runtimeId).filter(id => id !== event.dispatch_id) : [];
+    if (shared.length) notes.push('runtime row shared with ' + shared.join(', ') + '; observations are not split by dispatch or time');
+    return {
+      dispatch_id: event.dispatch_id, worker_id: event.worker_id, mode: event.mode, role: event.role,
+      record_sequence: record.sequence, runtime_id: runtimeId,
+      profile_evidence: Boolean(evidence), legacy_profile: evidence ? null : copy(event.profile ?? null),
+      config_record: evidence ? scalar(evidence.config_record) : null,
+      configured, to_send: toSend,
+      in_effect_from: evidence ? text(evidence.in_effect_from) : null, in_effect: inEffect,
+      installed_definition_file: evidence ? profileTriple(evidence.installed) : null,
+      warnings: evidence && Array.isArray(evidence.warnings) ? copy(evidence.warnings) : [],
+      reason: text(event.reason), profile_change: evidence && Array.isArray(evidence.profile_change) ? copy(evidence.profile_change) : null,
+      hook_configured: hookConfigured, sent, observed,
+      outcome: result?.outcome ?? null, outcome_note: result?.outcome === 'partial' ? PARTIAL_NOTE : null,
+      comparisons, notes,
+    };
+  });
+}
+
+function scrubRoot(root, message) {
+  let value = String(message).split(/\r?\n/)[0];
+  const forms = [root, resolve(root)];
+  try { forms.push(realpathSync.native(root), realpathSync(root)); } catch { /* the root may be unreadable */ }
+  for (const form of new Set(forms.flatMap(path => [path, path.replaceAll('\\', '/')]))) {
+    if (form) value = value.split(form).join('<repository>');
+  }
+  return value;
+}
+
 export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot } = {}) {
   if (followUp && all) throw new Error('Follow-up export needs one task, not --all.');
   if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
@@ -518,7 +689,8 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
   const sources = collectSources(root, { dataDir });
   let { events, bindings } = sources;
   const { excluded } = sources;
-  const window = followUp ? followUpWindow(events, readFollowUp(root, taskPath, followUp, { tasksRoot }), now) : null;
+  const round = followUp ? readFollowUp(root, taskPath, followUp, { tasksRoot }) : null;
+  const window = round ? followUpWindow(events, round, now) : null;
   if (window) {
     events = window.events;
     bindings = bindings.filter(binding => binding.task_path === taskPath && window.sessions.has(binding.session_id));
@@ -551,6 +723,17 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     report.scope.follow_up = window.metadata;
     report.notes.push('Follow-up ' + followUp + ': observed requests in the recorded window for explicitly bound parent sessions. This is not exact per-round attribution or active work time.');
     report.notes.push('Entry requests, boundary-crossing calls, clock differences and delayed/missing telemetry limit this window. Late observations use their event timestamp; missing timestamps are excluded. Cumulative task totals remain authoritative observed totals.');
+  }
+  if (!all) {
+    // Regenerated from the current verified records on each export; never merged from a saved snapshot.
+    let records = null;
+    try { records = readTaskRecords(root, taskPath, { tasksRoot }); } catch (error) {
+      if (followUp) throw error;
+      report.notes.push('dispatch profiles unavailable: task records failed verification (' + scrubRoot(root, error.message) +
+        '); run record --render to investigate');
+    }
+    const dispatches = records ? dispatchProfiles({ records, agents: report.agents, events, bindings, taskPath, round }) : null;
+    if (dispatches) report.dispatches = dispatches;
   }
   atomicWrite(output, 'agents.json', JSON.stringify(report, null, 2) + '\n');
   atomicWrite(output, 'agents.csv', toCsv(report));

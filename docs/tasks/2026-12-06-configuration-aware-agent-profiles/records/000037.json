@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 37,
+  "recorded_at": "2026-12-06T06:55:07.125Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D017",
+    "worker_id": "W-impl-a",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "aa67670503b5bc773",
+    "profile": null,
+    "phase": "repair-1",
+    "group": "G5",
+    "dependencies": [
+      "D016"
+    ],
+    "ownership": [
+      "tools/workflow/task-record.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/017-implementer-a-fix-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/017-implementer-a-fix-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "34f30090ea136f2cbf06d2a7a7ef2b5d7ae0efd6257945cc97c0b7216bd8f94d"
+  }
+}

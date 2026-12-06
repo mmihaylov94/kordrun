@@ -9,7 +9,7 @@ import { git, planTask, applyTask, writeTask, taskMetadata } from './start-task.
 import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir } from './agent-audit.mjs';
 import { openStore, pathKey } from './audit-store.mjs';
 import {
-  main as record, readTaskRecords, initializeTask, appendConfigResolution, configResolutions, latestConfigResolution, openItems,
+  main as record, readTaskRecords, initializeTask, appendConfigResolution, configResolutions, latestConfigResolution, openItems, workerState,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
 import { main as fingerprint, manifest as manifestOf, compareManifests, validateManifest } from './fingerprint.mjs';
@@ -507,9 +507,12 @@ function fingerprintExclude(root) {
 }
 // Step 5 consumers. Their modules (and through verification.mjs the loader) are imported only for their own commands,
 // so the hook path loads none of them. Each main returns { output, exitCode }; F7 exit codes 0/1/2/3.
+// dispatch-profile also receives the verified records, workerState, the running artifact's installed definitions and the environment.
 async function consumer(command, args, root, cwd) {
   const deps = {
     root, cwd, taskConfiguration, listBranchTasks, git, preconditionError,
+    readTaskRecords: (taskPath, options) => readTaskRecords(root, taskPath, options), workerState,
+    ...(command === 'dispatch-profile' ? { installedProfiles: ctx.installedProfiles(agentsDirectory()), env: process.env } : {}),
     readTaskFile: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
     taskFileExists: (taskPath, rel) => taskFileExists(root, taskPath, rel),
     manifest: ({ exclude } = {}) => manifestOf(root, { exclude: exclude ?? fingerprintExclude(root) }),
@@ -519,6 +522,7 @@ async function consumer(command, args, root, cwd) {
   try {
     let result;
     if (command === 'verify') result = await (await import('./verification.mjs')).verifyMain(args, deps);
+    else if (command === 'dispatch-profile') result = await (await import('./dispatch-profile.mjs')).dispatchProfileMain(args, deps);
     else if (command === 'delivery-context') result = await (await import('./delivery.mjs')).deliveryContextMain(args, deps);
     else result = await (await import('./ci-readiness.mjs')).ciReadinessMain(args, deps);
     console.log(JSON.stringify(result.output, null, 2));
@@ -544,18 +548,24 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('resume <task-dir> [--workflow feature|bug] | bind <task-dir> --session <actual-id> | record <task-dir> --input <event.json> | report <task-dir> | fingerprint [--manifest]');
     console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix | verify check <task-dir> --evidence <file>');
     console.log('delivery-context <task-dir> | ci-readiness <task-dir> --input <bundle>   (JSON on stdout; exit 0 ok, 1 stale/not ready/problems, 2 invalid input, 3 precondition)');
+    console.log('dispatch-profile <task-dir> --role <role> --worker <worker-id>   (before every kordrun: Agent call or SendMessage resume: Agent parameters,');
+    console.log('  profile_evidence and the decision dispatch|resume|replacement-required|blocked; exit 0 decided, 1 blocked, 2 invalid input, 3 precondition)');
     console.log('<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a repository with a committed kordrun.config.json.');
     console.log('The runtime never executes configured commands; verify select only renders them for your permission-checked shell tool.');
     return;
   }
   const root = rootAt(cwd);
   if (command === 'prepare') { if (args.length) throw new Error('prepare takes no arguments.'); console.log(JSON.stringify(prepare(root), null, 2)); return; }
-  if (command === 'record') { const { tasksRoot } = taskContext(root, args[0]); return record(args, root, { tasksRoot }); }
+  if (command === 'record') {
+    const { tasksRoot } = taskContext(root, args[0]);
+    // The running artifact's own agent definitions: the recorder recomputes configured-task profile_evidence from them.
+    return record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()) });
+  }
   if (command === 'report') {
     if (!taskPattern.test(args[0] ?? '') && !genericTaskPath(args[0])) throw new Error('Supply one task directory: docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
     const tasksRoot = reportTasksRoot(root, args[0]); taskAt(root, args[0]); return report(args, root, { tasksRoot }); }
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
-  if (['verify', 'delivery-context', 'ci-readiness'].includes(command)) return consumer(command, args, root, cwd);
+  if (['verify', 'delivery-context', 'ci-readiness', 'dispatch-profile'].includes(command)) return consumer(command, args, root, cwd);
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
       'prompt-file': { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });

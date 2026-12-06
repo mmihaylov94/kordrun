@@ -24,8 +24,11 @@ For unrelated previous work, preserve the request and ask for /clear before work
 request text as shell code. Use prepare, save the prompt as a UTF-8 file under the scratch directory it
 reports, then start with that file, or resume an existing record, then bind this actual session before
 delegation. Do not skip binding silently. Read the configuration summary that start and resume print:
-follow its guidance, treat listed profile values as not applied (dispatch with the installed profile and
-record requested_* only for what a dispatch actually sends), and report what remains unmigrated.
+follow its guidance, bring blocked roles and lower-cap warnings to the user at clarification, and
+report what remains unmigrated. Before every kordrun: Agent call or resume, run dispatch-profile,
+raise unshown warnings, record the dispatch with its mode and profile_evidence, then immediately call
+with exactly its agent_parameters (a resume sends nothing). A blocked role gets a checkpoint, not a
+dispatch. Follow the protocol's Dispatch profiles section, including failure handling and turn limits.
 Use the packaged commit, test and ci skill files under ${CLAUDE_PLUGIN_ROOT}/skills/ as supporting
 guidance when their stage is reached. They are instructions, not automatically granted permissions.
 

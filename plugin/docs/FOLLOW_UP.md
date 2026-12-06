@@ -37,9 +37,16 @@ Context reuse does not guarantee a cache hit; report observed input/output/cache
 - Resume the original implementer/test writer/reviewer by actual runtime ID using the available
   Claude resume mechanism (for example SendMessage to that completed agent). A new Agent call with
   the same name is not reuse. Use dispatch mode resume with that ID; retain the logical worker ID.
-  If unavailable, record replacement with reason, fresh runtime ID and compact evidence handoff.
-  A changed parent session alone is not proof workers survived. Keep requested/observed profiles
-  separate and use role-specific installed profiles. Do not replace agents to reset repair limits.
+  If unavailable, record replacement with reason, runtime ID null until the result supplies it, and
+  compact evidence handoff.
+  A changed parent session alone is not proof workers survived. Before each `kordrun:` call run
+  `dispatch-profile` and follow WORKFLOW.md, Dispatch profiles: record first, then call; a resume
+  sends nothing, and a `replacement-required` decision is a replacement with its generated reason.
+  In a configured task a worker whose anchor dispatch has no `profile_evidence` (recorded before the
+  configuration was adopted, or by an older recorder) cannot be shown to honor the profile and is
+  replaced, so the first follow-up after the upgrade costs a replacement per reused worker. A blocked
+  role gets a checkpoint, not a dispatch. Keep requested/observed profiles separate. Do not replace
+  agents to reset repair limits; profile-driven replacements do not reset them either.
 - Handoffs contain parent/round/plan links, changed facts/files, precise assignment, ownership,
   acceptance, previous evidence, blockers and join condition. Do not resend unchanged background.
 - For a newly reported defect, establish reproduction/root cause before a fix; prefer an independent
@@ -71,7 +78,8 @@ Export both cumulative `report <task-dir>` and `report <task-dir> --follow-up Fn
 results and telemetry delivery. The latter is a provisional observed time-window breakdown, not exact
 request-to-round attribution; see AUDIT.md. Keep its explicit cutoffs, missing coverage and snapshot
 IDs. Preserve prior reports before refresh if referenced as immutable evidence. Never add cumulative
-snapshots together or claim savings from requested profiles alone.
+snapshots together or claim savings from requested profiles alone. The follow-up export's dispatch
+profiles cover only dispatches recorded inside the round.
 
 Reconcile documentation and all open items. Follow shared commit/CI guidance: scoped local checks,
 commit/push recorded branch, update existing PR description around final behavior, await required CI

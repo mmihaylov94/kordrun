@@ -3,14 +3,15 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: user-level task/bug/follow-up workflows, configuration loader, configuration-aware task startup and resume, and configuration-aware verification, delivery context and CI readiness implemented.** The loader API in
+**Status: user-level task/bug/follow-up workflows, configuration loader, configuration-aware task startup and resume, configuration-aware verification, delivery context and CI readiness, and configuration-aware agent profiles implemented.** The loader API in
 `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` (see
 [CONFIG_LOADER.md](docs/CONFIG_LOADER.md)). The plugin runtime consumes it for task startup and resume: a valid
 file sets the remote, branches, task root and scratch directory, and each task keeps immutable
 `config-resolution` audit records. For configured tasks the test, commit and CI skills also use the configuration: the runtime
 renders the configured commands for the agent's own shell tool (it never executes them), checks verification evidence, supplies
-the delivery remote, branches and slug, and evaluates exact-head CI readiness. Remaining consumer migration (validator profiles,
-the legacy start-task CLI), applying configured model profiles, user-instruction override recording, YAML-based workflow discovery, the
+the delivery remote, branches and slug, and evaluates exact-head CI readiness. Dispatch also evaluates the configured agent profiles
+(model alias and effort sent as parameters, installed `maxTurns` verified against the configured cap, unsatisfiable roles blocked); that path is covered by fixture tests only.
+Remaining consumer migration (validator profiles, the legacy start-task CLI), user-instruction override recording, YAML-based workflow discovery, the
 machine-local file format, the `DAYFLOW_*` rename, Dayflow activation and collector installation/update packaging remain unimplemented.
 
 ## Develop and verify

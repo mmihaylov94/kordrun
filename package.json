@@ -23,7 +23,7 @@
     "plugin/"
   ],
   "scripts": {
-    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs tests/plugin.test.mjs tests/config-runtime.test.mjs tests/outcome-record.test.mjs tests/config-json.test.mjs tests/config-loader.test.mjs tests/config-contract.test.mjs tests/command-render.test.mjs tests/shell-probe.test.mjs tests/verification.test.mjs tests/delivery-context.test.mjs tests/ci-readiness.test.mjs",
+    "test": "node --test tools/workflow/workflow.test.mjs tools/workflow/agent-audit.test.mjs tools/workflow/collector.test.mjs tests/package.test.mjs tests/plugin.test.mjs tests/config-runtime.test.mjs tests/outcome-record.test.mjs tests/config-json.test.mjs tests/config-loader.test.mjs tests/config-contract.test.mjs tests/command-render.test.mjs tests/shell-probe.test.mjs tests/verification.test.mjs tests/delivery-context.test.mjs tests/ci-readiness.test.mjs tests/dispatch-profile.test.mjs tests/profile-record.test.mjs tests/profile-report.test.mjs",
     "validate": "node tools/workflow/validate.mjs",
     "check": "npm run validate && npm test",
     "pack:local": "node scripts/pack.mjs",

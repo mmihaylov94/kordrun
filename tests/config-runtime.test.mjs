@@ -91,6 +91,19 @@ function recordEvent(p, taskPath, event) {
   p.write('.scratch/event.json', JSON.stringify(event));
   return p.ok(['record', taskPath, '--input', '.scratch/event.json']);
 }
+/**
+ * Record a configured-task kordrun dispatch the way the protocol prescribes: ask the runtime's dispatch-profile for the
+ * decision, then record its mode, runtime_id, reason and profile_evidence verbatim (the recorder recomputes and rejects anything else).
+ */
+function recordDispatch(p, taskPath, { dispatch, worker, role, prompt = 'agents/' + dispatch + '-prompt.md' }) {
+  const decision = p.json(['dispatch-profile', taskPath, '--role', role, '--worker', worker]);
+  assert.ok(decision.mode, 'dispatch-profile gave a dispatchable decision: ' + decision.decision);
+  assert.equal(decision.agent_type, 'kordrun:' + role);
+  assert.ok(decision.profile_evidence, 'a configured task gets profile_evidence');
+  recordEvent(p, taskPath, { type: 'dispatch', dispatch_id: dispatch, worker_id: worker, mode: decision.mode, role: decision.agent_type, prompt_path: prompt,
+    ...(decision.runtime_id ? { runtime_id: decision.runtime_id } : {}), ...(decision.reason ? { reason: decision.reason } : {}), profile_evidence: decision.profile_evidence });
+  return decision;
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // RT-01 to RT-02 feature and bug starts
@@ -701,7 +714,7 @@ function followUpFlow(p, taskPath) {
   p.write(`${taskPath}/agents/D001-result.md`, 'Result.\n');
   p.write(`${taskPath}/follow-ups/F001/closure.md`, 'Closure.\n');
   recordEvent(p, taskPath, { type: 'follow-up', action: 'start', follow_up_id: 'F001', session_id: 'parent-1', context_mode: 'continued', prompt_path: 'follow-ups/F001/start-parent-1.md' });
-  recordEvent(p, taskPath, { type: 'dispatch', dispatch_id: 'D001', worker_id: 'W-impl', mode: 'new', role: 'kordrun:implementer', prompt_path: 'agents/D001-prompt.md' });
+  recordDispatch(p, taskPath, { dispatch: 'D001', worker: 'W-impl', role: 'implementer' });
   recordEvent(p, taskPath, { type: 'result', dispatch_id: 'D001', outcome: 'completed', result_path: 'agents/D001-result.md', runtime_id: 'actual-agent-one' });
   recordEvent(p, taskPath, { type: 'follow-up', action: 'finish', follow_up_id: 'F001', outcome: 'completed', evidence_path: 'follow-ups/F001/closure.md' });
 }
@@ -1045,6 +1058,61 @@ test('RT-20 the installed artifact refuses an invalid configuration', t => {
   assertRefused(p, before);
 });
 
+// RT-20 (profiles): the relocated artifact decides from its own agents/ directory (fixture test; no live Claude session).
+
+/** Replace one frontmatter line of an installed definition in the relocated artifact copy. */
+function editInstalledDefinition(copy, role, key, value) {
+  const file = join(copy, 'agents', role + '.md');
+  const source = readFileSync(file, 'utf8');
+  const pattern = new RegExp('^' + key + ':.*$', 'm');
+  assert.match(source, pattern);
+  writeFileSync(file, source.replace(pattern, key + ': ' + value));
+}
+
+test('RT-20 the artifact contains the profile evaluator and its hook, dispatch-profile and record run from an unrelated repository against the definitions of the artifact itself', t => {
+  const p = createProject(t);
+  const { artifact, copy, runtime } = installed(p);
+  assert.ok(verifyPlugin(artifact.destination).files['tools/workflow/dispatch-profile.mjs'], 'the built artifact ships dispatch-profile.mjs (a package omission would break the hook path too)');
+  assert.ok(existsSync(join(copy, 'tools/workflow/dispatch-profile.mjs')));
+  const run = (args, options) => p.ok(args, { runtime, ...options });
+  const started = JSON.parse(run(['start', 'relocated-profiles', '--prompt-file', p.prompt]).stdout);
+  const taskPath = started.taskPath;
+
+  // hook: the package imports dispatch-profile.mjs, so a missing file would surface here (the hook stays fail-soft, but the event must be written).
+  run(['bind', taskPath, '--session', 'relocated-session']);
+  const payload = (agent, role) => ({ hook_event_name: 'SubagentStart', cwd: p.root, session_id: 'relocated-session', agent_id: agent, agent_type: 'kordrun:' + role });
+  const hook = p.run(['hook'], { runtime, input: JSON.stringify(payload('relocated-agent', 'planner')) });
+  assert.equal(hook.status, 0, hook.out);
+  assert.doesNotMatch(hook.out, /metadata was not captured|Cannot find module|ERR_MODULE_NOT_FOUND/);
+  assert.equal(readEvents(p.root).find(event => event.agent_id === 'relocated-agent')?.configured_model, pluginProfiles().planner.model);
+
+  // dispatch-profile and record: unedited definitions decide, and the record is accepted by the same artifact.
+  const profile = role => JSON.parse(p.run(['dispatch-profile', taskPath, '--role', role, '--worker', 'W-' + role], { runtime }).stdout);
+  const fresh = profile('planner');
+  assert.equal(fresh.decision, 'dispatch');
+  assert.deepEqual(fresh.agent_parameters, { model: pluginProfiles().planner.model, effort: pluginProfiles().planner.effort });
+  p.write(taskPath + '/agents/D001-prompt.md', 'Prompt.\n');
+  recordEvent(p, taskPath, { type: 'dispatch', dispatch_id: 'D001', worker_id: 'W-planner', mode: fresh.mode, role: fresh.agent_type, prompt_path: 'agents/D001-prompt.md', profile_evidence: fresh.profile_evidence });
+  assert.deepEqual(p.records(taskPath).at(-1).event.profile_evidence, fresh.profile_evidence);
+
+  // Editing the artifact's agents/planner.md (not the checkout's) changes the decision and what the recorder accepts.
+  editInstalledDefinition(copy, 'planner', 'maxTurns', String(pluginProfiles().planner.max_turns + 1));
+  const blocked = p.run(['dispatch-profile', taskPath, '--role', 'planner', '--worker', 'W-other'], { runtime });
+  assert.equal(blocked.status, 1, blocked.out);
+  assert.equal(JSON.parse(blocked.stdout).decision, 'blocked');
+  p.write(taskPath + '/agents/D002-prompt.md', 'Prompt.\n');
+  p.write('.scratch/event.json', JSON.stringify({ type: 'dispatch', dispatch_id: 'D002', worker_id: 'W-other', mode: 'new', role: 'kordrun:planner', prompt_path: 'agents/D002-prompt.md', profile_evidence: fresh.profile_evidence }));
+  const before = p.taskFiles(taskPath);
+  const rejected = p.run(['record', taskPath, '--input', '.scratch/event.json'], { runtime });
+  assert.notEqual(rejected.status, 0, rejected.out);
+  assert.deepEqual(p.taskFiles(taskPath), before, 'a rejected dispatch leaves the audit untouched');
+  // Another role, same artifact, still works; the checkout's own runtime (plugin/agents, unedited) is not blocked.
+  assert.equal(JSON.parse(p.run(['dispatch-profile', taskPath, '--role', 'implementer', '--worker', 'W-impl'], { runtime }).stdout).decision, 'dispatch');
+  const checkout = p.run(['dispatch-profile', taskPath, '--role', 'planner', '--worker', 'W-other']);
+  assert.equal(checkout.status, 0, checkout.out);
+  assert.equal(existsSync(join(copy, '.dayflow')), false, 'nothing is written inside the artifact');
+});
+
 // ---------------------------------------------------------------------------------------------------------
 // RT-22 resume arguments and branch
 
@@ -1076,7 +1144,7 @@ test('RT-23 a resume append during an active dispatch leaves the worker state; t
   const taskPath = started.taskPath;
   p.write(`${taskPath}/agents/D001-prompt.md`, 'Prompt.\n');
   p.write(`${taskPath}/agents/D001-result.md`, 'Result.\n');
-  recordEvent(p, taskPath, { type: 'dispatch', dispatch_id: 'D001', worker_id: 'W-impl', mode: 'new', role: 'kordrun:implementer', prompt_path: 'agents/D001-prompt.md' });
+  recordDispatch(p, taskPath, { dispatch: 'D001', worker: 'W-impl', role: 'implementer' });
   const stage = () => /^Stage: .*$/m.exec(readFileSync(join(p.root, taskPath, 'status.md'), 'utf8'))?.[0];
   const stageBefore = stage();
   assert.ok(stageBefore);
@@ -1088,6 +1156,9 @@ test('RT-23 a resume append during an active dispatch leaves the worker state; t
   assert.match(status, /W-impl.*active/);
   recordEvent(p, taskPath, { type: 'result', dispatch_id: 'D001', outcome: 'completed', result_path: 'agents/D001-result.md', runtime_id: 'actual-agent-one' });
   assert.deepEqual(p.records(taskPath).map(record => record.event.type), ['config-resolution', 'dispatch', 'config-resolution', 'result']);
+  const [dispatch] = p.records(taskPath).filter(record => record.event.type === 'dispatch');
+  assert.equal(dispatch.event.profile_evidence.config_record, 1, 'the dispatch keeps its original config_record after a later resolution');
+  assert.equal(p.records(taskPath)[2].sequence, 3);
 });
 
 test('RT-23 a resume append after a published delivery leaves the delivery state unchanged', t => {
@@ -1120,24 +1191,37 @@ test('RT-23 record --input rejects configuration evidence', t => {
 // ---------------------------------------------------------------------------------------------------------
 // RT-24 profiles and model provenance (installed artifact: the agent definitions are part of it)
 
-test('RT-24 configured profiles that differ from the installed agents are listed as not applied; the hook records them from the evidence', t => {
-  const config = mergeConfig(defaultConfig(), { agents: { profiles: { planner: { model: 'sonnet', max_turns: 12 }, implementer: { model: 'opus' } } } });
+test('RT-24 the start summary lists, per role and field, what would be sent or supplied by the installed definition and which roles are blocked; the hook records configured values from the evidence', t => {
+  const config = mergeConfig(defaultConfig(), { agents: { profiles: { planner: { model: 'sonnet', max_turns: 12 }, implementer: { model: 'opus' }, 'plan-critic': { max_turns: 40 } } } });
   const p = createProject(t, { config });
   const { runtime } = installed(p);
   const run = (args, options) => p.ok(args, { runtime, ...options });
   const started = JSON.parse(run(['start', 'profiles', '--prompt-file', p.prompt]).stdout);
   const installedProfiles = pluginProfiles();
   const listed = started.configuration.profiles;
-  assert.ok(Array.isArray(listed));
-  const model = listed.find(entry => entry.role === 'planner' && entry.field === 'model');
-  assert.equal(model.configured, 'sonnet');
-  assert.equal(model.installed, installedProfiles.planner.model);
-  assert.equal(model.status, 'not applied; installed value used');
-  const turns = listed.find(entry => entry.role === 'planner' && entry.field === 'max_turns');
-  assert.equal(String(turns.configured), '12');
-  assert.equal(String(turns.installed), String(installedProfiles.planner.max_turns));
-  assert.equal(listed.some(entry => entry.role === 'implementer'), false, 'a profile equal to the installed definition is not listed');
-  assert.equal(p.configRecords(started.taskPath)[0].event.type, 'config-resolution');
+  assert.equal(Array.isArray(listed), false, 'a per-role object, no longer the list of values that were not applied');
+  assert.deepEqual(Object.keys(listed).sort(), Object.keys(installedProfiles).sort(), 'every role is evaluated');
+  // planner: the alias is sent as a parameter, but its configured cap 12 is below the installed 30, which cannot be lowered: blocked.
+  assert.equal(listed.planner.decision, 'blocked');
+  assert.deepEqual(listed.planner.fields.model, { configured: 'sonnet', installed: installedProfiles.planner.model, value: 'sonnet', via: 'parameter', status: 'to send as parameter' });
+  assert.deepEqual(listed.planner.fields.effort, { configured: installedProfiles.planner.effort, installed: installedProfiles.planner.effort, value: installedProfiles.planner.effort, via: 'parameter', status: 'to send as parameter' });
+  assert.deepEqual(listed.planner.fields.max_turns, { configured: 12, installed: installedProfiles.planner.max_turns, value: null, via: null, status: 'blocked' });
+  assert.deepEqual(listed.planner.diagnostics.map(item => [item.code, item.severity]), [['max_turns.installed-higher', 'error']]);
+  // implementer: a configured alias equal to the installed value is still sent (always-send).
+  assert.equal(listed.implementer.decision, 'dispatch');
+  assert.deepEqual([listed.implementer.fields.model.value, listed.implementer.fields.model.via], ['opus', 'parameter']);
+  assert.deepEqual([listed.implementer.fields.max_turns.value, listed.implementer.fields.max_turns.via, listed.implementer.fields.max_turns.status], [installedProfiles.implementer.max_turns, 'definition', 'installed definition file']);
+  // plan-critic: the installed cap 25 is lower than the configured 40: dispatch, the installed cap is in effect, warning.
+  assert.equal(listed['plan-critic'].decision, 'dispatch');
+  assert.deepEqual([listed['plan-critic'].fields.max_turns.configured, listed['plan-critic'].fields.max_turns.value, listed['plan-critic'].fields.max_turns.via], [40, installedProfiles['plan-critic'].max_turns, 'definition']);
+  assert.match(listed['plan-critic'].fields.max_turns.status, /warning/);
+  assert.deepEqual(listed['plan-critic'].diagnostics.map(item => [item.code, item.severity]), [['max_turns.installed-lower', 'warning']]);
+  assert.deepEqual(started.configuration.blocked_roles, ['planner']);
+  assert.equal(listed['code-reviewer'].decision, 'dispatch');
+  assert.equal(p.configRecords(started.taskPath)[0].event.type, 'config-resolution', 'a blocked role does not fail start');
+  const resumed = JSON.parse(run(['resume', started.taskPath]).stdout);
+  assert.deepEqual(resumed.configuration.blocked_roles, ['planner'], 'resume reports the same roles');
+  assert.equal(resumed.configuration.status, 'unchanged');
 
   run(['bind', started.taskPath, '--session', 'profile-session']);
   const hook = agent => p.run(['hook'], { runtime, input: JSON.stringify({ hook_event_name: 'SubagentStart', cwd: p.root, session_id: 'profile-session', agent_id: agent, agent_type: 'kordrun:planner' }) });
@@ -1145,7 +1229,7 @@ test('RT-24 configured profiles that differ from the installed agents are listed
   const first = readEvents(p.root).find(event => event.agent_id === 'profile-agent');
   assert.equal(first.configured_model, 'sonnet', 'configured_* comes from the latest verified record');
   assert.equal(first.configured_effort, installedProfiles.planner.effort);
-  assert.equal(first.requested_model, null, 'requested_* is set only for values actually sent');
+  assert.equal(first.requested_model, null, 'requested_* is set only for values actually sent (the hook only sees Agent tool input)');
   assert.equal(first.requested_effort, null);
 
   const evidenceFile = join(p.root, started.taskPath, 'config/001-resolution.json');
@@ -1206,8 +1290,11 @@ test('RT-25 summary flags platform drift and is built from the safe resolution',
   const drift = summary({ resolution: result.resolution, warnings: [], latest, installedProfiles: pluginProfiles(), notes: [] });
   const text = JSON.stringify(drift);
   assert.match(text, new RegExp(`platform differs from the recorded resolution \\(recorded ${recorded}, current ${PLATFORM}\\)`));
-  assert.match(text, /not applied; installed value used/);
   assert.match(text, /rt-demo/);
+  assert.equal(drift.profiles.planner.fields.model.status, 'to send as parameter');
+  assert.equal(drift.profiles.planner.fields.model.value, 'sonnet');
+  assert.deepEqual(drift.blocked_roles, []);
+  assert.doesNotMatch(text, /not applied; installed value used/, 'the old list is gone');
 
   latest.resolution = structuredClone(result.resolution);
   const same = JSON.stringify(summary({ resolution: result.resolution, warnings: [], latest, installedProfiles: pluginProfiles(), notes: [] }));

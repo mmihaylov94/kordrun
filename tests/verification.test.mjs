@@ -905,19 +905,73 @@ test('AC8/L-06 unconfigured, historical and adopted tasks', async t => {
 
 // ---------------------------------------------------------------------------------------------------------------
 
+/**
+ * Source with comments and string/template literal text blanked, so only executable tokens remain. Template
+ * substitutions (dollar-brace expressions) are code and are kept, recursively. Regex literals are not special-cased.
+ */
+function codeOnly(source) {
+  const TICK = '`';
+  function scan(start, inSubstitution) {
+    let out = '', i = start, depth = 0;
+    while (i < source.length) {
+      const c = source[i], n = source[i + 1];
+      if (c === '/' && n === '/') { while (i < source.length && source[i] !== '\n') i++; }
+      else if (c === '/' && n === '*') { const end = source.indexOf('*/', i + 2); i = end < 0 ? source.length : end + 2; out += ' '; }
+      else if (c === '"' || c === "'") {
+        i++;
+        while (i < source.length && source[i] !== c) { if (source[i] === '\\') i++; i++; }
+        i++; out += '""';
+      } else if (c === TICK) {
+        i++; out += '""';
+        while (i < source.length && source[i] !== TICK) {
+          if (source[i] === '\\') i += 2;
+          else if (source[i] === '$' && source[i + 1] === '{') { const inner = scan(i + 2, true); out += ' ( ' + inner.out + ' ) '; i = inner.i; }
+          else i++;
+        }
+        i++;
+      } else if (inSubstitution && c === '{') { depth++; out += c; i++; }
+      else if (inSubstitution && c === '}') { if (depth === 0) return { out, i: i + 1 }; depth--; out += c; i++; }
+      else { out += c; i++; }
+    }
+    return { out, i };
+  }
+  return scan(0, false).out;
+}
+
+test('AT-12 static guard: codeOnly blanks comments and literal text but keeps code, including template substitutions', () => {
+  const uses = source => /\bprocess\b/.test(codeOnly(source));
+  const sub = expression => 'const a = `x ${' + expression + '} y`;';
+  // Mentions in comments and literals are not executable use.
+  assert.equal(uses("// process.env\nconst a = 'process.env' + `process.argv`; /* process.exit() */ const b = \"process['env']\";"), false);
+  assert.equal(uses('const a = `the process is {not code}`;'), false);
+  // Executable use is found, however it is spelled.
+  assert.equal(uses('const a = process.env.X;'), true);
+  assert.equal(uses('const a = process\n  .env.X;'), true);
+  assert.equal(uses(sub('process.env.X')), true);
+  assert.equal(uses(sub('{ k: 1 }.k + process.pid')), true);
+  assert.equal(uses("const a = process['env'];"), true);
+  assert.equal(uses('const a = globalThis.process;'), true);
+  assert.equal(uses('const { process: p } = globalThis;'), true);
+});
+
 test('AT-12 static guard: the new modules never import child_process and only delivery-neutral dependencies', () => {
   const importsOf = text => [...text.matchAll(/(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]/g)].map(match => match[1]);
   const expected = {
     'command-render.mjs': [],
     'verification.mjs': ['./config-loader.mjs', './command-render.mjs'],
     'ci-readiness.mjs': [],
-    'delivery.mjs': []
+    'delivery.mjs': [],
+    // The profile evaluator is imported by task-record.mjs and project-context.mjs, so it is also loaded on the hook path:
+    // no local import and no process API keeps that path loader-free (plan delta 008, section 2.1).
+    'dispatch-profile.mjs': []
   };
   for (const [file, allowedLocal] of Object.entries(expected)) {
     const text = readFileSync(join(REPO, 'tools/workflow', file), 'utf8');
     const imports = importsOf(text);
     assert.ok(!imports.some(item => /child_process/.test(item)), `${file} imports child_process`);
     assert.ok(!/\b(?:execFileSync|execSync|spawnSync|spawn|fork)\s*\(/.test(text.replace(/\/\/.*$/gm, '')), `${file} calls a process API`);
+    // The evaluator is loaded on the hook path and must stay pure: no process object at all (the environment is injected).
+    if (file === 'dispatch-profile.mjs') assert.ok(!/\bprocess\b/.test(codeOnly(text)), `${file} refers to the process object`);
     for (const item of imports.filter(entry => entry.startsWith('.'))) assert.ok(allowedLocal.includes(item), `${file} imports ${item}`);
     for (const item of imports.filter(entry => entry.startsWith('node:'))) assert.ok(!/child_process|worker_threads|cluster|net|http|https/.test(item), `${file} imports ${item}`);
   }
@@ -930,10 +984,10 @@ test('AC14 the artifact contains the new modules and no tests or audits', t => {
   const dir = tempDir(t, 'kordrun-runtime-');
   const artifact = buildPlugin({ output: join(dir, 'artifact') });
   const meta = verifyPlugin(artifact.destination);
-  for (const name of ['command-render', 'verification', 'delivery', 'ci-readiness']) assert.ok(meta.files[`tools/workflow/${name}.mjs`], name);
+  for (const name of ['command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile']) assert.ok(meta.files[`tools/workflow/${name}.mjs`], name);
   const names = Object.keys(meta.files);
   assert.equal(names.some(name => name.startsWith('tests/') || name.startsWith('docs/tasks') || /fixtures/.test(name)), false);
-  for (const name of ['verification', 'delivery', 'ci-readiness', 'command-render']) {
+  for (const name of ['verification', 'delivery', 'ci-readiness', 'command-render', 'dispatch-profile']) {
     const text = readFileSync(join(artifact.destination, 'tools/workflow', name + '.mjs'), 'utf8');
     for (const match of text.matchAll(/(?:from\s*|import\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) assert.ok(meta.files['tools/workflow/' + match[1].replace(/^\.\//, '')], `${name} imports ${match[1]}`);
   }

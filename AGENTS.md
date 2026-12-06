@@ -13,7 +13,8 @@ workflow bootstrap; see docs/USER_WORKFLOWS.md. The step 5 configuration loader 
 tools/workflow/config-*.mjs (docs/CONFIG_LOADER.md), and plugin task startup and resume consume it
 through tools/workflow/project-context.mjs. For configured tasks the runtime's verify,
 delivery-context and ci-readiness commands (test, commit and ci skills) also consume it; they render
-commands but never execute them. The legacy start-task CLI, validator profiles, override recording and
+commands but never execute them. Its dispatch-profile command evaluates configured agent profiles
+before each kordrun: dispatch (fixture-tested only). The legacy start-task CLI, validator profiles, override recording and
 the remaining plugin/service acceptance belong to later work. Do not describe inactive templates, unmigrated consumers or untested
 platform support as operational.
 
@@ -47,7 +48,8 @@ new-session reconstruction is an explicit fallback. Follow the installed protoco
 and audit recorder. Context reuse never guarantees cache hits.
 A valid kordrun.config.json is resolved by plugin startup and resume and recorded as
 config-resolution evidence; an invalid one stops the command, with no fallback to bootstrap defaults.
-Configured model profiles, user-instruction overrides, machine-local inputs,
-validator profiles and the legacy start-task CLI are not migrated. This repository has no active
+User-instruction overrides, machine-local inputs,
+validator profiles and the legacy start-task CLI are not migrated. Configured profiles apply only through
+dispatch-profile; max_turns cannot be sent, so an unsatisfiable configured profile blocks the role. This repository has no active
 kordrun.config.json. Do not
 activate the imported Dayflow templates or install/update collector services as a workflow side effect.

@@ -1,0 +1,233 @@
+// Configuration-aware agent profiles: a pure, deterministic evaluator plus the dispatch-profile command.
+// No local imports and no process APIs: the environment, records and installed definitions are injected, so the
+// hook path (which loads task-record.mjs, and through it this module) stays loader-free.
+import { parseArgs } from 'node:util';
+
+export const SENDABLE_MODEL_ALIASES = Object.freeze(['sonnet', 'opus', 'haiku', 'fable']);
+export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+export const PROFILE_ROLES = Object.freeze(['planner', 'plan-critic', 'implementer', 'test-writer', 'code-reviewer', 'docs-updater', 'bug-investigator']);
+export const PROFILE_FIELDS = Object.freeze(['model', 'effort', 'max_turns']);
+export const STATUS = Object.freeze({
+  parameter: 'to send as parameter',
+  definition: 'installed definition file',
+  lower: 'installed definition file; cap lower (warning)',
+  blocked: 'blocked',
+});
+export const NO_TARGET = 'runtime ID unknown; SendMessage has no target';
+export const CROSS_SESSION = 'Agent reuse across parent sessions is not established; record a replacement.';
+
+const positive = value => Number.isSafeInteger(value) && value >= 1;
+const shown = value => (value === null || value === undefined ? 'none' : typeof value === 'string' ? "'" + value + "'" : String(value));
+const triple = profile => ({ model: profile?.model ?? null, effort: profile?.effort ?? null, max_turns: profile?.max_turns ?? null });
+const ALIASES = SENDABLE_MODEL_ALIASES.join(', ');
+
+/** Non-blocking warnings for documented environment overrides. Names only; values are never read into output. */
+export function environmentWarnings(env = {}) {
+  const set = name => typeof env?.[name] === 'string' && env[name] !== '';
+  const caveat = ' Detection reads the runtime process environment inherited from the launching shell; an absent variable there does not prove it is absent from the Claude process.';
+  const warnings = [];
+  if (set('CLAUDE_CODE_SUBAGENT_MODEL_FORCE')) {
+    warnings.push({ code: 'env.model-force-override', severity: 'warning', field: 'model', variable: 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE',
+      message: 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE is set; it overrides both the Agent model parameter and the definition (documented), so the model run may differ from the one prescribed.' + caveat });
+  }
+  if (set('CLAUDE_CODE_EFFORT_LEVEL')) {
+    warnings.push({ code: 'env.effort-override', severity: 'warning', field: 'effort', variable: 'CLAUDE_CODE_EFFORT_LEVEL',
+      message: 'CLAUDE_CODE_EFFORT_LEVEL is set; it overrides the Agent effort parameter and the definition (documented), so the effort run may differ from the one prescribed.' + caveat });
+  }
+  if (set('CLAUDE_CODE_SUBAGENT_MODEL')) {
+    warnings.push({ code: 'env.subagent-model-default', severity: 'warning', field: 'model', variable: 'CLAUDE_CODE_SUBAGENT_MODEL',
+      message: 'CLAUDE_CODE_SUBAGENT_MODEL is set; it ranks below the Agent model parameter (documented), so a sent alias still wins; its effect on a definition-supplied model is not established.' + caveat });
+  }
+  return warnings;
+}
+
+/** Fresh evaluation of one role against the installed definition (D-01, D-02, D-04). */
+function fresh(role, configured, effective, installed) {
+  const fields = [], diagnostics = [], warnings = [], requested = {}, parameters = {};
+  const inst = { model: installed?.model ?? null, effort: installed?.effort ?? null, max_turns: positive(installed?.max_turns) ? installed.max_turns : null };
+  const row = (field, value, via, status) => fields.push({ field, configured: configured?.[field] ?? null, effective: effective?.[field] ?? null,
+    installed: inst[field], value, via, status });
+  const block = (field, code, message) => { diagnostics.push({ code, severity: 'error', field, message }); row(field, null, null, STATUS.blocked); };
+
+  const model = effective?.model ?? null;
+  if (typeof model === 'string' && SENDABLE_MODEL_ALIASES.includes(model)) {
+    requested.model = { value: model, via: 'parameter' }; parameters.model = model; row('model', model, 'parameter', STATUS.parameter);
+  } else if (typeof model === 'string' && inst.model === model) {
+    requested.model = { value: model, via: 'definition' }; row('model', model, 'definition', STATUS.definition);
+  } else if (model === 'inherit') {
+    block('model', 'model.inherit-not-declared', 'kordrun:' + role + ' model is configured as inherit, which cannot be sent as an Agent parameter, and the installed definition declares ' +
+      shown(inst.model) + ' instead of inherit; sendable aliases: ' + ALIASES + '.');
+  } else {
+    block('model', 'model.not-sendable', 'kordrun:' + role + ' model ' + shown(model) + ' (configured ' + shown(configured?.model) + ') cannot be sent as an Agent parameter and the installed definition declares ' +
+      shown(inst.model) + '; configure one of the sendable aliases (' + ALIASES + ') or install a definition that declares exactly ' + shown(model) + '.');
+  }
+
+  const effort = effective?.effort ?? null;
+  if (typeof effort === 'string' && EFFORT_LEVELS.includes(effort)) {
+    requested.effort = { value: effort, via: 'parameter' }; parameters.effort = effort; row('effort', effort, 'parameter', STATUS.parameter);
+  } else block('effort', 'effort.invalid', 'kordrun:' + role + ' effort ' + shown(effort) + ' is not one of ' + EFFORT_LEVELS.join(', ') + '.');
+
+  const cap = effective?.max_turns ?? null, have = inst.max_turns;
+  if (!positive(cap)) block('max_turns', 'max_turns.invalid', 'kordrun:' + role + ' max_turns ' + shown(cap) + ' is not a positive integer.');
+  else if (have === null) {
+    const raw = installed?.max_turns_raw ?? installed?.max_turns ?? null;
+    block('max_turns', 'max_turns.unverifiable', 'kordrun:' + role + ' installed definition maxTurns ' + shown(raw) + ' is missing or not a positive integer, so the configured max_turns ' + cap +
+      ' cannot be shown to apply; the cap is supplied only by the installed definition.');
+  } else if (have > cap) {
+    block('max_turns', 'max_turns.installed-higher', 'kordrun:' + role + ' installed definition maxTurns ' + have + ' is higher than the configured max_turns ' + cap +
+      '; the cap is supplied only by the installed definition and cannot be lowered by a parameter.');
+  } else {
+    requested.max_turns = { value: have, via: 'definition' };
+    if (have < cap) {
+      warnings.push({ code: 'max_turns.installed-lower', configured: cap, in_effect: have });
+      diagnostics.push({ code: 'max_turns.installed-lower', severity: 'warning', field: 'max_turns',
+        message: 'kordrun:' + role + ' installed definition maxTurns ' + have + ' is lower than the configured max_turns ' + cap + '; the cap in effect per run is ' + have + '.' });
+      row('max_turns', have, 'definition', STATUS.lower);
+    } else row('max_turns', have, 'definition', STATUS.definition);
+  }
+  const blocked = diagnostics.some(item => item.severity === 'error');
+  return { blocked, fields, diagnostics, warnings, requested: blocked ? null : requested, parameters: blocked ? {} : parameters, installed: inst };
+}
+
+const sameSetting = (a, b) => a?.value === b?.value && a?.via === b?.via;
+
+/**
+ * Pure decision for one kordrun:<role> dispatch. No environment, no clock.
+ * role: bare role name. configured/effective: the latest resolution's configured_profiles[role] and
+ * effective.profiles.effective[role], or null for an unconfigured task. installed: { model, effort, max_turns:int|null, max_turns_raw? }.
+ * anchor: the worker's most recent new/replacement dispatch { dispatch_id, sequence, profile_evidence|null, legacy_profile|null } or null.
+ * reuseContext: { worker: { role, runtime_id, active, outcome, runtime_session_id }|null, follow_up_id, session_id, context_mode,
+ *   config_record: latest config-resolution sequence|null, first_config_record: first config-resolution sequence|null }.
+ */
+export function evaluateProfile({ role, configured = null, effective = null, installed = null, anchor = null, reuseContext = {} } = {}) {
+  const context = reuseContext ?? {};
+  const worker = context.worker ?? null;
+  const unconfigured = effective === null || effective === undefined;
+  const base = { decision: null, mode: null, call: null, runtime_id: null, fields: [], diagnostics: [], agent_parameters: {}, profile_evidence: null,
+    fresh_agent_parameters: null, fresh_profile_evidence: null, reason: null, profile_change: null };
+
+  // Existing reuse rules (apply to configured and unconfigured tasks alike).
+  let reuseRefusal = null;
+  if (worker) {
+    if (!worker.runtime_id) reuseRefusal = NO_TARGET;
+    else if (context.follow_up_id) {
+      if (worker.runtime_session_id ? worker.runtime_session_id !== context.session_id : context.context_mode === 'reconstructed') reuseRefusal = CROSS_SESSION;
+    }
+  }
+
+  if (unconfigured) {
+    if (!worker) return { ...base, decision: 'dispatch', mode: 'new', call: 'agent' };
+    if (reuseRefusal) return { ...base, decision: 'replacement-required', mode: 'replacement', call: 'agent', reason: reuseRefusal };
+    return { ...base, decision: 'resume', mode: 'resume', call: 'send-message', runtime_id: worker.runtime_id };
+  }
+
+  const f = fresh(role, configured, effective, installed);
+  const result = { ...base, fields: f.fields, diagnostics: f.diagnostics };
+  if (f.blocked) return { ...result, decision: 'blocked' };
+  const fragment = (overrides = {}) => ({
+    schema: 1, role, config_record: context.config_record ?? null,
+    configured: triple(configured), effective: triple(effective), installed: { model: f.installed.model, effort: f.installed.effort, max_turns: f.installed.max_turns },
+    requested: structuredClone(f.requested), in_effect_from: null, in_effect: null, warnings: structuredClone(f.warnings), profile_change: null, ...overrides,
+  });
+  if (!worker) {
+    return { ...result, decision: 'dispatch', mode: 'new', call: 'agent', agent_parameters: { ...f.parameters }, profile_evidence: fragment() };
+  }
+  const replacement = (reason, change = null) => {
+    const evidence = fragment({ profile_change: change });
+    return { ...result, decision: 'replacement-required', mode: 'replacement', call: 'agent', reason, profile_change: change,
+      agent_parameters: { ...f.parameters }, profile_evidence: evidence, fresh_agent_parameters: { ...f.parameters }, fresh_profile_evidence: structuredClone(evidence) };
+  };
+  if (reuseRefusal) return replacement(reuseRefusal);
+  const recorded = anchor?.profile_evidence ?? null;
+  if (!anchor || !recorded) {
+    const name = anchor?.dispatch_id ?? 'the previous dispatch';
+    const first = context.first_config_record ?? null;
+    if (anchor && first !== null && anchor.sequence < first) {
+      return replacement(name + ' was dispatched before configuration was adopted (record ' + first + '); the settings in effect cannot be shown to honor the profile');
+    }
+    return replacement(name + ' is a legacy dispatch record without profile_evidence; the settings in effect were not recorded');
+  }
+  const previous = recorded.requested ?? recorded.in_effect ?? {};
+  const change = PROFILE_FIELDS.filter(field => !sameSetting(previous[field], f.requested[field]))
+    .map(field => ({ field, from: previous[field]?.value ?? null, to: f.requested[field]?.value ?? null }));
+  if (change.length) {
+    const records = recorded.config_record === context.config_record ? 'config record ' + context.config_record : 'config record ' + recorded.config_record + '→' + context.config_record;
+    const text = change.map(item => (item.field === 'max_turns' ? 'installed maxTurns' : item.field) + ' ' + String(item.from ?? 'none') + '→' + String(item.to ?? 'none')).join(', ');
+    return replacement('profile changed since ' + anchor.dispatch_id + ' (' + records + '): ' + text + '; a resume cannot change settings', change);
+  }
+  return { ...result, decision: 'resume', mode: 'resume', call: 'send-message', runtime_id: worker.runtime_id,
+    profile_evidence: fragment({ requested: null, in_effect_from: anchor.dispatch_id, in_effect: structuredClone(recorded.requested) }),
+    fresh_agent_parameters: { ...f.parameters }, fresh_profile_evidence: fragment() };
+}
+
+/** Anchor and reuse context for one worker, from the workerState(records) shape exported by task-record.mjs. */
+export function evaluationInput(state, workerId) {
+  const workers = state?.workers ?? {};
+  const entry = Object.hasOwn(workers, workerId) ? workers[workerId] : null;
+  const reuse = state?.reuse_context ?? {};
+  return {
+    anchor: entry?.anchor ?? null,
+    reuseContext: {
+      worker: entry ? { role: entry.role, runtime_id: entry.runtime_id ?? null, active: Boolean(entry.active), outcome: entry.outcome ?? null, runtime_session_id: entry.runtime_session_id ?? null } : null,
+      follow_up_id: reuse.follow_up_id ?? null, session_id: reuse.session_id ?? null, context_mode: reuse.context_mode ?? null,
+      config_record: state?.latest_config_record ?? null, first_config_record: state?.config_records?.[0] ?? null,
+    },
+  };
+}
+
+const USAGE = 'dispatch-profile <task-dir> --role <role|kordrun:role> --worker <worker-id>';
+const invalid = (code, message) => ({ output: { kind: 'kordrun-diagnostics', diagnostics: [{ code, pointer: '', message }] }, exitCode: 2 });
+const precondition = (code, message, details = {}) => ({ output: { kind: 'kordrun-precondition', code, message, details }, exitCode: 3 });
+const workerPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+/**
+ * CLI: dispatch-profile. deps: { root, taskConfiguration(root, taskPath), readTaskRecords(taskPath, {tasksRoot}), workerState(records),
+ * installedProfiles: { <role>: {...} }, env }. Returns { output, exitCode }: 0 dispatch/resume/replacement-required, 1 blocked,
+ * 2 invalid input, 3 precondition (taskConfiguration throws F7 preconditions; the caller maps them to exit 3).
+ */
+export async function dispatchProfileMain(args, deps) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { role: { type: 'string' }, worker: { type: 'string' } } });
+  } catch (error) { return invalid('usage', String(error.message).split(/\r?\n/)[0] + '; usage: ' + USAGE); }
+  const { values, positionals } = parsed;
+  if (positionals.length !== 1 || !values.role || !values.worker) return invalid('usage', 'usage: ' + USAGE);
+  const role = values.role.startsWith('kordrun:') ? values.role.slice('kordrun:'.length) : values.role;
+  if (!PROFILE_ROLES.includes(role)) return invalid('usage.role', 'unknown role ' + JSON.stringify(values.role.slice(0, 80)) + '; use one of ' + PROFILE_ROLES.join(', ') + ' (optionally prefixed kordrun:)');
+  if (!workerPattern.test(values.worker)) return invalid('usage.worker', 'invalid worker ID ' + JSON.stringify(values.worker.slice(0, 80)));
+  const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
+  const configuration = deps.taskConfiguration(deps.root, taskPath);
+  if (configuration.configured && configuration.state === 'changed-unresolved') {
+    return precondition('config-changed-unresolved', 'configuration changed since the last resolution; run runtime resume ' + taskPath + ' first',
+      { changed_sources: [...(configuration.changed_sources ?? [])] });
+  }
+  let state;
+  try { state = deps.workerState(deps.readTaskRecords(taskPath, { tasksRoot: configuration.tasksRoot })); } catch (error) {
+    const message = 'task records failed verification: ' + String(error?.message ?? error).split(/\r?\n/)[0];
+    if (typeof deps.preconditionError === 'function') throw deps.preconditionError('task-invalid', message);
+    return precondition('task-invalid', message);
+  }
+  const { anchor, reuseContext } = evaluationInput(state, values.worker);
+  const worker = reuseContext.worker;
+  if (worker && worker.role !== 'kordrun:' + role) return invalid('worker.role', 'worker ' + values.worker + ' holds role ' + worker.role + '; a worker must retain its role');
+  if (worker?.active) return invalid('worker.active', 'worker ' + values.worker + ' has an active dispatch; record its result first');
+  let evaluation;
+  if (configuration.configured) {
+    const latest = configuration.latest?.resolution ?? {};
+    evaluation = evaluateProfile({ role, configured: latest.configured_profiles?.[role] ?? null, effective: latest.effective?.profiles?.effective?.[role] ?? {},
+      installed: deps.installedProfiles?.[role] ?? null, anchor, reuseContext });
+  } else evaluation = evaluateProfile({ role, configured: null, effective: null, installed: null, anchor, reuseContext });
+  const latest = configuration.configured ? configuration.latest : null;
+  const output = {
+    kind: 'kordrun-dispatch-profile', schema: 1, configured: Boolean(configuration.configured),
+    task: taskPath, role, agent_type: 'kordrun:' + role, worker_id: values.worker,
+    decision: evaluation.decision, mode: evaluation.mode, call: evaluation.call, runtime_id: evaluation.runtime_id,
+    agent_parameters: evaluation.agent_parameters, profile_evidence: evaluation.profile_evidence,
+    fresh_agent_parameters: evaluation.fresh_agent_parameters, fresh_profile_evidence: evaluation.fresh_profile_evidence,
+    reason: evaluation.reason, profile_change: evaluation.profile_change,
+    config_record: latest ? { sequence: latest.sequence, resolution_path: latest.resolution_path, evidence_sha256: latest.evidence_sha256 } : null,
+    fields: evaluation.fields,
+    diagnostics: [...evaluation.diagnostics, ...environmentWarnings(deps.env ?? {})],
+  };
+  return { output, exitCode: evaluation.decision === 'blocked' ? 1 : 0 };
+}

@@ -61,6 +61,9 @@ export function createProject(t, { config = defaultConfig(), remoteName = 'upstr
   mkdirSync(tmp);
   const env = { ...isolatedGitEnv(dir), DAYFLOW_REQUIRE_OVERRIDES: '1', TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   delete env.DAYFLOW_AUDIT_HOME;
+  // Runtime overrides of the agent model/effort in the caller's environment would add env.* warnings to dispatch-profile output;
+  // the explicit env-warning test injects them itself.
+  for (const name of ['CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE']) delete env[name];
   const remote = join(dir, name + '-remote.git');
   const root = join(dir, name);
   const gitRaw = (cwd, ...args) => {
