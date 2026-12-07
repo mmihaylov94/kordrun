@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 15,
+  "recorded_at": "2026-12-07T08:41:49.061Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D007",
+    "outcome": "completed",
+    "result_path": "agents/007-test-writer-resume-result.md",
+    "runtime_id": "a045273d0a08e99b7"
+  },
+  "evidence": {
+    "path": "agents/007-test-writer-resume-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "86571c14ea260407d2833bb3a2267d4bbdbb0ab7881b6a60ab08ec4696f6b7df"
+  }
+}

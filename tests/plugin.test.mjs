@@ -14,6 +14,7 @@ import { exportReport, followUpWindow } from '../tools/workflow/audit-report.mjs
 
 const source = fileURLToPath(new URL('../', import.meta.url));
 // Machine-local inputs from the caller's environment (both name families) never reach these in-process and child runs.
+delete process.env.CLAUDE_CONFIG_DIR;
 for (const name of ['DAYFLOW_AUDIT_HOME','KORDRUN_AUDIT_HOME','DAYFLOW_COLLECTOR_HOME','KORDRUN_COLLECTOR_HOME','DAYFLOW_CLAUDE_BIN','KORDRUN_CLAUDE_EXECUTABLE','KORDRUN_MACHINE_FILE']) delete process.env[name];
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'kordrun-plugin-'));
@@ -43,16 +44,18 @@ function cli(runtime,root,args,env={}) {
 test('artifact is deterministic, includes portable components and has no audit/service payload',t=>{
   const dir=fixture(t),a=buildPlugin({output:join(dir,'a')}),b=buildPlugin({output:join(dir,'b')});
   assert.equal(a.digest,b.digest);const meta=verifyPlugin(a.destination);
+  assert.equal(a.source_hash,a.digest);assert.equal(a.file_count,Object.keys(meta.files).length+1);assert.equal(meta.source_hash,a.source_hash);assert.equal(meta.schema_version,2);
   for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','skills/follow-up/SKILL.md','docs/FOLLOW_UP.md','docs/OUTCOMES.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs','tools/workflow/dispatch-profile.mjs']) assert.ok(meta.files[name],name+' ships in the artifact');
   for(const name of Object.keys(meta.files)) assert.doesNotMatch(name,/(?:docs\/tasks|collector|\.env|settings\.local|\.git\/)/);
   for(const name of ['tools/workflow/config-loader.mjs','tools/workflow/config-schema.mjs','tools/workflow/config-json.mjs','tools/workflow/project-context.mjs','tools/workflow/config-defaults.v1.json','docs/workflow-config/project-config.v1.schema.json','package.json']) assert.ok(meta.files[name],name+' ships with the loader');
   assert.equal(Object.keys(meta.files).some(name=>/kordrun\.config\.json$/.test(name)),false);
   assert.deepEqual(JSON.parse(readFileSync(join(a.destination,'package.json'),'utf8')),{name:'kordrun',version:JSON.parse(readFileSync(join(source,'package.json'),'utf8')).version,private:true});
   const home=join(dir,'Claude home');mkdirSync(home);writeFileSync(join(home,'settings.json'),'{"foreign":true}');
-  const installed=installPlugin(a.destination,home);assert.equal(installed.unchanged,false);
-  assert.equal(installPlugin(a.destination,home).unchanged,true);
+  const installed=installPlugin(a.destination,home,{configHomeSource:'flag'});assert.equal(installed.unchanged,false);
+  assert.equal(installed.source_hash,a.source_hash);assert.equal(installed.version,a.version);assert.equal(installed.config_home_source,'flag');assert.deepEqual(installed.leftover_staging,[]);
+  assert.equal(installPlugin(a.destination,home,{configHomeSource:'flag'}).unchanged,true);
   assert.equal(readFileSync(join(home,'settings.json'),'utf8'),'{"foreign":true}');
-  writeFileSync(join(installed.target,'extra.md'),'foreign');assert.throws(()=>installPlugin(a.destination,home),/unowned/);
+  writeFileSync(join(installed.target,'docs/extra.md'),'foreign');assert.throws(()=>installPlugin(a.destination,home,{configHomeSource:'flag'}),error=>error.reason==='unowned-files'&&error.message.includes('skills/kordrun'));
 });
 
 test('artifact identity ignores checkout CRLF differences and installer refuses foreign folders',t=>{
@@ -67,7 +70,7 @@ test('artifact identity ignores checkout CRLF differences and installer refuses 
  writeFileSync(join(copy,'package.json'),crlf('package.json'));
  assert.equal(buildPlugin({root:copy,output:join(dir,'copy')}).digest,buildPlugin({output:join(dir,'original')}).digest);
  const home=join(dir,'home');mkdirSync(join(home,'skills/kordrun'),{recursive:true});writeFileSync(join(home,'skills/kordrun/keep.md'),'keep');
- const artifact=buildPlugin({output:join(dir,'other')});assert.throws(()=>installPlugin(artifact.destination,home));
+ const artifact=buildPlugin({output:join(dir,'other')});assert.throws(()=>installPlugin(artifact.destination,home),error=>error.reason==='not-managed'&&error.message.includes('skills/kordrun'));
  assert.equal(readFileSync(join(home,'skills/kordrun/keep.md'),'utf8'),'keep');
 });
 
@@ -81,7 +84,7 @@ test('installed launcher works in a different repository with no copied workflow
  assert.equal(Object.hasOwn(started,'root'),false,'runtime start output no longer prints the absolute root');
  assert.deepEqual(task.launch_arguments,{slug:'example',workflow:null,branch:null,base:null});assert.equal(Object.hasOwn(task,'configuration'),false);
  assert.equal(task.default_branch,'trunk');assert.equal(task.base_ref,'origin/trunk');assert.match(task.branch,/^feat\//);
- assert.equal(task.runtime,'kordrun-bootstrap-v1');assert.equal(task.runtime_artifact.source_hash,artifact.digest);assert.equal(existsSync(join(install.target,'docs/tasks')),false);
+ assert.equal(task.runtime,'kordrun-bootstrap-v1');assert.equal(task.runtime_artifact.source_hash,artifact.source_hash);assert.equal(task.runtime_artifact.version,artifact.version);assert.equal(existsSync(join(install.target,'docs/tasks')),false);
  assert.equal(existsSync(join(root,'.claude')),false);
  result=cli(runtime,root,['bind',started.taskPath,'--session','test-session']);assert.equal(result.status,0,result.stderr);
  const hook=spawnSync(process.execPath,[runtime,'hook'],{cwd:root,input:JSON.stringify({hook_event_name:'SubagentStart',cwd:root,session_id:'test-session',agent_id:'installed-worker',agent_type:'kordrun:planner'}),encoding:'utf8',env:{...process.env,DAYFLOW_REQUIRE_OVERRIDES:'1'}});

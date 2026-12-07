@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "sequence": 40,
+  "recorded_at": "2026-12-07T10:01:55.739Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "live-acceptance",
+    "next_action": "Launch S1 (/kordrun:bug, terminal print mode) in the unconfigured project with the candidate loaded by --plugin-dir.",
+    "open_items": [
+      "S1, S1R, S2 terminal recovery runs",
+      "VS Code owner action (AC-21) and skills-dir terminal run (AC-26)",
+      "Cleanup and before/after comparison",
+      "Docs placeholders, final outcome, delivery, hosted CI"
+    ],
+    "summary": "Freeze checkpoint commit d623011 (local, C-06). L1: candidate built from a fresh clone of d623011: version 0.2.0-dev.0.d2f83c14b7b2, source_hash d2f83c14b7b2c26b5ebe229323c4ea93d70a4effb82000a1e27544a451bfbd86, 42 files, install_record_sha256 333c1e68559ebc2e86baef3b86e0f53b6bb937320182f6af1ff22fbe8aadad85. L2 (AC-12): CRLF-forced Windows clone and WSL Ubuntu Node 22.23.5 clone build the same source_hash and install record; the Windows-built candidate verifies and installs in WSL (flag, repeat unchanged, CLAUDE_CONFIG_DIR). L5 (AC-14): installed into the isolated home by flag (repeat unchanged) and a second home by CLAUDE_CONFIG_DIR; claude 2.1.337 plugin list shows one kordrun@skills-dir at the candidate version in each. L6 (AC-28): installed runtime prepare and start succeed in the configured throwaway clone (feature/ branch, work/tasks, config resolution recorded, no blocked roles)."
+  },
+  "evidence": null
+}

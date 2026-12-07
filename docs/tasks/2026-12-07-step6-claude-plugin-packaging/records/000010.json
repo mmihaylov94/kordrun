@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 10,
+  "recorded_at": "2026-12-07T08:27:27.893Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D006",
+    "worker_id": "W-docs",
+    "mode": "new",
+    "role": "kordrun:docs-updater",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D003"
+    ],
+    "ownership": [
+      "plugin/README.md"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/006-docs-pass1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/006-docs-pass1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "931c56d506a4eba24e76e616bfcbef0a2e31494aefa7e8593c6aea62ced3f0aa"
+  }
+}

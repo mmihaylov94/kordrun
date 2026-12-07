@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 46,
+  "recorded_at": "2026-12-07T10:40:17.469Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D020",
+    "outcome": "completed",
+    "result_path": "agents/020-reviewer-docs-closure-result.md",
+    "runtime_id": "add8de6ecdefaa134"
+  },
+  "evidence": {
+    "path": "agents/020-reviewer-docs-closure-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "729b080ac54434246a6c7090006114ceb73541ab600ab3fc344872a197925fc8"
+  }
+}

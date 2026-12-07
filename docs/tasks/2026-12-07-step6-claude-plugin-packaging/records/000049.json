@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "sequence": 49,
+  "recorded_at": "2026-12-07T11:33:14.202Z",
+  "event": {
+    "type": "delivery",
+    "state": "published",
+    "evidence_path": "evidence/014-publication.md",
+    "head_sha": "de17adc64c5839fab3fc28043589c8968c6e6247",
+    "pr_url": "https://github.com/mmihaylov94/kordrun/pull/11",
+    "open_items": [
+      "Required Linux and Windows checks on the audit closure head, head recheck and ready transition: observed in the pull request, not in a further commit",
+      "Merge: left to the owner"
+    ]
+  },
+  "evidence": {
+    "path": "evidence/014-publication.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "091050e00908d4eff45450e7dabb88a579788e860273b3d540bc17f245823cf5"
+  }
+}

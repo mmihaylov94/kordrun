@@ -17,7 +17,7 @@ commands but never execute them. Its dispatch-profile command evaluates configur
 before each kordrun: dispatch (fixture-tested only). The legacy start-task CLI, validator profiles, user-instruction override
 recording (runtime override), the machine-local file and the Kordrun names with DAYFLOW_* fallback are implemented with fixture
 tests in the step 5 closeout. Live Dayflow and Claude results are recorded in the roadmap checklist and the task audit, hosted CI
-results in the pull request; never assume them. The remaining plugin/service acceptance, installer packaging and live service upgrade belong to later work. Do not
+results in the pull request; never assume them. Plugin artifact build, verify and install by path are fixture-tested, with live acceptance in the roadmap step 6 checklist; automatic plugin upgrade and rollback, collector packaging and live service upgrade belong to later work. Do not
 describe inactive templates or untested platform support as operational.
 
 The definitions under templates/dayflow/.claude are inactive source material. Do not invoke them as

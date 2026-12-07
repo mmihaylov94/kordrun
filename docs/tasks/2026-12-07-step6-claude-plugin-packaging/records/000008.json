@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "sequence": 8,
+  "recorded_at": "2026-12-07T08:27:27.214Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D004",
+    "worker_id": "W-impl",
+    "mode": "new",
+    "role": "kordrun:implementer",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D003"
+    ],
+    "ownership": [
+      "scripts/plugin-package.mjs",
+      "package.json",
+      ".github/workflows/workflow-tools.yml"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/004-implementer-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/004-implementer-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "d36783b40811b036298d99ae72a786c43bb6d1a88eb83da2860bdcc192cd1e2f"
+  }
+}
