@@ -29,7 +29,7 @@ override <task-dir> --input <file> from its saved prompt before acting on it; a 
 with "committed locally; CI not run; not ready". Exit 3 not-configured means the task has no
 configuration: follow the instruction manually (local commit only means stop before any push or PR)
 and tell the user the runtime did not record it. Exit 3 task-locked means another Kordrun command
-is writing to the task: retry when it finishes, never act on the instruction unrecorded.
+is writing to the task: retry when it finishes, never act on the instruction unrecorded; never remove the lock yourself, and when the message says ownership cannot be checked, show it to the user and let the user confirm and remove the lock.
 Follow the shorter continuation sequence; a full planner/critic cycle is conditional, not routine.
 Resume actual worker IDs when available in this parent session, with compact changed-facts handoffs.
 Preserve independent review, required checks, exact prompt/result evidence and delivery gates.

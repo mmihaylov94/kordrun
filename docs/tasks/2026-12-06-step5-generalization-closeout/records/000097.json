@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 97,
+  "recorded_at": "2026-12-07T06:17:29.896Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D043",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/043-implementer-a-repair1-result.md",
+    "runtime_id": "ace882df8a2414fab"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/043-implementer-a-repair1-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "965a4fa68974f3855d10dc0b350b4e66499781f97a3472462b9f24f0c0f2cf90"
+  }
+}

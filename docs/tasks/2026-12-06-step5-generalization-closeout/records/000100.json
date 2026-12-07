@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 100,
+  "recorded_at": "2026-12-07T06:31:10.236Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D046",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/046-reviewer-repair1-result.md",
+    "runtime_id": "a2e96a86f60ceb697"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/046-reviewer-repair1-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "85dcf1c7851f59d9a8144af9fb34bbb63c885fc1d8b0d8dd27fc9eeab168e192"
+  }
+}

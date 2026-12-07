@@ -37,7 +37,7 @@ run runtime override <task-dir> --input <file>. Exit 1 means the configuration r
 user and keep the configured value. Exit 3 not-configured means the task has no configuration: follow
 the instruction manually (local commit only means stop before any push or PR) and tell the user the
 runtime did not record it. Exit 3 task-locked means another Kordrun command is writing to the
-task: retry when it finishes, never act on the instruction unrecorded. Raise its blocked_roles like start's. A local-commit task ends at
+task: retry when it finishes, never act on the instruction unrecorded; never remove the lock yourself, and when the message says ownership cannot be checked, show it to the user and let the user confirm and remove the lock. Raise its blocked_roles like start's. A local-commit task ends at
 its local commit with "committed locally; CI not run; not ready" (no push, PR, CI or ready).
 Use the packaged commit, test and ci skill files under ${CLAUDE_PLUGIN_ROOT}/skills/ as supporting
 guidance when their stage is reached. They are instructions, not automatically granted permissions.

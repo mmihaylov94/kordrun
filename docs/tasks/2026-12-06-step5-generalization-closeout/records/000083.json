@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "sequence": 83,
+  "recorded_at": "2026-12-07T05:34:38.929Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D038",
+    "worker_id": "W-impl-a",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "ace882df8a2414fab",
+    "profile": null,
+    "phase": "implement",
+    "group": "G17",
+    "dependencies": [],
+    "ownership": [
+      "tools/workflow/task-record.mjs",
+      "tools/workflow/plugin-runtime.mjs"
+    ],
+    "snapshot": "bbde9830c5b70a3b594f43d45c51a24554ad9f82155b65157abdb803a646b824",
+    "prompt_path": "follow-ups/F001/agents/038-implementer-a-lock-prompt.md",
+    "reason": "F001: lock takeover by process space, no age takeover, redacted lock diagnostics (R3-2, R3-3)"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/038-implementer-a-lock-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "94cf81179cb838a869c8cf53ee78805930850b9e24c04bad91918979d374e3c4"
+  }
+}

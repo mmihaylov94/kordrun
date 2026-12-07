@@ -2,9 +2,9 @@
 // Advisory task records. These observations do not grant publication or certify runtime/CI state.
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { hostname, uptime } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { evaluateProfile, evaluationInput, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
@@ -20,7 +20,6 @@ const ADDITIVE_POINTERS = new Set(['/task/extra_verification']);
 export const LOCAL_COMMIT_ONLY = 'local-commit task: only local-complete delivery is allowed';
 export const OVERRIDE_EVIDENCE_CHANGED = 'ERR_KORDRUN_OVERRIDE_EVIDENCE_CHANGED';
 export const TASK_LOCKED = 'ERR_KORDRUN_TASK_LOCKED';
-export const STALE_LOCK_MINUTES = 10;
 const CONFIG_KIND = 'kordrun-config-resolution';
 const MAX_RESOLUTIONS = 999;
 const resolutionPath = ordinal => 'config/' + String(ordinal).padStart(3, '0') + '-resolution.json';
@@ -893,78 +892,207 @@ export function appliedTaskOverrides(records) {
 /**
  * The task's write lock (SF-1). It lives in git's per-worktree directory, never in the working tree: git never tracks it,
  * so it cannot be committed, shown by git status, fingerprinted, reported or read as task evidence. One worktree holds one
- * physical copy of the task directory, which is exactly what concurrent writers share.
+ * physical copy of the task directory, which is exactly what concurrent writers share. Messages never print this path; they
+ * name the lock by its label `<git-dir>/kordrun/locks/<name>.lock` (lockLocation).
  */
 export function taskWriteLockPath(root, taskPath) {
-  const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  return join(resolve(root, gitDir), 'kordrun', 'locks', digest(taskPath).slice(0, 24) + '.lock');
+  return lockLocation(root, taskPath).lock;
+}
+const LOCK_KIND = 'kordrun-task-write-lock';
+const LOCK_SCHEMA = 2;
+const BOOT_TOLERANCE_SECONDS = 120;
+const PID_NAMESPACE = /^pid:\[\d+\]$/;
+/**
+ * The lock path, its label for messages (`<git-dir>/kordrun/locks/<name>.lock`, <name> the 24-hex digest of the task path,
+ * never a machine value) and a redactor that replaces every form of the git directory (native, forward-slash, realpath and
+ * the raw `git rev-parse --git-dir` output when absolute) with `<git-dir>`. A linked worktree's git directory is outside its
+ * checkout, so scrubbing the checkout root alone would miss it.
+ */
+function lockLocation(root, taskPath) {
+  const raw = execFileSync('git', ['rev-parse', '--git-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const gitDir = resolve(root, raw);
+  const name = digest(taskPath).slice(0, 24) + '.lock';
+  const forms = new Set([gitDir]);
+  if (isAbsolute(raw)) forms.add(raw);
+  for (const real of [realpathSync, realpathSync.native]) { try { forms.add(real(gitDir)); } catch { /* not resolvable: the other forms remain */ } }
+  for (const form of [...forms]) forms.add(form.replaceAll('\\', '/'));
+  const ordered = [...forms].filter(form => form.length > 1).sort((a, b) => b.length - a.length);
+  const clean = value => { let result = value; for (const form of ordered) result = result.split(form).join('<git-dir>'); return result; };
+  const redact = error => {
+    if (error && typeof error === 'object') for (const key of ['message', 'path', 'dest']) if (typeof error[key] === 'string') error[key] = clean(error[key]);
+    return error;
+  };
+  return { lock: join(gitDir, 'kordrun', 'locks', name), label: '<git-dir>/kordrun/locks/' + name, redact };
+}
+/**
+ * The caller's process space (F-D1), recorded in the lock so a later writer can tell whether its PID check answers for the
+ * owner. linux: the kernel boot ID and the PID namespace (they differ between WSL distributions, containers, boots and
+ * Windows); win32 and darwin: the host and the boot instant in seconds; null where neither is available, and on other
+ * platforms. A null space never allows a takeover.
+ */
+export function lockProcessSpace() {
+  const platform = process.platform, host = hostname();
+  if (platform === 'linux') {
+    let bootId, pidNamespace;
+    try {
+      bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      pidNamespace = readlinkSync('/proc/self/ns/pid');
+    } catch { return null; }
+    if (!bootId || typeof pidNamespace !== 'string' || !PID_NAMESPACE.test(pidNamespace)) return null;
+    return { platform, host, boot_id: bootId, pid_namespace: pidNamespace };
+  }
+  if (platform === 'win32' || platform === 'darwin') {
+    const bootedAt = Math.round(Date.now() / 1000 - uptime());
+    return Number.isSafeInteger(bootedAt) ? { platform, host, booted_at: bootedAt } : null;
+  }
+  return null;
+}
+/**
+ * Whether two process spaces are the same, so that a PID check by one answers for the other. Both must be objects with
+ * equal platform and host; linux also needs equal boot_id and pid_namespace; win32 and darwin need booted_at values (finite
+ * integers) at most 120 s apart. Anything else, including other platforms, is not the same space.
+ */
+export function sameProcessSpace(a, b) {
+  if (!object(a) || !object(b) || typeof a.platform !== 'string' || a.platform !== b.platform || typeof a.host !== 'string' || a.host !== b.host) return false;
+  if (a.platform === 'linux') {
+    return typeof a.boot_id === 'string' && a.boot_id.length > 0 && a.boot_id === b.boot_id &&
+      typeof a.pid_namespace === 'string' && PID_NAMESPACE.test(a.pid_namespace) && a.pid_namespace === b.pid_namespace;
+  }
+  if (a.platform === 'win32' || a.platform === 'darwin') {
+    return Number.isSafeInteger(a.booted_at) && Number.isSafeInteger(b.booted_at) && Math.abs(a.booted_at - b.booted_at) <= BOOT_TOLERANCE_SECONDS;
+  }
+  return false;
 }
 const createLock = (lock, content) => {
   try { writeFileSync(lock, content, { encoding: 'utf8', flag: 'wx' }); return true; } catch (error) { if (error.code === 'EEXIST') return false; throw error; }
 };
-/** The lock as found: { text, info (parsed or null), ageMs }, or null when it is gone. A link or directory is refused. */
-function readLock(lock) {
+const lockPid = info => (object(info) && Number.isSafeInteger(info.pid) && info.pid > 0 ? info.pid : null);
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+/**
+ * The task-locked refusal (F-D4). It names the task, the holder (PID and created_at when the record gives them), says
+ * nothing was changed, gives the reason when the holder is not confirmed alive, and the recovery. The lock is named only by
+ * its label: never a host name, the absolute lock path, the git directory or the checkout root.
+ */
+function lockedError(taskPath, label, info, reason) {
+  const pid = lockPid(info);
+  const since = pid !== null && typeof info.created_at === 'string' && ISO_INSTANT.test(info.created_at) ? ' since ' + info.created_at : '';
+  const holder = pid !== null ? 'process ' + pid + since : 'an unidentified process';
+  const message = 'Another Kordrun command ' + (reason ? 'may be' : 'is') + ' writing to task ' + taskPath + ' (write lock held by ' + holder +
+    '); nothing was changed.' + (reason ? ' This command cannot check that holder: ' + reason + '.' : '') +
+    ' Retry when it has finished. If you are sure no Kordrun command is running on this task in any environment that shares this checkout' +
+    ' (another terminal, WSL distribution, container or machine), remove ' + label + ' (and ' + label + '.takeover if it exists) and retry;' +
+    ' <git-dir> is the output of git rev-parse --git-dir.';
+  return Object.assign(new Error(message), { code: TASK_LOCKED, lock: label });
+}
+/**
+ * The lock as found: { text, info (an object or null) }, or null when it is gone. A lock path that is not a small regular
+ * file (a link, a directory, too big) or that cannot be read is an invalid lock file: task-locked, never taken over.
+ */
+function readLock(lock, label, taskPath) {
   let stat;
   try { stat = lstatSync(lock); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  if (!stat.isFile() || stat.size > 4096) throw new Error('The task write lock ' + lock + ' is not a small regular file; inspect and remove it.');
+  if (!stat.isFile() || stat.size > 4096) throw lockedError(taskPath, label, null, 'the lock path is not a small regular file (an invalid lock file)');
   let text;
-  try { text = readFileSync(lock, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  try { text = readFileSync(lock, 'utf8'); } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw lockedError(taskPath, label, null, 'the lock file cannot be read (an invalid lock file)');
+  }
   let info = null;
-  try { info = JSON.parse(text); } catch { /* killed between create and write: only the age rule applies */ }
-  return { text, info: object(info) ? info : null, ageMs: Date.now() - stat.mtimeMs };
+  try { info = JSON.parse(text); } catch { /* malformed or partly written: never reclaimed */ }
+  return { text, info: object(info) ? info : null };
 }
-const processAlive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 /**
- * A lock is stale only when (a) it was written on this host and its process is no longer running, or (b) it is older than
- * STALE_LOCK_MINUTES: a holder writes one evidence file, at most two records and the views, which takes well under a second.
+ * The decision for an existing lock (F-D1 to F-D3), using no file age: { stale: true } only when the record is schema 2
+ * with a process space equal to the caller's and process.kill(pid, 0) reports ESRCH; { alive: true } on success or EPERM;
+ * otherwise { reason } (malformed or older record, unknown own space, another space, or an inconclusive check).
  */
-function staleReason(held) {
-  const { info } = held;
-  if (info && info.host === hostname() && Number.isSafeInteger(info.pid) && info.pid > 0 && !processAlive(info.pid)) {
-    return 'its process ' + info.pid + ' is no longer running on this host';
+function judgeLock(info) {
+  if (info === null) return { reason: 'the lock record is not a JSON object (it may be malformed or partly written)' };
+  if (info.kind !== LOCK_KIND || info.schema_version !== LOCK_SCHEMA || !object(info.process_space) || lockPid(info) === null) {
+    return { reason: 'the lock record does not identify its process space (an older or malformed lock record)' };
   }
-  if (held.ageMs > STALE_LOCK_MINUTES * 60 * 1000) return 'it is older than ' + STALE_LOCK_MINUTES + ' minutes';
-  return null;
-}
-/** Atomically move the stale lock away; if another writer replaced it meanwhile, put that lock back and give up. */
-function takeOverLock(lock, staleText) {
-  const moved = lock + '.stale-' + randomUUID();
-  try { renameSync(lock, moved); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-  if (readFileSync(moved, 'utf8') !== staleText) {
-    try { linkSync(moved, lock); unlinkSync(moved); } catch { /* a newer lock exists; the moved one stays for inspection */ }
-    return false;
+  const own = lockProcessSpace();
+  if (own === null) return { reason: 'this command cannot identify its own process space on this platform' };
+  if (!sameProcessSpace(own, info.process_space)) {
+    return { reason: 'it ran in another process space (another OS, WSL distribution, container, machine or boot), where this command cannot check its process' };
   }
-  unlinkSync(moved);
-  return true;
+  try { process.kill(info.pid, 0); return { alive: true }; } catch (error) {
+    if (error?.code === 'ESRCH') return { stale: true };
+    if (error?.code === 'EPERM') return { alive: true };
+    return { reason: 'its process could not be checked' + (typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code) ? ' (' + error.code + ')' : '') };
+  }
 }
-function lockedError(taskPath, lock, held) {
-  const holder = held?.info && Number.isSafeInteger(held.info.pid)
-    ? 'process ' + held.info.pid + (typeof held.info.created_at === 'string' ? ' since ' + held.info.created_at : '') : 'an unidentified process';
-  return Object.assign(new Error('Another Kordrun command is writing to task ' + taskPath + ' (write lock held by ' + holder + '); nothing was changed. ' +
-    'Retry when it has finished. If no Kordrun command is running on this task, the lock is stale: it is taken over automatically once its process ' +
-    'has exited on this host or after ' + STALE_LOCK_MINUTES + ' minutes, or remove ' + lock + ' yourself.'), { code: TASK_LOCKED, lock });
+const CHANGED_WHILE_CHECKING = 'the lock changed while this command was checking it';
+const CLAIM_KIND = 'kordrun-task-write-lock-takeover';
+/** The current bytes of a regular lock file, or null when it is absent or not a regular file. */
+function currentLockText(lock) {
+  let stat;
+  try { stat = lstatSync(lock); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (!stat.isFile() || stat.size > 4096) return null;
+  try { return readFileSync(lock, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+/** Refuse after the lock could not be created: re-read it and report its holder (never taken over at this point). */
+function refuseExisting(lock, label, taskPath) {
+  const again = readLock(lock, label, taskPath);
+  const verdict = again === null ? { reason: CHANGED_WHILE_CHECKING } : judgeLock(again.info);
+  return lockedError(taskPath, label, again?.info ?? null, verdict.stale ? CHANGED_WHILE_CHECKING : verdict.reason ?? null);
 }
 /**
- * Run `write` under the task's exclusive write lock, created atomically (wx). A held lock refuses at once (no waiting, so a
- * hook can never hang); a stale one is taken over once and reported in staleLock. The lock is released in finally, and
- * only while it is still ours. Evidence and records are never deleted or rewritten to recover.
+ * Take over a lock judged stale (F2), race-free through an exclusive claim file `<lock>.takeover` (wx). Only the claimant
+ * may remove the stale lock: under the claim it re-reads the lock, unlinks it only while its bytes still equal the text
+ * that was judged stale, then creates its own lock (wx). The lock is never renamed away, so nothing has to be put back. An
+ * existing claim, or a claim path that is not a regular file, refuses. The claim is released in finally, only while it
+ * still holds our bytes. Returns the stale note; throws task-locked on refusal.
+ */
+function takeOverLock(lock, label, taskPath, held, content) {
+  const claim = lock + '.takeover';
+  const claimContent = JSON.stringify({ kind: CLAIM_KIND, schema_version: 1, task: taskPath, pid: process.pid, process_space: lockProcessSpace(),
+    created_at: new Date().toISOString(), token: randomUUID() }) + '\n';
+  if (!createLock(claim, claimContent)) {
+    let stat = null;
+    try { stat = lstatSync(claim); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (stat !== null && (!stat.isFile() || stat.size > 4096)) {
+      throw lockedError(taskPath, label, held.info, 'the takeover claim path is not a small regular file (an invalid claim file)');
+    }
+    throw lockedError(taskPath, label, held.info, 'another Kordrun command is taking over this lock');
+  }
+  try {
+    if (currentLockText(lock) !== held.text) throw lockedError(taskPath, label, held.info, CHANGED_WHILE_CHECKING);
+    unlinkSync(lock);
+    if (!createLock(lock, content)) throw refuseExisting(lock, label, taskPath);
+  } finally {
+    try { if (readFileSync(claim, 'utf8') === claimContent) unlinkSync(claim); } catch { /* already gone */ }
+  }
+  return 'a stale write lock of task ' + taskPath + ' was taken over (its process ' + held.info.pid + ' has exited; checked in the same process space)';
+}
+/** Create the lock or decide about the existing one; returns the stale note (or null). Throws task-locked on refusal. */
+function acquireLock(lock, label, taskPath, content) {
+  mkdirSync(dirname(lock), { recursive: true });
+  if (createLock(lock, content)) return null;
+  const held = readLock(lock, label, taskPath);
+  if (held === null) {
+    // Released between our attempt and the read: one more exclusive create, never a loop.
+    if (createLock(lock, content)) return null;
+    throw refuseExisting(lock, label, taskPath);
+  }
+  const verdict = judgeLock(held.info);
+  if (!verdict.stale) throw lockedError(taskPath, label, held.info, verdict.reason ?? null);
+  return takeOverLock(lock, label, taskPath, held, content);
+}
+/**
+ * Run `write` under the task's exclusive write lock (schema 2), created atomically (wx). A held, uncertain or invalid lock
+ * refuses at once with ERR_KORDRUN_TASK_LOCKED (no waiting, so a hook can never hang; no file age is ever used). Only a lock
+ * whose owner is proven dead in the caller's own process space is taken over, once, under an exclusive claim file
+ * (takeOverLock), and reported in staleLock. Other
+ * filesystem errors on the lock keep their meaning with the git directory redacted to <git-dir>. The lock is released in
+ * finally, only while it is still ours. Evidence and records are never deleted or rewritten to recover.
  */
 export function withTaskLock(root, taskPath, write) {
-  const lock = taskWriteLockPath(root, taskPath);
-  mkdirSync(dirname(lock), { recursive: true });
-  const content = JSON.stringify({ kind: 'kordrun-task-write-lock', schema_version: 1, task: taskPath, pid: process.pid, host: hostname(),
+  const { lock, label, redact } = lockLocation(root, taskPath);
+  const content = JSON.stringify({ kind: LOCK_KIND, schema_version: LOCK_SCHEMA, task: taskPath, pid: process.pid, process_space: lockProcessSpace(),
     created_at: new Date().toISOString(), token: randomUUID() }) + '\n';
-  let staleLock = null;
-  if (!createLock(lock, content)) {
-    const held = readLock(lock);
-    if (held !== null) {
-      const reason = staleReason(held);
-      if (reason === null || !takeOverLock(lock, held.text)) throw lockedError(taskPath, lock, held);
-      staleLock = 'a stale write lock of task ' + taskPath + ' was taken over (' + reason +
-        (held.info && Number.isSafeInteger(held.info.pid) ? '; process ' + held.info.pid : '') + ')';
-    }
-    if (!createLock(lock, content)) throw lockedError(taskPath, lock, readLock(lock));
-  }
+  let staleLock;
+  try { staleLock = acquireLock(lock, label, taskPath, content); } catch (error) { throw error?.code === TASK_LOCKED ? error : redact(error); }
   try {
     return { ...write(), staleLock };
   } finally {

@@ -166,8 +166,13 @@ verifies each file's hash and identity. The event changes no worker, follow-up o
 is valid during an active dispatch or after delivery. The generated status gains a `Configuration:`
 line only when such records exist. Resume and override write the evidence and its records under an exclusive per-task
 write lock kept in git's worktree directory (never in the task, never committed): a second writer exits 3 `task-locked`
-and changes nothing, and a lock whose process has exited on this host, or that is older than 10 minutes, is taken over and
-reported.
+and changes nothing. The lock records its owner's PID and process space (Linux: host, boot ID and PID namespace;
+win32 and darwin: host and boot instant, 120 s tolerance). It is taken over, and reported, only when the caller is in the
+same process space and the owner's process has exited; there is no age takeover. A takeover is serialized by an exclusive
+claim file `<name>.lock.takeover` next to the lock; an existing claim also exits 3 `task-locked`. An older, malformed,
+foreign-space or unverifiable lock exits 3 `task-locked` too, with a manual recovery in the message: remove the lock
+(and the claim file if it exists) in `<git-dir>/kordrun/locks/` only when sure no Kordrun command is running on the task;
+`<git-dir>` is the output of `git rev-parse --git-dir` (in a linked worktree `.git` is a file).
 
 A failed resolution writes no record; its diagnostics are printed only. New runtime tasks also carry
 `launch_arguments` ({slug, workflow, branch, base}; raw values or null) and, when configured,

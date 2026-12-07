@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "sequence": 84,
+  "recorded_at": "2026-12-07T05:34:39.408Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D039",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a195a07764503dc3a",
+    "profile": null,
+    "phase": "implement",
+    "group": "G17",
+    "dependencies": [],
+    "ownership": [
+      "tests/override-runtime.test.mjs",
+      "tests/step5-fixtures.mjs"
+    ],
+    "snapshot": "bbde9830c5b70a3b594f43d45c51a24554ad9f82155b65157abdb803a646b824",
+    "prompt_path": "follow-ups/F001/agents/039-test-writer-lock-prompt.md",
+    "reason": "F001: regressions first (foreign process space race, dead-owner recovery, no age takeover, linked-worktree redaction)"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/039-test-writer-lock-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "8664d2da2152d12b3efe7f6ed0a5cc60d3471dce209479ccb36d8e5723fe3664"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "sequence": 88,
+  "recorded_at": "2026-12-07T05:51:27.003Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D041",
+    "worker_id": "W-docs",
+    "mode": "resume",
+    "role": "kordrun:docs-updater",
+    "runtime_id": "ac4a126eac3256562",
+    "profile": null,
+    "phase": "docs",
+    "group": "G18",
+    "dependencies": [
+      "D038"
+    ],
+    "ownership": [
+      "docs/WORKFLOW_CONFIG_CONTRACT.md",
+      "docs/WORKFLOW_PLATFORM_ROADMAP.md",
+      "plugin/docs/WORKFLOW.md",
+      "plugin/docs/AUDIT.md",
+      "plugin/skills/task/SKILL.md",
+      "plugin/skills/bug/SKILL.md",
+      "plugin/skills/follow-up/SKILL.md",
+      "docs/workflow-config/VALIDATION_CASES.md"
+    ],
+    "snapshot": "1016c5642ee16d4a78ee885b4256090a41b0f36c7e6401b1e6cd23358f6a02d5",
+    "prompt_path": "follow-ups/F001/agents/041-docs-lock-prompt.md",
+    "reason": "F001: document the process-space takeover rule, no timeout, older/malformed lock handling and label-only diagnostics"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/041-docs-lock-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "aab195b8c132a001aecefbea6e1c45ec8caa02fc22ac213be1fc51c81778e8c2"
+  }
+}

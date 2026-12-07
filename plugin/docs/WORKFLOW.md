@@ -136,8 +136,14 @@ refuses anything else (fixed launch values, raised caps, removed gates).
 The runtime finds the quote in the file, re-resolves the configuration with the override, then appends a
 stored-only `task-override` record (`O001`, `O002`, ...; a later override of the same pointer names the
 one it supersedes) and a `config-resolution` record with phase `override`. If another Kordrun command is writing to the
-task, override and resume exit 3 `task-locked` with nothing changed: retry when it finishes (a stale lock is taken over
-automatically and reported in `stale_lock` or the resume notes). Output `kordrun-override`:
+task, override and resume exit 3 `task-locked` with nothing changed: retry when it finishes. A lock is taken over
+(and reported in `stale_lock` or the resume notes) only when its process has exited in the same process space; there
+is no timeout. An older, malformed, foreign-space (another OS, WSL distribution, container, machine or boot) or
+unverifiable lock also exits 3 `task-locked` and its message says the holder cannot be checked. Never remove the lock
+yourself: show the message to the user, who removes `<git-dir>/kordrun/locks/<name>.lock` (and `<name>.lock.takeover`
+if it exists; a takeover is serialized by that exclusive claim file, and an existing claim also exits 3 `task-locked`)
+only when sure no Kordrun command is running on the task in any environment sharing the checkout, then retries.
+`<git-dir>` is the output of `git rev-parse --git-dir` (in a linked worktree `.git` is a file). Output `kordrun-override`:
 `override_id`, `record`, `resolution_record`, `applied_overrides`, `superseded_overrides`,
 `set_aside_evidence` (leftover evidence of a killed earlier write, moved to
 `config/NNN-resolution.orphaned-<k>.json`, never deleted; else null), `stale_lock` and

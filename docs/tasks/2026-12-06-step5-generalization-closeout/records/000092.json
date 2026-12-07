@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 92,
+  "recorded_at": "2026-12-07T06:14:28.616Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D042",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/042-reviewer-lock-result.md",
+    "runtime_id": "a2e96a86f60ceb697"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/042-reviewer-lock-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "31b34dd8c4ca6f7de9404c12de40e0d7b446cd5f75e8a29010303dcc49b0ce56"
+  }
+}
