@@ -127,3 +127,109 @@ test('private archive installs offline without activating hooks or including aud
   assert.match(invalid.messages[0], /^kordrun\.config\.json:\/repository\/hostt: unknown key 'hostt'/);
   assert.equal(existsSync(join(install, 'kordrun.config.json')), false);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Step 7 (AC-03, AC-19 hosted scope): the release tarball built by `release:pack` installs offline into an isolated npm
+// prefix, and the INSTALLED CLI (not the checkout) runs: version, verify, check, init --no-collector, project, report,
+// status and remove, once through `node bin/kordrun.mjs` and once through the npm shim in a shell. No collector service,
+// scheduled task or real port is involved, so this runs on both hosted operating systems. The scheduler-order and
+// restore checks are in collector-upgrade.test.mjs and kordrun-recovery.test.mjs (fixtures).
+// ---------------------------------------------------------------------------------------------------------------------
+test('AC-03/AC-19: an offline prefix install of the release tarball runs the installed CLI end to end (no collector)', { timeout: 420000 }, async t => {
+  const fixtures = await import('./kordrun-fixtures.mjs');
+  const { buildRelease, npmEnvironment, runNpm, initRepository, isolatedGitEnv, REAL_TMP } = { ...fixtures, ...(await import('./config-fixtures.mjs')) };
+  const dir = mkdtempSync(join(REAL_TMP, 'kordrun-s7-pkg-'));
+  t.after(() => {
+    const rel = relative(resolve(REAL_TMP), resolve(dir));
+    assert.ok(rel.startsWith('kordrun-s7-pkg-') && !rel.includes(sep) && !rel.includes('..'));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const build = buildRelease('base');
+  const prefix = join(dir, 'npm prefix');
+  const home = join(dir, 'kordrun home'), configHome = join(dir, 'claude config'), dataDir = join(dir, 'audit data');
+  const profile = join(dir, 'profile');
+  mkdirSync(join(profile, 'local'), { recursive: true });
+  mkdirSync(join(profile, 'roaming'), { recursive: true });
+  const env = { ...npmEnvironment(join(dir, 'npm')), HOME: profile, USERPROFILE: profile, LOCALAPPDATA: join(profile, 'local'), APPDATA: join(profile, 'roaming'),
+    KORDRUN_REQUIRE_OVERRIDES: '1', KORDRUN_HOME: home, CLAUDE_CONFIG_DIR: configHome, KORDRUN_AUDIT_HOME: dataDir };
+
+  const install = runNpm(['install', '-g', '--prefix', prefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', build.tgz], { cwd: dir, env });
+  assert.equal(install.status, 0, install.stderr || install.error?.message);
+  const installed = process.platform === 'win32' ? join(prefix, 'node_modules', 'kordrun') : join(prefix, 'lib', 'node_modules', 'kordrun');
+  const bin = join(installed, 'bin', 'kordrun.mjs');
+  assert.ok(existsSync(bin), 'the bin file is in the installed package');
+  assert.ok(existsSync(join(installed, 'kordrun-release.json')), 'the manifest is in the installed package');
+  assert.equal(existsSync(join(installed, '.git')), false);
+
+  const cli = (args, { cwd = dir } = {}) => {
+    const run = spawnSync(process.execPath, [bin, ...args, '--json'], { cwd, env, encoding: 'utf8', timeout: 120000, windowsHide: true });
+    let result;
+    try { result = JSON.parse(run.stdout); } catch { assert.fail('stdout is one JSON object: ' + run.stdout + run.stderr); }
+    return { code: run.status, result, stderr: run.stderr };
+  };
+
+  const version = cli(['version']);
+  assert.equal(version.code, 0, JSON.stringify(version.result));
+  assert.equal(version.result.cli.version, build.version);
+  assert.equal(version.result.cli.release_hash, build.release_hash);
+  assert.equal(version.result.cli.released, true);
+  assert.ok(!JSON.stringify(version.result).includes(prefix), 'no installation path in the result');
+
+  assert.equal(cli(['verify', '--release-hash', build.release_hash]).code, 0);
+  const wrongHash = cli(['verify', '--release-hash', '0'.repeat(64)]);
+  assert.equal(wrongHash.code, 1);
+  assert.ok(wrongHash.result.refusals.some(item => item.reason === 'release-mismatch'));
+
+  const checked = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir]);
+  assert.equal(checked.code, 0, JSON.stringify(checked.result));
+  const wrongSha = cli(['check', build.tgz, '--sha256', 'f'.repeat(64), '--data-dir', dataDir]);
+  assert.equal(wrongSha.code, 1);
+  assert.ok(wrongSha.result.refusals.some(item => item.reason === 'tarball-sha256-mismatch'));
+
+  // init --no-collector: the plugin from the prebuilt artifact, the release staged in the home.
+  const initArgs = ['init', '--no-collector', '--home', home, '--config-home', configHome, '--data-dir', dataDir];
+  const init = cli(initArgs);
+  assert.equal(init.code, 0, JSON.stringify(init.result));
+  assert.equal(init.result.outcome, 'installed');
+  assert.equal(init.result.components.collector, null);
+  assert.equal(JSON.parse(readFileSync(join(configHome, 'skills', 'kordrun', 'kordrun-install.json'), 'utf8')).source_hash, build.plugin_source_hash ?? init.result.candidate.plugin_source_hash);
+  assert.equal(cli(initArgs).result.outcome, 'unchanged');
+
+  const status = cli(['status', '--home', home]);
+  assert.equal(status.code, 0, JSON.stringify(status.result));
+  assert.equal(status.result.details.releases[0].current, true);
+
+  // project and report (the collector CLI and the runtime report ship in the package).
+  const gitEnv = isolatedGitEnv(dir);
+  const repo = join(dir, 'project repo');
+  initRepository(repo, gitEnv);
+  const registered = cli(['project', 'register', repo, '--home', home, '--data-dir', dataDir]);
+  assert.equal(registered.code, 0, JSON.stringify(registered.result));
+  const listed = cli(['project', 'list', '--home', home, '--data-dir', dataDir]);
+  assert.equal(listed.code, 0, JSON.stringify(listed.result));
+  assert.equal(listed.result.details.projects.length, 1);
+  const report = cli(['report', 'docs/tasks/does-not-exist', '--home', home, '--data-dir', dataDir], { cwd: repo });
+  assert.equal(report.result.command, 'report');
+  assert.notEqual(report.code, 0, 'a report of a task that does not exist is refused, not invented');
+
+  // The npm shim in a shell (Windows kordrun.cmd, POSIX bin/kordrun).
+  const shim = process.platform === 'win32' ? join(prefix, 'kordrun.cmd') : join(prefix, 'bin', 'kordrun');
+  assert.ok(existsSync(shim), 'npm created the shim ' + shim);
+  const viaShell = spawnSync('"' + shim + '" version --json', { cwd: dir, env, encoding: 'utf8', shell: true, timeout: 120000, windowsHide: true });
+  assert.equal(viaShell.status, 0, viaShell.stderr);
+  assert.equal(JSON.parse(viaShell.stdout.trim()).cli.release_hash, build.release_hash);
+
+  // remove: plugin and state go, the data and registrations stay.
+  const removed = cli(['remove', '--home', home]);
+  assert.equal(removed.code, 0, JSON.stringify(removed.result));
+  assert.equal(existsSync(join(configHome, 'skills', 'kordrun')), false);
+  assert.equal(existsSync(join(home, 'installation.json')), false);
+  assert.equal(existsSync(join(dataDir, 'layout.json')), true);
+
+  // An edited installed file is content-changed (and verify names it without printing a path).
+  const target = join(installed, 'tools', 'workflow', 'fingerprint.mjs');
+  writeFileSync(target, readFileSync(target, 'utf8') + '\n// edited\n');
+  const edited = cli(['verify']);
+  assert.equal(edited.code, 1);
+  assert.ok(edited.result.refusals.some(item => item.reason === 'content-changed'), JSON.stringify(edited.result.refusals));
+});

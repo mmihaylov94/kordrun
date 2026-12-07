@@ -73,3 +73,26 @@ jobs:
             }
             console.log(`Kordrun plugin artifact: version=${verified.version} source_hash=${verified.source_hash}`);
           ' "$built" "$verified"
+
+      - name: Build and verify the Kordrun release tarball
+        # Packs dist/kordrun-<version>.tgz (ignored; never published) and prints the release line compared across both jobs.
+        # Only release_hash must be equal on both jobs; plugin_source_hash differs from the line above by design
+        # (the release plugin embeds the release version), and tarball_sha256 identifies this job's file only.
+        run: |
+          set -euo pipefail
+          packed="$(npm run --silent release:pack | tail -n 1)"
+          node -e '
+            const { createHash } = require("node:crypto");
+            const { readFileSync } = require("node:fs");
+            const packed = JSON.parse(process.argv[1]);
+            const sidecar = JSON.parse(readFileSync(packed.sidecar, "utf8"));
+            const sha = createHash("sha256").update(readFileSync(packed.tarball)).digest("hex");
+            const hex = /^[a-f0-9]{64}$/;
+            if (![packed.release_hash, packed.plugin_source_hash, packed.tarball_sha256].every(value => hex.test(value)) || sha !== packed.tarball_sha256
+              || sidecar.tarball_sha256 !== sha || sidecar.release_hash !== packed.release_hash || sidecar.version !== packed.version
+              || !packed.version.endsWith(".r" + packed.release_hash.slice(0, 12))) {
+              console.error("The release pack output, its sidecar and the tarball disagree.");
+              process.exit(1);
+            }
+            console.log(`Kordrun release: version=${packed.version} release_hash=${packed.release_hash} plugin_source_hash=${packed.plugin_source_hash} tarball_sha256=${packed.tarball_sha256}`);
+          ' "$packed"

@@ -1,0 +1,31 @@
+# Decision 002: critique dispositions (coordinator)
+
+Critique: agents/003-critic-result.md (W-critic, D002 partial at its turn limit, D003 resumed). Each finding is
+accepted, accepted with a narrower scope, or rejected, with the reason. These are coordinator decisions, not user
+decisions. Material corrections go back to the same planner (D004) for plan revision 2.
+
+| Finding | Disposition | Correction to apply in revision 2 |
+| --- | --- | --- |
+| B1 compatibility after the CLI changed | Accepted | Add read-only `kordrun check <tgz> [--sha256 H]`: verify bytes, read `package/kordrun-release.json` from the gzip tar with node:zlib and a minimal ustar reader (no dependency), run `checkCompatibility` against the current state, store, plugin and collector, change nothing. Documented upgrade order: check, `npm install -g`, `update`. First install: hash check with `Get-FileHash`/`sha256sum` against the sidecar or CI line, then `kordrun verify`. `update` still re-runs compatibility. AC-05 T: T4 refused by `check` with `kordrun version` unchanged. |
+| B2 version-only T2 | Accepted | T2 and T3 change an `APP_FILES` file; T1/T2/T3 collector versions asserted different; switch asserts new `instance_id`/`started_at`. |
+| B3 task enabled during switch | Accepted | Switch: disable, verified stop, swap, recreate, enable, run. Restore: disable, verified stop, swap back, recreate previous, enable, run. Fixture asserts the scheduler call order. |
+| B4 recovery covers only the collector | Accepted | Atomic `pending` record in `installation.json` before the first change (`action, from, to, plugin_prev_source_hash, retired_path, collector_marker`); recovery reconciles both components (finish when the target verifies and is healthy, otherwise restore both). Fixture crash points: after plugin replace, after app rename, after install.json replace. |
+| M1 CLI rollback | Accepted | `init` and `update` accept `--tarball <file>`; it must match the running CLI's `release_hash`, and the verified file is retained in `<home>/releases/<v>/`. `rollback` and exit 5 print the exact `npm install -g --offline <retained tgz>` command (or say no tarball was retained). An older CLI's `update` over a newer active release refuses `use-rollback`. Acceptance restores the CLI with that command and shows `kordrun version` at T1 without `cli-differs-from-active`. |
+| M2 plugin identity in a release | Accepted | Build the plugin artifact inside the release stage after the version is set and ship it prebuilt in the tarball; record its `version`/`source_hash` in `kordrun-release.json`; fixture test that a rebuild from the installed package equals it. Document that the CI step 6 plugin line (checkout version) differs from the release's plugin line, and add the release line. |
+| M3 Dayflow tree hash | Accepted | Isolation snapshot: `DayflowTokenCollector` definition from `/XML` (not run state), hash of the `Dayflow\collector` install subtree, the live store's `layout.json` and `projects/` only, the owner's `~/.claude/skills/kordrun` tree hash and `~/.claude/settings.json` hash. |
+| M4 fixture pattern | Accepted | New real-process fixture (fake scheduler whose `run` spawns `node <install>/app/collector.mjs run --config ...`, tracked and killed in `t.after`, `platform: 'win32'` and a stub exec so it runs on Linux CI). Updates to the existing `run --config` tests that use `1.0.0+test` belong to I2. |
+| M5 hook/data alignment | Accepted | `init` preflight refuses a hook/data mismatch before any change; trial docs and acceptance set `KORDRUN_AUDIT_HOME` and `CLAUDE_CONFIG_DIR` together; AC-11 asserts `bind` reports a registered store. |
+| M6 no manifest | Accepted | Mutating commands refuse `release-manifest-missing`; `version` reports "unreleased"; `main(argv, deps)` takes `pkgRoot`; package test asserts `init` from the `pack:local` tarball refuses. |
+| M7 lock and home | Accepted | Read-only preflight before creating the home or lock. Lock records PID and process space; takeover only when the owner is verified dead in the same process space (reuse `lockProcessSpace`/`sameProcessSpace` from tools/workflow/task-record.mjs where it fits); otherwise `kordrun-locked` with manual recovery. `service` and `project` take the lock too. `remove` never deletes the home recursively: it removes only Kordrun-written entries; fixture with the data directory inside the home. |
+| M8 tie acceptance to the delivered tarball | Accepted | Evidence records `release_hash`; the final head's CI release line must equal the accepted one, otherwise rerun the T and W acceptance. |
+| M9 hosted Linux claim | Accepted (narrowed claim) | Hosted package test claims pack, prefix install, `version`, `verify`, `check`, `init --no-collector`, `project`, `report`, `remove`. Update and rollback: fixture tests (both hosted OSes) and the WSL tarball run. |
+| Minor: guard coverage | Accepted | Shared guard covering the Kordrun home and Claude directory defaults, refusing paths inside real defaults; settings default derived from the Claude directory. |
+| Minor: Q4 wording | Accepted | Owner's schema 1 plugin is refused as `different-version`. |
+| Minor: health identity | Accepted | Managed installs require service `kordrun-agent-audit` in health. |
+| Minor: Windows renames | Accepted | Reuse the EPERM/EACCES/EBUSY retry. |
+| Minor: shims and npm isolation | Accepted | Tests call `node <prefix>/node_modules/kordrun/bin/kordrun.mjs`, plus one shim run through a shell; isolated npm cache/userconfig/registry and explicit `--prefix`. A1 is already confirmed on Windows (evidence/001-npm-prefix-probe.md). |
+| Minor: release file map | Accepted | Derive the file map from `npm pack --dry-run --json` of the stage. |
+| Minor: version string | Accepted | Package version `<base>.r<hash12>`. |
+| Minor: existing unmanaged collector install | Accepted | `init` refuses `collector-unmanaged` when the install directory holds an install without managed state. |
+| Minor: CI time | Accepted | Record test durations; keep hosted additions bounded. |
+| Minor: ownership | Accepted | `validate.mjs` goes to I1 if needed; I1 docs are written after I2's output shapes settle (docs drafted in the verification wave); the A3 fallback uses the installed package's files. |

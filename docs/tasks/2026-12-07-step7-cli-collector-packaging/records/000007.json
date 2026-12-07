@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 7,
+  "recorded_at": "2026-12-07T15:08:49.273Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D003",
+    "outcome": "completed",
+    "result_path": "agents/003-critic-result.md",
+    "runtime_id": "a9166d80c1fdd8256"
+  },
+  "evidence": {
+    "path": "agents/003-critic-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "08f3f7d8d066aca8d8b6398d584849c31c583aa0f8e3c8ede02810cb23fff313"
+  }
+}
