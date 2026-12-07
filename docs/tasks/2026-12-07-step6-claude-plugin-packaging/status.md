@@ -1,19 +1,22 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-07T11:21:37.539Z.
+Recorded through: 2026-12-07T11:33:14.202Z.
 
-Stage: verification
+Stage: Delivery observed: published
 
-Next: Record the final outcome and deliver.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
 
-Full checks on the final content S4 (fingerprint f48971b2...): WSL Node 22.23.5 exit 0 (1316/1279/0/37); Windows run 1 overlapped two WSL runs and had one npm pack timeout in tests/package.test.mjs (passes alone in 10.7 s); Windows run 2 alone exit 0 (1335/1296/0/39). Evidence 012 and 013. Docs gate closed by the reviewer (agents/020).
+Evidence: [evidence/014-publication.md](evidence/014-publication.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/11
+Observed head: de17adc64c5839fab3fc28043589c8968c6e6247
 
 Recorded open items:
-- Final outcome record, report export, delivery commit, push, draft PR
-- Hosted Linux and Windows checks on the final PR head with matching source_hash (AC-13); PR stays draft until then (AC-27)
+- Required Linux and Windows checks on the audit closure head, head recheck and ready transition: observed in the pull request, not in a further commit
+- Merge: left to the owner
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

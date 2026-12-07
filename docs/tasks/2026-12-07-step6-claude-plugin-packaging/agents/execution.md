@@ -53,5 +53,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-07T10:40:17.469Z | result | D020 | completed [records/000046.json](../records/000046.json) · [agents/020-reviewer-docs-closure-result.md](../agents/020-reviewer-docs-closure-result.md) |
 | 2026-12-07T11:21:37.138Z | checkpoint | — | verification [records/000047.json](../records/000047.json) |
 | 2026-12-07T11:21:37.539Z | outcome | — | task / completed [records/000048.json](../records/000048.json) · [outcomes/001.md](../outcomes/001.md) |
+| 2026-12-07T11:33:14.202Z | delivery | — | published [records/000049.json](../records/000049.json) · [evidence/014-publication.md](../evidence/014-publication.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
