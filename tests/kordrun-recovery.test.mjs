@@ -2,11 +2,12 @@
 // checkpoint that exits the process (code 99) at one named step of the switch; the file-backed fake scheduler and the real
 // collector supervisor keep their state across the crash. Then `kordrun recover` (or the next mutating command) must finish
 // or restore the whole release (plugin, collector and the installation record) and leave no marker or leftover.
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLI_EXIT, assertRefused, buildRelease, createWorld, packageRoot, runCli, runCliChild, sha256, tarballEntries, waitFor } from './kordrun-fixtures.mjs';
+import { CLI_EXIT, assertRefused, buildRelease, createWorld, packageRoot, runCli, runCliChild, sha256, tarballEntries, waitFor, suiteOf } from './kordrun-fixtures.mjs';
+
+const { test, flush } = suiteOf('kordrun crash recovery', { prebuild: ['base', 't2'] });
 
 const withHome = (world, ...args) => [...args, '--home', world.home];
 
@@ -272,3 +273,5 @@ test('recovery first: the reduced preflight still refuses a guard violation whil
   assert.equal(recovered.code, CLI_EXIT.OK, recovered.text);
   nothingLeft(world);
 });
+
+flush();

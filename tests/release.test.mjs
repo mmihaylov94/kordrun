@@ -113,9 +113,13 @@ test('release_hash is the canonical digest of the LF/no-BOM source map, and the 
   const build = buildRelease('base');
   const root = await packageRoot('base');
   const manifest = readJson(join(root, 'kordrun-release.json'));
-  const map = release.computeSourceMap(root, manifest.source_files, { baseVersion: manifest.base_version });
-  assert.deepEqual([...map.keys()].sort(), manifest.source_files);
+  // Decision 005 (m1): the compat record and the collector version are bound into the hash through a synthetic identity entry.
+  const map = release.computeSourceMap(root, manifest.source_files, { baseVersion: manifest.base_version, identity: release.releaseIdentity(manifest) });
+  assert.deepEqual([...map.keys()].filter(name => name !== release.IDENTITY_ENTRY).sort(), manifest.source_files);
+  assert.ok(map.has(release.IDENTITY_ENTRY), 'the identity entry is part of the hashed map');
   assert.ok([...map.keys()].every(name => !name.startsWith('claude-plugin/') && name !== 'kordrun-release.json'));
+  // Without the identity entry the hash differs: compat and collector_version are bound, not decorative.
+  assert.notEqual(plugin.canonicalDigest(release.computeSourceMap(root, manifest.source_files, { baseVersion: manifest.base_version })), manifest.release_hash);
   assert.equal(plugin.canonicalDigest(map), manifest.release_hash);
   assert.equal(release.releaseHash(map), build.release_hash);
   assert.equal(collectorVersion(join(root, 'tools', 'workflow')), manifest.collector.version);

@@ -2,7 +2,8 @@
 // Builds the private Kordrun release tarball: dist/kordrun-<version>.tgz plus the sidecar dist/kordrun-<version>.tgz.json,
 // and prints one JSON line. Run through npm (npm run release:pack); it never publishes and never contacts a registry.
 // Steps (plan revision 2, D5): stage the packed file set normalized to LF without BOM; read the file list with
-// npm pack --dry-run; compute release_hash over the source map; set the version to <base>.r<hash12>; build the plugin
+// npm pack --dry-run; compute release_hash over the source map plus the {compat, collector_version} identity entry
+// (review m1); set the version to <base>.r<hash12>; build the plugin
 // inside the stage and store it as claude-plugin/; write kordrun-release.json; check the dry-run list equals the
 // manifest; npm pack; verify the tarball.
 import { randomUUID } from 'node:crypto';
@@ -12,16 +13,15 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as collector from '../tools/workflow/collector.mjs';
 import { buildPlugin, renameWithRetry, verifyPlugin } from './plugin-package.mjs';
+import { COMPAT } from '../tools/cli/compat.mjs';
 import { KordrunError, fromPluginError } from '../tools/cli/errors.mjs';
 import {
-  MANIFEST_NAME, MAX_FILE_BYTES, PLUGIN_DIR, buildManifest, canonicalPackageJson, canonicalText, computeSourceMap, releaseHash, releaseVersion,
-  serializeManifest, sha256, sha256File, verifyPackage, walkFiles,
+  MANIFEST_NAME, MAX_FILE_BYTES, PLUGIN_DIR, buildManifest, canonicalPackageJson, canonicalText, collectorVersionFromBytes, computeSourceMap,
+  identityText, releaseHash, releaseIdentity, releaseVersion, serializeManifest, sha256, sha256File, verifyPackage, walkFiles,
 } from '../tools/cli/release.mjs';
 import { checkTarball } from '../tools/cli/tar.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-// Fallback only: collector.mjs owns the list of collector app files; an export of it is preferred when present.
-const FALLBACK_COLLECTOR_FILES = ['agent-audit.mjs', 'audit-store.mjs', 'claude-settings.mjs', 'collector.mjs', 'collector-windows.mjs', 'config-json.mjs', 'machine-local.mjs'];
 const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly', 'prepack', 'postpack', 'preversion', 'version', 'postversion'];
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -106,8 +106,18 @@ function build() {
     const stageList = packList(stage, env);
     if (!sameList(stageList, sourceList)) refuse('pack-list-differs', 'The staged file list differs from the checkout file list: ' + [...difference(stageList, sourceList), ...difference(sourceList, stageList)].slice(0, 5).join(', ') + '.');
 
-    // 3-5. Source map, release_hash and the release version.
-    const hash = releaseHash(computeSourceMap(stage, stageList, { baseVersion }));
+    // Collector identity (F-05) of the staged app files; both implementations of the algorithm must agree.
+    const appFiles = [...collector.COLLECTOR_APP_FILES];
+    const collectorDir = join(stage, 'tools', 'workflow');
+    const collectorFiles = Object.fromEntries(appFiles.map(name => [name, sha256File(join(collectorDir, name))]));
+    const collectorVersion = collector.collectorVersion(collectorDir);
+    if (collectorVersionFromBytes(name => readFileSync(join(collectorDir, name))) !== collectorVersion) {
+      refuse('internal', 'release.mjs and collector.mjs compute different collector versions; keep the F-05 algorithm identical in both.');
+    }
+    const identity = { compat: COMPAT, collector_version: collectorVersion };
+
+    // 3-5. Source map (with the {compat, collector_version} identity entry), release_hash and the release version.
+    const hash = releaseHash(computeSourceMap(stage, stageList, { baseVersion, identity }));
     const version = releaseVersion(baseVersion, hash);
     const pkgPath = join(stage, 'package.json');
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
@@ -127,15 +137,11 @@ function build() {
     } catch (error) { throw fromPluginError(error, 'Plugin build in the release stage: '); }
 
     // 7. kordrun-release.json, with per-file hashes of the stored bytes and the collector identity.
-    const exported = collector.COLLECTOR_APP_FILES ?? collector.APP_FILES;
-    const appFiles = Array.isArray(exported) ? [...exported] : FALLBACK_COLLECTOR_FILES;
-    const collectorDir = join(stage, 'tools', 'workflow');
-    const collectorFiles = Object.fromEntries(appFiles.map(name => [name, sha256File(join(collectorDir, name))]));
-    const collectorVersion = collector.collectorVersion(collectorDir);
     const { files: stagedFiles, irregular } = walkFiles(stage);
     if (irregular.length) refuse('source-invalid', 'The stage contains links or special files: ' + irregular.slice(0, 3).join(', ') + '.');
     const files = Object.fromEntries(stagedFiles.map(name => [name, sha256File(join(stage, name))]));
-    const manifest = buildManifest({ version, baseVersion, hash, files, plugin, collector: { version: collectorVersion, files: collectorFiles } });
+    const manifest = buildManifest({ version, baseVersion, hash, files, plugin, collector: { version: collectorVersion, files: collectorFiles }, compat: COMPAT });
+    if (identityText(releaseIdentity(manifest)) !== identityText(identity)) refuse('internal', 'The manifest compat or collector version differs from the hashed identity.');
     writeFileSync(join(stage, MANIFEST_NAME), serializeManifest(manifest), { flag: 'wx' });
 
     // 8. The packed file list must equal the manifest (A6: npm must keep every claude-plugin/ file).

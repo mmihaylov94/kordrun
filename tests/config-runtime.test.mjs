@@ -1254,7 +1254,7 @@ function resolutionFor(t, config = defaultConfig()) {
   return { p, result };
 }
 
-test('RT-25 changedSources is limited to the project file and the shared label', async t => {
+test('RT-25 changedSources is limited to the project file and the shared defaults hash (decision 006: a label-only change is not a change)', async t => {
   const { changedSources } = await import('../tools/workflow/project-context.mjs');
   const { result } = resolutionFor(t);
   const previous = structuredClone(result.resolution);
@@ -1264,16 +1264,34 @@ test('RT-25 changedSources is limited to the project file and the shared label',
   project.sources.find(source => source.layer === 'project').sha256 = 'f'.repeat(64);
   assert.deepEqual(changedSources(previous, project), [CONFIG_FILE]);
 
-  const shared = structuredClone(previous);
-  const sharedSource = shared.sources.find(source => source.layer === 'shared');
-  sharedSource.label = 'shared:9.9.9';
-  shared.shared_defaults.label = 'shared:9.9.9';
-  assert.deepEqual(changedSources(previous, shared), ['shared']);
+  // A package version bump changes only the label: the shared defaults are the same bytes, so nothing changed.
+  const label = structuredClone(previous);
+  label.sources.find(source => source.layer === 'shared').label = 'shared:9.9.9';
+  label.shared_defaults.label = 'shared:9.9.9';
+  assert.deepEqual(changedSources(previous, label), [], 'a label-only change is not a configuration change');
 
+  // A changed shared defaults hash is a change, whatever the label says.
+  const hash = structuredClone(previous);
+  hash.sources.find(source => source.layer === 'shared').sha256 = 'e'.repeat(64);
+  assert.deepEqual(changedSources(previous, hash), ['shared'], 'a shared defaults hash change is reported');
+  const hashAndLabel = structuredClone(hash);
+  hashAndLabel.sources.find(source => source.layer === 'shared').label = 'shared:9.9.9';
+  assert.deepEqual(changedSources(previous, hashAndLabel), ['shared']);
+
+  // Both the project file and the shared defaults changed: the expected pair, in a stable set.
   const both = structuredClone(project);
-  both.sources.find(source => source.layer === 'shared').label = 'shared:9.9.9';
-  both.shared_defaults.label = 'shared:9.9.9';
+  both.sources.find(source => source.layer === 'shared').sha256 = 'e'.repeat(64);
   assert.deepEqual([...changedSources(previous, both)].sort(), [CONFIG_FILE, 'shared']);
+  // Project file and label only: just the project file.
+  const projectAndLabel = structuredClone(project);
+  projectAndLabel.sources.find(source => source.layer === 'shared').label = 'shared:9.9.9';
+  assert.deepEqual(changedSources(previous, projectAndLabel), [CONFIG_FILE]);
+
+  // A missing shared source on either side is a change.
+  const missing = structuredClone(previous);
+  missing.sources = missing.sources.filter(source => source.layer !== 'shared');
+  assert.deepEqual(changedSources(previous, missing), ['shared']);
+  assert.deepEqual(changedSources(missing, previous), ['shared']);
 
   const task = structuredClone(previous);
   task.sources.push({ layer: 'task', label: 'work/audit/x/task.json', algorithm: 'sha256-utf8-lf-v1', sha256: 'a'.repeat(64) });
@@ -1281,6 +1299,30 @@ test('RT-25 changedSources is limited to the project file and the shared label',
   evidence.sources.find(source => source.layer === 'task').sha256 = 'b'.repeat(64);
   assert.deepEqual(changedSources(task, evidence), [], 'task-layer sources never count as a configuration change');
   assert.deepEqual(changedSources(previous, task), []);
+});
+
+test('RT-25 a configured task resumes unchanged and records nothing new when only the package version differs (decision 006)', t => {
+  const p = createProject(t);
+  const started = p.start('version-only');
+  const before = p.taskFiles(started.taskPath);
+  assert.equal(p.configRecords(started.taskPath).length, 1);
+  // A second runtime tree: the same bytes except package.json, whose version (and so the shared label) differs.
+  const copy = join(p.dir, 'runtime-next-version');
+  for (const rel of ['tools', 'docs/workflow-config', 'plugin']) cpSync(join(REPO, ...rel.split('/')), join(copy, ...rel.split('/')), { recursive: true });
+  const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+  pkg.version = '9.8.7-dev.1';
+  writeFileSync(join(copy, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+  const runtime = join(copy, 'tools', 'workflow', 'plugin-runtime.mjs');
+  const loaded = loadConfig({ repositoryRoot: realpathSync.native(p.root), platform: PLATFORM });
+  assert.equal(loaded.resolution.shared_defaults.label, SHARED_LABEL, 'the premise: the recorded label names the current version');
+  const resumed = p.json(['resume', started.taskPath, '--workflow', 'feature'], { runtime });
+  assert.equal(resumed.configuration.status, 'unchanged');
+  assert.match(JSON.stringify(resumed.configuration), /unchanged since record 1/);
+  assert.equal(p.configRecords(started.taskPath).length, 1, 'no configuration record was appended');
+  assertBytesKept(before, p.taskFiles(started.taskPath));
+  // The read commands do not refuse with config-changed-unresolved either.
+  const profile = p.run(['dispatch-profile', started.taskPath, '--role', 'planner', '--worker', 'w-version-only'], { runtime });
+  assert.doesNotMatch(profile.out, /config-changed-unresolved/);
 });
 
 test('RT-25 summary flags platform drift and is built from the safe resolution', async t => {

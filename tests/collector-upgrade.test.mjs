@@ -2,16 +2,18 @@
 // REAL supervisor process (tests/kordrun-fixtures.mjs). Covers AC-10 (the order of an upgrade), AC-12 (a candidate that
 // cannot start is restored, exit 5, with the npm command for the previous CLI) and AC-13 (stop, create, health and restore
 // failures). Nothing here touches a real scheduled task, a real port or the user's profile.
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CLI_EXIT, HEX64, buildRelease, createWorld, getHealth, packageRoot, readJson, runCli, sha256, tarballEntries, waitFor,
+  CLI_EXIT, HEX64, buildRelease, createWorld, getHealth, packageRoot, readJson, runCli, sha256, tarballEntries, waitFor, suiteOf
 } from './kordrun-fixtures.mjs';
 
+const { test, flush } = suiteOf('collector upgrade', { prebuild: ['base', 't2', 't3'] });
+
 const WAIT = '25';
-const SHORT = '10'; // a candidate that cannot start: shorter than the usual 25 s, long enough for the restored collector to answer
+const SHORT = '4'; // a candidate that cannot start: the candidate's health wait is short, the restore has its own wait
+const RESTORE = { restoreWaitMs: 25000 }; // decision 005 (m8): the restore's wait is independent of --wait-seconds
 
 /** Initializes a world with release `from` (the CLI of `from` runs init). */
 async function installed(t, from = 'base') {
@@ -19,7 +21,8 @@ async function installed(t, from = 'base') {
   const first = await runCli(world, await packageRoot(from), world.initArgs());
   assert.equal(first.code, CLI_EXIT.OK, first.text);
   assert.equal(first.result.components.collector.healthy, true);
-  return { world, first: first.result, health: await world.health() };
+  // init reported healthy: one slow probe on a busy machine must not make the baseline null.
+  return { world, first: first.result, health: await waitFor(() => world.health(), { what: 'the first collector', timeoutMs: 20000 }) };
 }
 
 const updateArgs = (world, wait = WAIT, ...extra) => ['update', '--home', world.home, '--wait-seconds', wait, ...extra];
@@ -100,7 +103,7 @@ test('AC-12: a candidate collector that cannot start is restored: exit 5, the pr
   const oldPlugin = first.components.plugin.source_hash;
   const t3 = await packageRoot('t3');
   world.clearCalls();
-  const run = await runCli(world, t3, updateArgs(world, SHORT));
+  const run = await runCli(world, t3, updateArgs(world, SHORT), { deps: RESTORE });
   assert.equal(run.code, CLI_EXIT.RESTORED, run.text);
   assert.equal(run.result.exit, CLI_EXIT.RESTORED);
   assert.equal(run.result.ok, false);
@@ -122,11 +125,10 @@ test('AC-12: a candidate collector that cannot start is restored: exit 5, the pr
   assert.equal(world.stateFile().pending ?? null, null);
   assert.equal(world.taskNames().length, 1);
   assert.equal(world.tasks()[world.taskNames()[0]].enabled, true);
-  // The next step: reinstall the previous CLI from the tarball retained next to its release (an init without --tarball keeps none:
-  // then the result says so and shows no command). Here the first init had no tarball, so a warning is expected instead.
-  const hasCommand = run.result.next.some(line => /^npm install -g --offline /.test(line));
-  const warned = run.result.warnings.some(item => item.reason === 'no-retained-tarball');
-  assert.ok(hasCommand || warned, JSON.stringify({ next: run.result.next, warnings: run.result.warnings }));
+  // The first init had no --tarball, so no tarball of the previous release is retained: the result says so (a warning) and shows no
+  // npm command. The companion test below covers the retained-tarball case with the command.
+  assert.ok(run.result.warnings.some(item => item.reason === 'no-retained-tarball'), JSON.stringify(run.result.warnings));
+  assert.ok(!run.result.next.some(line => /^npm install /.test(line)), 'no command without a retained tarball: ' + JSON.stringify(run.result.next));
 });
 
 test('AC-12: when the previous release kept its tarball, the restored result names the offline npm command that reinstalls the previous CLI', { timeout: 300000 }, async t => {
@@ -134,7 +136,7 @@ test('AC-12: when the previous release kept its tarball, the restored result nam
   const base = buildRelease('base');
   const first = await runCli(world, await packageRoot('base'), world.initArgs('--tarball', base.tgz));
   assert.equal(first.code, CLI_EXIT.OK, first.text);
-  const run = await runCli(world, await packageRoot('t3'), updateArgs(world, SHORT));
+  const run = await runCli(world, await packageRoot('t3'), updateArgs(world, SHORT), { deps: RESTORE });
   assert.equal(run.code, CLI_EXIT.RESTORED, run.text);
   const command = run.result.next.find(line => /^npm install -g --offline /.test(line));
   assert.ok(command, JSON.stringify(run.result.next));
@@ -147,7 +149,7 @@ test('AC-13: a failed task creation during the switch is restored (exit 5) and l
   const { world, first, health: before } = await installed(t);
   world.fault('create', 1);
   world.clearCalls();
-  const run = await runCli(world, await packageRoot('t2'), updateArgs(world, SHORT));
+  const run = await runCli(world, await packageRoot('t2'), updateArgs(world, SHORT), { deps: RESTORE });
   assert.equal(run.code, CLI_EXIT.RESTORED, run.text);
   assert.equal(run.result.outcome, 'restored');
   assert.equal(run.result.active.version, first.active.version);
@@ -194,7 +196,7 @@ test('AC-13: when the restore fails too the result is exit 6 with the switch mar
   // The new collector cannot start (task run fails) and neither can the restore (run fails again).
   world.fault('run', 2);
   world.clearCalls();
-  const run = await runCli(world, await packageRoot('t2'), updateArgs(world, SHORT));
+  const run = await runCli(world, await packageRoot('t2'), updateArgs(world, SHORT), { deps: { restoreWaitMs: 3000 } });
   assert.equal(run.code, CLI_EXIT.RESTORE_FAILED, run.text);
   assert.equal(run.result.outcome, 'restore-failed');
   assert.equal(run.result.ok, false);
@@ -229,3 +231,5 @@ test('AC-13 (ids): the upgrade result and the health endpoint agree on the new i
   const entries = readdirSync(join(world.home, 'releases'));
   assert.ok(entries.length >= 2, 'both releases are retained: ' + entries.join(', '));
 });
+
+flush();

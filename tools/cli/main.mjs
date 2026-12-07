@@ -1,7 +1,7 @@
 // The packaged `kordrun` command (step 7). main(argv, deps) parses the command line, resolves the release this CLI belongs
 // to (kordrun-release.json in the package root; a checkout or pack:local archive has none and reports released: false),
 // dispatches to tools/cli/lifecycle.mjs and prints exactly one result: a JSON object with --json, else short text.
-// deps: { pkgRoot, env, platform, scheduler, probe, exec, now, out, err, waitMs, checkpoint, cwd, nodeVersion }; every
+// deps: { pkgRoot, env, platform, scheduler, probe, exec, now, out, err, waitMs, restoreWaitMs, checkpoint, cwd, nodeVersion }; every
 // dependency is injectable so fixtures run without real services. The exit code is the result's `exit`.
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -28,11 +28,12 @@ const OPTIONS = {
 
 // Which flags each command accepts (anything else is a usage error).
 const ACCEPTS = {
-  version: ['home'], verify: ['release-hash', 'tarball', 'sha256'], check: ['sha256', 'home', 'data-dir'],
+  version: ['home'], verify: ['release-hash', 'tarball', 'sha256'],
+  check: ['sha256', 'release-hash', 'home', 'config-home', 'install-dir', 'data-dir', 'port', 'task-name', 'no-collector'],
   doctor: ['home'], status: ['home'], recover: ['home', 'wait-seconds'],
   init: ['home', 'config-home', 'install-dir', 'data-dir', 'port', 'task-name', 'no-collector', 'telemetry', 'settings', 'wait-seconds', 'tarball'],
   update: ['home', 'wait-seconds', 'tarball'], rollback: ['home', 'to', 'wait-seconds'], remove: ['home', 'wait-seconds'],
-  service: ['home', 'wait-seconds'], project: ['home', 'data-dir'], report: ['home', 'data-dir'], telemetry: ['home', 'settings'],
+  service: ['home', 'wait-seconds'], project: ['home', 'data-dir'], report: ['home'], telemetry: ['home', 'settings'],
 };
 
 const HANDLERS = {
@@ -45,7 +46,8 @@ const USAGE = [
   'kordrun <command> [--json]',
   '  version                                   CLI release, compatibility and the active release',
   '  verify [--release-hash H] | verify --tarball F [--sha256 H]   verify this package or a tarball',
-  '  check <tarball> [--sha256 H]              read-only: verify a release tarball and its compatibility (before npm install)',
+  '  check <tarball> [--sha256 H] [--release-hash H]   read-only: verify a release tarball and inspect the installation as',
+  '       update or init would (plugin, collector, compatibility) before npm install; location flags as for init',
   '  init [--home D] [--config-home D] [--install-dir D] [--data-dir D] [--port N] [--task-name B]',
   '       [--no-collector] [--telemetry [--settings F]] [--wait-seconds N] [--tarball F]   first setup (repeatable)',
   '  update [--tarball F] [--wait-seconds N]   apply this CLI\'s release (restores the previous one on failure)',
@@ -60,8 +62,31 @@ const USAGE = [
   'Exit: 0 ok, 1 refused (nothing changed), 2 usage, 3 not installed, 4 unhealthy, 5 failed and restored, 6 restore failed, 7 unsupported platform.',
 ];
 
-// Redacts absolute paths from unexpected error text (messages never print paths).
-const redact = text => String(text ?? '').split('\n')[0].replace(/[A-Za-z]:[\\/][^\s'"`]*/g, '<path>').replace(/(^|[\s'"`(])\/(?:[^\s'"`/]+\/)+[^\s'"`)]*/g, '$1<path>').slice(0, 400);
+// Redacts absolute paths (drive and UNC paths, POSIX paths with two or more segments) from a message.
+const redactText = text => String(text ?? '').split('\n')[0]
+  .replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'"`]*/g, '<path>')
+  .replace(/(^|[\s'"`(=])\\\\[^\s'"`]+/g, '$1<path>')
+  .replace(/(^|[\s'"`(=])\/(?:[^\s'"`/]+\/)+[^\s'"`)]*/g, '$1<path>');
+const redact = text => redactText(text).slice(0, 400);
+
+/**
+ * Review m3: every refusal and warning message, and collector or runtime output lines, are redacted in the output step
+ * (paths from flags, the environment, the machine-local file or error text never reach the output). `next` is kept.
+ */
+function redactResult(result) {
+  for (const item of [...(result.refusals ?? []), ...(result.warnings ?? [])]) {
+    if (item && typeof item.message === 'string') item.message = redactText(item.message).slice(0, 1000);
+  }
+  if (Array.isArray(result.details?.output)) result.details.output = result.details.output.map(line => redactText(line).slice(0, 1000));
+  return result;
+}
+
+/** A label for a registered repository: its folder name (never the full path). */
+function repositoryLabel(commonDir) {
+  if (typeof commonDir !== 'string') return '<repository>';
+  const parts = commonDir.split(/[\\/]/).filter(part => part && part !== '.git');
+  return parts.at(-1) ?? '<repository>';
+}
 
 function packageVersion(pkgRoot) {
   try { const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')); return typeof pkg.version === 'string' ? pkg.version : null; } catch { return null; }
@@ -88,7 +113,7 @@ function printText(result, out, err) {
   if (result.recovered) out(`  recovered: ${result.recovered.action} -> ${result.recovered.outcome}`);
   if (result.command === 'project' && Array.isArray(result.details?.projects)) {
     if (!result.details.projects.length) out('  No registered repositories.');
-    for (const project of result.details.projects) out(`  ${project.common_dir} (project ${project.project_id})`);
+    for (const project of result.details.projects) out(`  ${repositoryLabel(project.common_dir)} (project ${project.project_id})`);
   }
   if ((result.command === 'report' || result.command === 'project') && Array.isArray(result.details?.output)) for (const item of result.details.output) out('  ' + item);
   if (result.command === 'help' && Array.isArray(result.details?.usage)) for (const item of result.details.usage) out(item);
@@ -109,6 +134,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const cli = manifest ? { version: manifest.version, release_hash: manifest.release_hash, released: true } : { version: packageVersion(pkgRoot), release_hash: null, released: false };
   const base = { command: 'help', cli };
   const emit = result => {
+    redactResult(result);
     if (json) out(JSON.stringify(result, null, 2));
     else printText(result, out, err);
     return result.exit;
@@ -146,6 +172,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const ctx = {
       command, args, flags: values, pkgRoot, env, cwd: deps.cwd ?? process.cwd(), platform: deps.platform ?? process.platform, guard,
       manifest, cli, nowMs, waitMs: waitMsOf(values, deps), stopWaitMs: deps.stopWaitMs ?? 10000, nodeVersion: deps.nodeVersion ?? process.version,
+      restoreWaitMs: deps.restoreWaitMs, // the restore's health wait (collector RESTORE_WAIT_MS by default, clamped), independent of --wait-seconds
     };
     const run = {
       scheduler: deps.scheduler ?? createScheduler({ exec, ...(guard ? { requirePrefix: TEST_PREFIX } : {}) }),

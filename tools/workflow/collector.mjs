@@ -8,7 +8,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
-  appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync,
+  appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
   rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { request } from 'node:http';
@@ -24,7 +24,7 @@ import {
   LEGACY_TASK_NAMES, NORMAL_LAST_RESULTS, TEST_PREFIX, candidateTaskNames, createScheduler, hiddenLauncher, taskXml,
 } from './collector-windows.mjs';
 import {
-  STORE_ERROR_CODES, insideRealDefault, requireOverridesGuard, resolveAuditDataDir, resolveMachineDir,
+  STORE_ERROR_CODES, insideRealDefault, pathWithin, requireOverridesGuard, resolveAuditDataDir, resolveMachineDir,
 } from './machine-local.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -39,6 +39,14 @@ const AUDIT_VARIABLES = 'KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME';
 export const COLLECTOR_BASE_VERSION = '1.1.0';
 /** The crash-recovery marker of a collector switch, inside the install directory. */
 export const SWITCH_MARKER = 'install.previous.json';
+/**
+ * How long a restore waits for the previous collector to report healthy (review m8). It is independent of the
+ * caller's start wait (`--wait-seconds`): a restore that gives up too early leaves the service down (exit 6), so it
+ * waits RESTORE_WAIT_MS by default; an injected `restoreWaitMs` is clamped to 1 s .. RESTORE_WAIT_MAX_MS.
+ */
+export const RESTORE_WAIT_MS = 30000;
+export const RESTORE_WAIT_MAX_MS = 120000;
+export const restoreWaitOf = value => (Number.isFinite(value) ? Math.min(Math.max(Math.trunc(value), 1000), RESTORE_WAIT_MAX_MS) : RESTORE_WAIT_MS);
 const DEFAULT_PORT = 4320;
 const GUARDED_PORTS = new Set([4319, 4320]); // the live manual receiver and the real collector default
 const MIN_NODE_MAJOR = 22;
@@ -665,14 +673,23 @@ export function collectorTaskXml(config, { now = Date.now(), userId = taskUser()
 }
 
 /** Health of this data directory at `config.version`; managed installs also require the Kordrun service identity. */
+// D021: the wait never ends on wall-clock time alone. When this process was stalled (a busy event loop, a suspended
+// machine), the probe in flight times out and the deadline has passed without the collector being asked again; a
+// healthy, just-started collector was then reported unhealthy and the caller restored (stopped) it. After the
+// deadline one final probe with a generous timeout decides.
 async function waitHealthy(config, probe, ms, { requireService = false } = {}) {
   const id = dataDirId(config.data_dir);
   const deadline = Date.now() + ms;
+  const matches = health => Boolean(health && health.data_dir_id === id && health.collector_version === config.version &&
+    (!requireService || health.service === SERVICE));
   for (;;) {
     const health = await probe(config.port, { timeoutMs: 1000 });
-    if (health && health.data_dir_id === id && health.collector_version === config.version &&
-        (!requireService || health.service === SERVICE)) return health;
-    if (Date.now() > deadline) return null;
+    if (matches(health)) return health;
+    if (Date.now() > deadline) {
+      if (ms <= 0) return null; // a single probe was asked for (ensureCollectorRunning's "already running?")
+      const last = await probe(config.port, { timeoutMs: 3000 });
+      return matches(last) ? last : null;
+    }
     await sleep(250);
   }
 }
@@ -739,7 +756,8 @@ function filesMatch(dir, expectedFiles) {
  * marker for a later restore. Returns { healthy, version, instance_id, started_at, reason?, message? }.
  */
 async function restoreFromMarker(installDir, record, deps) {
-  const { scheduler, probe, exec, platform, now, warn, waitMs, stopWaitMs } = deps;
+  const { scheduler, probe, exec, platform, now, warn, stopWaitMs } = deps;
+  const restoreWaitMs = restoreWaitOf(deps.restoreWaitMs);
   const previous = record.previous;
   const target = record.target && typeof record.target === 'object' ? record.target : null;
   const requireService = record.managed === true;
@@ -758,8 +776,9 @@ async function restoreFromMarker(installDir, record, deps) {
       const stopped = await stopInstance({ dataDir: entry.data_dir, port: entry.port, installDir }, { probe, exec, platform, waitMs: stopWaitMs });
       if (!stopped.stopped) return failure('collector-stop-failed', 'The new collector could not be stopped (' + stopped.reason + ').');
     }
-    // 3. Swap back: app.old exists only once the renames started, so app is then the new (or a partial) copy.
-    if (existsSync(old)) {
+    // 3. Swap back when app/ is not the previous version: app.old then holds the previous copy (the renames started).
+    // An app/ still at the previous version is kept as it is, even when a stale or partly removed app.old exists.
+    if (versionOrNull(app) !== previous.version && existsSync(old)) {
       removeTree(failed);
       if (existsSync(app)) renameWithRetry(app, failed);
       renameWithRetry(old, app);
@@ -778,8 +797,8 @@ async function restoreFromMarker(installDir, record, deps) {
     // 6. enable, 7. run, 8. wait for the previous version.
     scheduler.enable(previous.task_name);
     scheduler.run(previous.task_name);
-    const health = await waitHealthy(previous, probe, waitMs, { requireService });
-    if (!health) return failure('restore-unhealthy', `The restored collector ${previous.version} did not report healthy within ${Math.round(waitMs / 1000)} s.`);
+    const health = await waitHealthy(previous, probe, restoreWaitMs, { requireService });
+    if (!health) return failure('restore-unhealthy', `The restored collector ${previous.version} did not report healthy within ${Math.round(restoreWaitMs / 1000)} s.`);
     // 9. Clean up.
     removeTree(failed);
     rmSync(marker, { force: true });
@@ -801,14 +820,14 @@ function readSwitchMarker(installDir) {
 /**
  * Restores an interrupted collector switch (a crash between the marker write and the cleanup) from
  * `<installDir>/install.previous.json`, with the R2 D2 restore order. deps: { scheduler, probe, exec, platform, now, warn,
- * waitMs, stopWaitMs }. Returns { code, outcome: 'none'|'restored'|'restore-failed', version, healthy, instance_id,
+ * restoreWaitMs (default RESTORE_WAIT_MS), stopWaitMs }. Returns { code, outcome: 'none'|'restored'|'restore-failed', version, healthy, instance_id,
  * started_at, reason?, message? }; 'none' when there is no marker. A failed restore keeps the marker.
  */
 export async function restoreInterruptedSwitch(installDir, deps = {}) {
   const resolved = {
     scheduler: deps.scheduler ?? createScheduler(), probe: deps.probe ?? probeHealth, exec: deps.exec ?? execFileSync,
     platform: deps.platform ?? process.platform, now: deps.now ?? Date.now(), warn: deps.warn ?? console.error,
-    waitMs: deps.waitMs ?? 15000, stopWaitMs: deps.stopWaitMs ?? 10000,
+    restoreWaitMs: deps.restoreWaitMs, stopWaitMs: deps.stopWaitMs ?? 10000,
   };
   const dir = resolve(installDir);
   const record = readSwitchMarker(dir);
@@ -850,7 +869,7 @@ export async function ensureCollectorRunning(installDir, deps = {}) {
  * dataDirSource labels where dataDir came from; a refusal echoes dataDir only when the caller passed it (no label, or
  * flag:--data-dir), otherwise it names the source.
  * deps: { scheduler, probe, exec, platform, now, out, warn, nodePath, nodeVersion, waitMs, stopWaitMs, sourceDir, env,
- * checkpoint(step) }. checkpoint is called after the steps 'collector-stopped', 'app-renamed', 'install-json-replaced'
+ * checkpoint(step), restoreWaitMs (the restore's health wait, RESTORE_WAIT_MS by default; independent of waitMs) }. checkpoint is called after the steps 'collector-stopped', 'app-renamed', 'install-json-replaced'
  * and 'collector-started'.
  * Upgrade order (R2 D2): stage and verify app.new, disable the managed task, verified stop, write install.previous.json,
  * rename app -> app.old and app.new -> app, replace install.json, recreate the task, enable, run, wait until healthy,
@@ -865,7 +884,7 @@ export async function installCollector(opts, deps = {}) {
     scheduler = createScheduler(), probe = probeHealth, exec = execFileSync, platform = process.platform,
     now = Date.now(), out = console.log, warn = console.error, nodePath = process.execPath,
     nodeVersion = process.version, waitMs = 15000, stopWaitMs = 10000, sourceDir = APP_DIR, env = process.env,
-    checkpoint = () => {},
+    checkpoint = () => {}, restoreWaitMs,
   } = deps;
   const managed = opts.managed === true;
   const requireService = opts.requireService ?? managed;
@@ -901,7 +920,7 @@ export async function installCollector(opts, deps = {}) {
   ensureCollectorDir(store.dataDir);
   // An interrupted earlier switch is restored before anything else changes.
   if (existsSync(join(installDir, SWITCH_MARKER))) {
-    const restored = await restoreInterruptedSwitch(installDir, { scheduler, probe, exec, platform, now, warn, waitMs, stopWaitMs });
+    const restored = await restoreInterruptedSwitch(installDir, { scheduler, probe, exec, platform, now, warn, restoreWaitMs, stopWaitMs });
     if (restored.outcome !== 'restored') {
       const message = 'An interrupted collector switch could not be restored (' + (restored.message ?? restored.reason) + '); nothing else was changed. ' +
         'Manual recovery: stop the task, put app.old back as app, copy ' + SWITCH_MARKER + ' "previous" into install.json, then start.';
@@ -990,11 +1009,13 @@ export async function installCollector(opts, deps = {}) {
     return refuse('collector-stop-failed', 'The previous collector could not be stopped (' + stopped.reason + '); nothing was changed.');
   }
   checkpoint('collector-stopped');
-  removeTree(old);
-  removeTree(failedCopy);
-  writeJson(marker, { kind: 'kordrun-collector-switch', schema_version: 1, started_at: new Date(now).toISOString(), managed, previous, target: config });
+  // From the verified stop on, every step is inside the restore path (review MA1): the marker is written before any
+  // cleanup, and any error (the marker write included) restores the previous install from the in-memory record.
   let switchError = null;
   try {
+    writeJson(marker, { kind: 'kordrun-collector-switch', schema_version: 1, started_at: new Date(now).toISOString(), managed, previous, target: config });
+    removeTree(old);
+    removeTree(failedCopy);
     if (existsSync(app)) renameWithRetry(app, old);
     renameWithRetry(staged, app);
     checkpoint('app-renamed');
@@ -1010,8 +1031,11 @@ export async function installCollector(opts, deps = {}) {
   const health = switchError ? null : await waitHealthy(config, probe, waitMs, { requireService });
   if (health) {
     // The marker goes first: a crash between the two leaves only a stale app.old, never a marker for a finished switch.
-    rmSync(marker, { force: true });
-    removeTree(old);
+    // The new collector runs healthy: a failed cleanup is only reported (a stale app.old is harmless, see restoreFromMarker).
+    try { rmSync(marker, { force: true }); } catch (error) {
+      warn('The switch finished, but ' + SWITCH_MARKER + ' could not be removed (' + messageOf(error) + '); delete it before the next install or recover, which would otherwise restore ' + previous.version + '.');
+    }
+    try { removeTree(old); } catch (error) { warn('The switch finished, but app.old could not be removed (' + messageOf(error) + '); it is harmless and is replaced by the next switch.'); }
     done(health);
     return installResult({
       outcome: 'upgraded', version, previous_version: previous.version, healthy: true,
@@ -1021,7 +1045,7 @@ export async function installCollector(opts, deps = {}) {
   const why = switchError ? 'the switch failed (' + messageOf(switchError) + ')'
     : `the new collector did not report healthy within ${Math.round(waitMs / 1000)} s`;
   warn(`Collector ${version} could not be started: ${why}; restoring ${previous.version}.`);
-  const restored = await restoreFromMarker(installDir, { previous, target: config, managed }, { scheduler, probe, exec, platform, now, warn, waitMs, stopWaitMs });
+  const restored = await restoreFromMarker(installDir, { previous, target: config, managed }, { scheduler, probe, exec, platform, now, warn, restoreWaitMs, stopWaitMs });
   const fields = { version, previous_version: previous.version, failure: switchError ? 'switch-error' : 'health-timeout' };
   if (restored.healthy) {
     const message = `Collector ${version} could not be started (${why}); the previous collector ${previous.version} was restored and is healthy.`;
@@ -1082,9 +1106,14 @@ export async function status(opts, deps = {}) {
     else if (!report.node.ok) report.notes.push(`Node ${MIN_NODE_MAJOR}+ is required at ${config.node_path} (found ${report.node.version ?? 'unknown'}).`);
     if (report.stale_install) report.notes.push('The installed copy differs from this checkout; rerun install to update it.');
     // F-05: the installed app/ files must still hash to the recorded version (an edited or partial copy is reported).
+    // Only versions with the F-05 base can be recomputed; an older install (1.0.0+...) runs code without the check.
+    const f05 = typeof config.version === 'string' && config.version.startsWith(COLLECTOR_BASE_VERSION + '+');
+    if (opts.installDir && !f05) {
+      report.notes.push('The installed collector ' + (typeof config.version === 'string' ? config.version : '(no version)') + ' predates the F-05 version identity; its app/ files were not checked.');
+    }
     if (opts.installDir) {
-      report.app_version = versionOrNull(join(opts.installDir, 'app'));
-      report.app_changed = report.app_version !== config.version;
+      report.app_version = f05 ? versionOrNull(join(opts.installDir, 'app')) : null;
+      report.app_changed = f05 ? report.app_version !== config.version : null;
       if (report.app_changed) {
         report.notes.push(report.app_version === null
           ? 'Installed collector files are missing from app/; the collector refuses to start (version-mismatch). Reinstall it.'
@@ -1123,7 +1152,8 @@ export async function status(opts, deps = {}) {
     if (report.data.exists && !report.data.projects.length) report.notes.push('No registered repositories: every session stays unknown and is deleted after 24 h.');
   }
   if (Number.isInteger(report.port)) {
-    const health = await probe(report.port, { timeoutMs: 1000 });
+    // D021: one missed probe (a stalled caller) is not "stopped": ask once more with a longer timeout.
+    const health = await probe(report.port, { timeoutMs: 1000 }) ?? await probe(report.port, { timeoutMs: 3000 });
     const id = report.data?.exists ? dataDirId(dataDir) : null;
     if (health && id && health.data_dir_id === id) {
       report.health = health;
@@ -1374,20 +1404,64 @@ async function telemetryCommand(ctx, action, out, err) {
   return EXIT.ERROR;
 }
 
+// Files that mark a location that must survive an uninstall: an audit store, a Kordrun home, a Claude directory.
+const PROTECTED_MARKERS = [['layout.json', 'an audit data directory'], ['installation.json', 'a Kordrun home'], ['kordrun.lock', 'a Kordrun home'],
+  ['settings.json', 'a Claude configuration directory'], ['skills', 'a Claude configuration directory']];
+const APP_COPIES = new Set(['app', 'app.new', 'app.old', 'app.failed']);
+
+/**
+ * Review MA2: a label when deleting `installDir` recursively would delete a protected location (the data directory,
+ * a `protect` path such as the Kordrun home or the Claude directory, or a folder that holds one of PROTECTED_MARKERS,
+ * searched to a bounded depth outside the app copies); null otherwise.
+ */
+function installOverlap(installDir, { dataDir = null, protect = [] } = {}) {
+  if (dataDir && pathWithin(dataDir, installDir)) return 'the audit data directory';
+  for (const path of protect) if (path && pathWithin(path, installDir)) return 'a protected Kordrun or Claude location';
+  let budget = 2000;
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+    for (const entry of entries) {
+      if (--budget < 0) return 'an unexpectedly large tree';
+      if (depth === 0 && (APP_COPIES.has(entry.name) || entry.name === 'install.json' || entry.name === SWITCH_MARKER)) continue;
+      const hit = PROTECTED_MARKERS.find(([name]) => name === entry.name);
+      if (hit) return hit[1];
+      if (entry.isDirectory() && !entry.isSymbolicLink() && depth < 3) {
+        const found = walk(join(dir, entry.name), depth + 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return walk(installDir, 0);
+}
+
 /**
  * Removes the per-user collector install and never its data: disables only the candidate tasks whose action runs this
  * install directory, stops the installed instance (verified), removes those tasks, reverts only the telemetry keys the
  * setup record says Kordrun wrote, and removes the install directory when it looks like a collector install.
- * opts: { installDir, installed (install.json record or null), candidates (task names to consider), dataDir|null }.
+ * opts: { installDir, installed (install.json record or null), candidates (task names to consider), dataDir|null,
+ * protect? (paths that must survive, e.g. the Kordrun home and the Claude directory) }.
  * deps: { scheduler (win32), platform, probe, exec, out, err, stopWaitMs }.
  * Returns { code, reason, message, removed_tasks, telemetry_reverted (removed key names, or null without a record),
  * install_removed }. A failed stop returns code 1 with reason collector-stop-failed: tasks disabled, nothing removed.
+ * When the data directory, a protect path or a protected marker (installOverlap) lies inside the install directory,
+ * nothing is changed and code 1 with reason collector-location-overlap is returned.
  */
 export async function uninstallCollector(opts, deps = {}) {
   const { platform = process.platform, probe = probeHealth, exec = execFileSync, out = console.log, err = console.error, stopWaitMs = 10000 } = deps;
   const installDir = resolve(opts.installDir);
   const config = opts.installed ?? null;
   const result = { code: EXIT.OK, reason: null, message: null, removed_tasks: [], telemetry_reverted: null, install_removed: false };
+  // Review MA2: never a recursive delete that would take data, a Kordrun home or a Claude directory with it. Checked
+  // before anything changes, so the refusal leaves tasks, telemetry and files as they are.
+  const overlap = existsSync(installDir) && (existsSync(join(installDir, 'install.json')) || existsSync(join(installDir, 'app')))
+    ? installOverlap(installDir, { dataDir: opts.dataDir ?? config?.data_dir ?? null, protect: opts.protect ?? [] }) : null;
+  if (overlap) {
+    const message = 'The collector install directory was not removed because ' + overlap + ' lies inside it; nothing was changed. Remove the collector task and files (app/, install.json) yourself.';
+    err(message);
+    return { ...result, code: EXIT.ERROR, reason: 'collector-location-overlap', message };
+  }
   if (platform === 'win32') {
     const scheduler = deps.scheduler ?? createScheduler({ exec });
     const ours = (opts.candidates ?? []).filter(name => {
@@ -1451,7 +1525,7 @@ async function uninstallCommand(ctx, values, deps, out, err) {
   }
   const removed = await uninstallCollector({ installDir, installed: config, candidates, dataDir: ctx.dataDir },
     { platform, probe, exec, scheduler, out, err });
-  if (removed.reason === 'collector-stop-failed') return removed.code;
+  if (removed.reason === 'collector-stop-failed' || removed.reason === 'collector-location-overlap') return removed.code;
   let code = removed.code;
   const dataDir = ctx.dataDir;
   if (values['delete-data']) {

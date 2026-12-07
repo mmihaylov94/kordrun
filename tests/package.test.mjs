@@ -180,9 +180,11 @@ test('AC-03/AC-19: an offline prefix install of the release tarball runs the ins
   assert.equal(wrongHash.code, 1);
   assert.ok(wrongHash.result.refusals.some(item => item.reason === 'release-mismatch'));
 
-  const checked = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir]);
+  // check now inspects the collector location too (review MA3), so under the guard the install directory is explicit as well.
+  const installDir = join(dir, 'collector install');
+  const checked = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir, '--install-dir', installDir]);
   assert.equal(checked.code, 0, JSON.stringify(checked.result));
-  const wrongSha = cli(['check', build.tgz, '--sha256', 'f'.repeat(64), '--data-dir', dataDir]);
+  const wrongSha = cli(['check', build.tgz, '--sha256', 'f'.repeat(64), '--data-dir', dataDir, '--install-dir', installDir]);
   assert.equal(wrongSha.code, 1);
   assert.ok(wrongSha.result.refusals.some(item => item.reason === 'tarball-sha256-mismatch'));
 

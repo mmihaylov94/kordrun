@@ -4,15 +4,18 @@
 //
 // Release identity (plan revision 2, D5): the source map holds every packed file except claude-plugin/** and
 // kordrun-release.json, read as strict UTF-8 with the BOM stripped and CRLF turned into LF, with package.json
-// replaced by its canonical projection at the base version. release_hash = canonicalDigest(source map), the step 6
-// digest of scripts/plugin-package.mjs. The package version is `<base>.r<release_hash[0..12]>`.
+// replaced by its canonical projection at the base version, plus one synthetic entry ':release-identity' holding the
+// stable JSON of {collector_version, compat} (review m1: binds the manifest's compat and collector version; the plugin
+// cannot be bound this way because its version embeds the release hash, so it is bound by a rebuild instead).
+// release_hash = canonicalDigest(source map), the step 6 digest of scripts/plugin-package.mjs. The package version is
+// `<base>.r<release_hash[0..12]>`. The synthetic name contains ':', which no packed file name can (isSafeName).
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildPlugin, canonicalDigest, renameWithRetry, verifyPlugin } from '../../scripts/plugin-package.mjs';
-import { collectorVersion } from '../workflow/collector.mjs';
+import { COLLECTOR_APP_FILES, COLLECTOR_BASE_VERSION, collectorVersion } from '../workflow/collector.mjs';
 import { COMPAT } from './compat.mjs';
 import { KordrunError, fail, fromPluginError } from './errors.mjs';
 import { checkTarball } from './tar.mjs';
@@ -105,7 +108,55 @@ export function canonicalPackageJson(text, baseVersion) {
 
 const inSourceMap = name => name !== MANIFEST_NAME && name !== PLUGIN_DIR && !name.startsWith(PLUGIN_DIR + '/');
 
-function sourceMapFrom(fileList, readBytes, { baseVersion } = {}) {
+export const IDENTITY_ENTRY = ':release-identity';
+
+/** The {compat, collector_version} pair bound into release_hash, taken from a manifest. */
+export const releaseIdentity = manifest => ({ compat: manifest.compat, collector_version: manifest.collector.version });
+
+/** Text of the synthetic identity entry: stable JSON (keys sorted at every level) of {collector_version, compat}. */
+export function identityText({ compat, collector_version: collectorVersionValue }) {
+  if (!isPlainObject(compat) || typeof collectorVersionValue !== 'string') throw new TypeError('identity needs a compat object and a collector_version string.');
+  return JSON.stringify(sortKeys({ collector_version: collectorVersionValue, compat })) + '\n';
+}
+
+// F-05 canonical bytes: strict UTF-8 text with the BOM stripped and CRLF turned into LF; other bytes stay raw.
+function collectorCanonicalBytes(bytes) {
+  let text;
+  try { text = utf8.decode(bytes); } catch { return bytes; }
+  if (text.charCodeAt(0) === BOM) text = text.slice(1);
+  return Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8');
+}
+
+/**
+ * The F-05 collector identity recomputed from bytes (`readBytes(name) -> Buffer|null`) of COLLECTOR_APP_FILES, in that
+ * order: `<COLLECTOR_BASE_VERSION>+<hash12>` over `name NUL canonical-bytes NUL`. Same algorithm as
+ * collectorVersion() in collector.mjs (release-pack asserts both agree). Missing files throw missing-files.
+ */
+export function collectorVersionFromBytes(readBytes) {
+  const digest = createHash('sha256');
+  const missing = [];
+  for (const name of COLLECTOR_APP_FILES) {
+    const bytes = readBytes(name);
+    if (bytes === null || bytes === undefined) { missing.push(name); continue; }
+    digest.update(name + '\0').update(collectorCanonicalBytes(bytes)).update('\0');
+  }
+  if (missing.length) fail('missing-files', 'Collector files are missing: ' + listNames(missing) + '.');
+  return COLLECTOR_BASE_VERSION + '+' + digest.digest('hex').slice(0, 12);
+}
+
+/**
+ * Refuses a manifest whose collector file set is not COLLECTOR_APP_FILES or whose collector.version differs from the
+ * version recomputed from the packed tools/workflow files (`readBytes(relativeName)`).
+ */
+export function checkCollectorIdentity(manifest, readBytes) {
+  const listed = Object.keys(manifest.collector.files).sort(byCodePoint);
+  const expected = [...COLLECTOR_APP_FILES].sort(byCodePoint);
+  if (listed.length !== expected.length || listed.some((name, i) => name !== expected[i])) invalid('collector.files is not the collector app file set of this CLI');
+  const version = collectorVersionFromBytes(name => readBytes('tools/workflow/' + name));
+  if (version !== manifest.collector.version) invalid('collector.version ' + manifest.collector.version + ' differs from the packaged collector files (' + version + ')');
+}
+
+function sourceMapFrom(fileList, readBytes, { baseVersion, identity } = {}) {
   if (!Array.isArray(fileList)) throw new TypeError('fileList must be an array of relative names.');
   const map = new Map();
   for (const name of [...new Set(fileList)].sort(byCodePoint)) {
@@ -119,10 +170,15 @@ function sourceMapFrom(fileList, readBytes, { baseVersion } = {}) {
     map.set(name, name === 'package.json' ? canonicalPackageJson(text, baseVersion) : text);
   }
   if (!map.has('package.json')) fail('release-manifest-invalid', 'The release source map has no package.json.');
+  if (identity !== undefined && identity !== null) map.set(IDENTITY_ENTRY, identityText(identity));
   return map;
 }
 
-/** Source map read from files below root. Names outside the source map (claude-plugin/**, the manifest) are skipped. */
+/**
+ * Source map read from files below root. Names outside the source map (claude-plugin/**, the manifest) are skipped.
+ * Options: `baseVersion` (package.json projection) and `identity` ({compat, collector_version}; adds the synthetic
+ * ':release-identity' entry). release_hash is the digest of the map WITH the identity entry.
+ */
 export function computeSourceMap(root, fileList, options = {}) {
   return sourceMapFrom(fileList, name => {
     const stat = lstatOrNull(join(root, name));
@@ -220,9 +276,10 @@ function pluginCall(fn, prefix) {
 
 /**
  * verifyPackage(pkgRoot, { expectHash?, rebuildPlugin = true }) -> { manifest, file_count }
- * Checks the installed package against its manifest: exact file set, per-file sha256, the recomputed release_hash,
- * the prebuilt plugin (verifyPlugin plus a rebuild from the package's own sources) and, for this CLI's own package,
- * the derived compat and collector version. `expectHash` must equal the release_hash (release-mismatch).
+ * Checks the installed package against its manifest: exact file set, per-file sha256, the recomputed release_hash
+ * (sources plus the {compat, collector_version} identity entry), the collector version recomputed from the packaged
+ * app files, the prebuilt plugin (verifyPlugin plus a rebuild from the package's own sources) and, for this CLI's own
+ * package, compat equal to COMPAT. `expectHash` must equal the release_hash (release-mismatch).
  */
 export function verifyPackage(pkgRoot, { expectHash, rebuildPlugin = true } = {}) {
   if (expectHash !== undefined && (typeof expectHash !== 'string' || !HEX64.test(expectHash.toLowerCase()))) {
@@ -246,8 +303,9 @@ export function verifyPackage(pkgRoot, { expectHash, rebuildPlugin = true } = {}
   let pkg;
   try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { invalid('package.json is not valid JSON'); }
   if (!isPlainObject(pkg) || pkg.name !== 'kordrun' || pkg.version !== manifest.version) invalid('package.json name or version differs from the manifest');
-  const recomputed = releaseHash(computeSourceMap(root, manifest.source_files, { baseVersion: manifest.base_version }));
-  if (recomputed !== manifest.release_hash) fail('release-mismatch', 'The package sources hash to a different release_hash than kordrun-release.json states.');
+  const recomputed = releaseHash(computeSourceMap(root, manifest.source_files, { baseVersion: manifest.base_version, identity: releaseIdentity(manifest) }));
+  if (recomputed !== manifest.release_hash) fail('release-mismatch', 'The package sources, compat and collector version hash to a different release_hash than kordrun-release.json states.');
+  checkCollectorIdentity(manifest, name => readFileSync(join(root, name)));
 
   const plugin = pluginCall(() => verifyPlugin(join(root, PLUGIN_DIR)), 'Prebuilt plugin: ');
   if (plugin.source_hash !== manifest.plugin.source_hash || plugin.version !== manifest.plugin.version || plugin.install_record_sha256 !== manifest.plugin.install_record_sha256) {

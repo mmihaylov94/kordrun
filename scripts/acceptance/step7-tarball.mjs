@@ -430,6 +430,20 @@ async function runPhase(values) {
       if (treeHash(foreignConfig) !== snapshot) throw new Error('the foreign plugin changed');
       if (existsSync(foreignHome)) throw new Error('a refused init created the home');
     });
+    await evidence.check('check-legacy-plugin', 'AC-05', 'tarball', 'check refuses a schema 1 (legacy) plugin before npm install and changes nothing (decision 005, MA3)', () => {
+      const legacyConfig = join(dirs.foreign, 'legacy-claude'), legacyHome = join(dirs.foreign, 'legacy-home');
+      const target = join(legacyConfig, 'skills', 'kordrun');
+      const files = { '.claude-plugin/plugin.json': JSON.stringify({ name: 'kordrun', version: '0.2.0-dev.0.2c26b796b737' }, null, 2) + '\n', 'skills/task/SKILL.md': '# Legacy task\n' };
+      for (const [name, text] of Object.entries(files)) { mkdirSync(dirname(join(target, name)), { recursive: true }); writeFileSync(join(target, name), text); }
+      writeFileSync(join(target, 'kordrun-install.json'), JSON.stringify({ owner: 'kordrun', schema_version: 1, source_hash: '2c26b796b737'.padEnd(64, '0'), version: '0.2.0-dev.0.2c26b796b737',
+        files: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha(text)])) }, null, 2) + '\n');
+      const snapshot = treeHash(legacyConfig);
+      const result = kordrun(['check', tgz('t2'), '--home', legacyHome, '--data-dir', join(dirs.foreign, 'legacy-data')], { extraEnv: { CLAUDE_CONFIG_DIR: legacyConfig } });
+      if (result.code !== 1 || !result.json?.refusals?.some(item => item.component === 'plugin')) throw new Error('not refused: ' + brief(result));
+      if (treeHash(legacyConfig) !== snapshot) throw new Error('the legacy plugin folder changed');
+      if (existsSync(legacyHome)) throw new Error('a refused check created the home');
+      versionIs('base');
+    });
     // Foreign state in the main configuration: settings, another plugin.
     mkdirSync(join(dirs.config, 'skills', 'other-plugin'), { recursive: true });
     writeFileSync(join(dirs.config, 'skills', 'other-plugin', 'SKILL.md'), '# Another plugin\n');

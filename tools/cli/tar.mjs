@@ -5,7 +5,8 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { fail } from './errors.mjs';
 import {
-  MANIFEST_NAME, PLUGIN_DIR, canonicalText, computeSourceMapFromBuffers, isSafeName, parseManifest, releaseHash,
+  MANIFEST_NAME, PLUGIN_DIR, canonicalText, checkCollectorIdentity, computeSourceMapFromBuffers, isSafeName, parseManifest, releaseHash,
+  releaseIdentity,
 } from './release.mjs';
 
 export const MAX_TARBALL_BYTES = 64 * 1024 * 1024;
@@ -139,11 +140,18 @@ export function readTarball(file, { expectSha256 } = {}) {
 }
 
 /**
- * checkTarball(file, { expectSha256? }) -> { sha256, manifest }
+ * checkTarball(file, { expectSha256?, expectReleaseHash? }) -> { sha256, manifest }
  * readTarball, then: package/kordrun-release.json is valid; every listed file is present with the listed sha256 and
- * no file is unlisted; package.json carries the manifest version; the source map recomputes to release_hash.
+ * no file is unlisted; package.json carries the manifest version; the source map plus the {compat, collector_version}
+ * identity entry recomputes to release_hash (release-mismatch); the collector version recomputed from the packed
+ * COLLECTOR_APP_FILES equals collector.version (release-manifest-invalid); and, when given, `expectReleaseHash`
+ * (alias `releaseHash`; 64 hex, any case) equals release_hash (release-mismatch; a malformed value is usage).
  */
-export function checkTarball(file, { expectSha256 } = {}) {
+export function checkTarball(file, { expectSha256, expectReleaseHash, releaseHash: releaseHashAlias } = {}) {
+  const expected = expectReleaseHash ?? releaseHashAlias;
+  if (expected !== undefined && expected !== null && (typeof expected !== 'string' || !HEX64.test(expected.toLowerCase()))) {
+    fail('usage', 'The expected release hash must be 64 hexadecimal characters.');
+  }
   const { sha256: digest, entries } = readTarball(file, { expectSha256 });
   if (!entries.has(MANIFEST_NAME)) fail('release-manifest-missing', 'The tarball has no kordrun-release.json; it is not a Kordrun release (a pack:local archive has none). Nothing changed.');
   const text = canonicalText(entries.get(MANIFEST_NAME));
@@ -160,7 +168,13 @@ export function checkTarball(file, { expectSha256 } = {}) {
   try { pkg = JSON.parse(entries.get('package.json').toString('utf8')); } catch { fail('release-manifest-invalid', 'package.json in the tarball is not valid JSON.'); }
   if (pkg?.name !== 'kordrun' || pkg?.version !== manifest.version) fail('release-manifest-invalid', 'package.json in the tarball names a different package or version than kordrun-release.json.');
   if (!listed.some(name => name.startsWith(PLUGIN_DIR + '/'))) fail('missing-files', 'The tarball has no prebuilt plugin.');
-  const recomputed = releaseHash(computeSourceMapFromBuffers(entries, manifest.source_files, { baseVersion: manifest.base_version }));
-  if (recomputed !== manifest.release_hash) fail('release-mismatch', 'The tarball sources hash to a different release_hash than kordrun-release.json states. Nothing changed.');
+  const recomputed = releaseHash(computeSourceMapFromBuffers(entries, manifest.source_files, { baseVersion: manifest.base_version, identity: releaseIdentity(manifest) }));
+  if (recomputed !== manifest.release_hash) {
+    fail('release-mismatch', 'The tarball sources, compat and collector version hash to a different release_hash than kordrun-release.json states. Nothing changed.');
+  }
+  checkCollectorIdentity(manifest, name => (entries.has(name) ? entries.get(name) : null));
+  if (expected !== undefined && expected !== null && expected.toLowerCase() !== manifest.release_hash) {
+    fail('release-mismatch', 'The tarball is release ' + manifest.release_hash + ', not the expected ' + expected.toLowerCase() + '. Nothing changed.');
+  }
   return { sha256: digest, manifest };
 }

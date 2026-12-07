@@ -15,11 +15,11 @@ import { LOCK_LABEL, deleteState, emptyState, readHomeLock, readState, resolveHo
 import { installPlugin, removePlugin, replacePlugin, restorePlugin, verifyPlugin } from '../../scripts/plugin-package.mjs';
 import {
   SWITCH_MARKER, dataDirId, ensureCollectorRunning, hookDataDir, installCollector, main as collectorMain, mentionsPath, probeHealth,
-  readInstall, restoreInterruptedSwitch, status as collectorStatus, uninstallCollector,
+  readInstall, restoreInterruptedSwitch, restoreWaitOf, status as collectorStatus, uninstallCollector,
 } from '../workflow/collector.mjs';
 import { LEGACY_TASK_NAMES, TEST_PREFIX, candidateTaskNames } from '../workflow/collector-windows.mjs';
 import { pathKey } from '../workflow/audit-store.mjs';
-import { STORE_ERROR_CODES, insideRealDefault, resolveAuditDataDir, resolveMachineDir } from '../workflow/machine-local.mjs';
+import { STORE_ERROR_CODES, insideRealDefault, pathWithin, resolveAuditDataDir, resolveMachineDir } from '../workflow/machine-local.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, NOT_INSTALLED: 3, UNHEALTHY: 4, RESTORED: 5, RESTORE_FAILED: 6, UNSUPPORTED: 7 });
 const DEFAULT_PORT = 4320;
@@ -291,8 +291,8 @@ function portBound(port) {
   });
 }
 
-/** D10 and port checks before a first collector install (read-only). Returns refusals. */
-async function collectorPreflight(ctx, deps, loc, state) {
+/** D10 and port checks before a first collector install (read-only). Returns refusals. skip: { tasks, port } (check only). */
+async function collectorPreflight(ctx, deps, loc, state, skip = {}) {
   const refusals = [];
   const add = (reason, message) => refusals.push({ component: 'collector', reason, message });
   if (existsSync(join(loc.installDir, '.git'))) add('collector-in-git-checkout', 'The collector install directory is a git checkout; choose another directory. Nothing changed.');
@@ -300,7 +300,7 @@ async function collectorPreflight(ctx, deps, loc, state) {
   if (!managed && (existsSync(join(loc.installDir, 'install.json')) || existsSync(join(loc.installDir, 'app')))) {
     add('collector-unmanaged', 'The collector install directory already holds a collector that this Kordrun installation does not manage; remove it with collector.mjs uninstall or choose another directory. Nothing changed.');
   }
-  for (const name of loc.candidates) {
+  for (const name of skip.tasks ? [] : loc.candidates) {
     const info = deps.scheduler.query(name);
     if (info.exists && !mentionsPath(info.actionCommand, loc.installDir)) add('collector-task-foreign', `The scheduled task ${name} exists but does not run this collector install; it was left unchanged. Nothing changed.`);
   }
@@ -314,7 +314,7 @@ async function collectorPreflight(ctx, deps, loc, state) {
     add('collector-hook-mismatch', 'Audit hooks would not find the collector data: set KORDRUN_AUDIT_HOME (or DAYFLOW_AUDIT_HOME) to the collector data directory'
       + ' (or omit --data-dir) and restart Claude and VS Code first. Nothing changed.');
   }
-  if (!managed) {
+  if (!managed && !skip.port) {
     const health = await deps.probe(loc.port, { timeoutMs: 1000 });
     if (health || await portBound(loc.port)) add('collector-port-busy', `Port ${loc.port} is already in use; pass --port with a free port. Nothing changed.`);
   }
@@ -410,9 +410,27 @@ const sink = () => {};
 function collectorDeps(ctx, deps, extra = {}) {
   return {
     scheduler: deps.scheduler, probe: deps.probe, exec: deps.exec, platform: ctx.platform, now: ctx.nowMs(), out: sink, warn: sink,
-    waitMs: ctx.waitMs, stopWaitMs: ctx.stopWaitMs, env: ctx.env, ...extra,
+    waitMs: ctx.waitMs, stopWaitMs: ctx.stopWaitMs, restoreWaitMs: restoreWaitOf(ctx.restoreWaitMs), env: ctx.env, ...extra,
   };
 }
+
+/**
+ * Review MA1: after a thrown collector install or switch, try to bring the previous collector back (the kept switch
+ * marker, then the recorded install) and report whether it is verified healthy at `prevVersion`. Never throws.
+ */
+async function verifyPreviousCollector(ctx, deps, state, prevVersion) {
+  if (!state.collector || ctx.platform !== 'win32' || !prevVersion) return { healthy: false };
+  const installDir = state.collector.install_dir;
+  try {
+    const restored = await restoreInterruptedSwitch(installDir, collectorDeps(ctx, deps));
+    if (restored.outcome === 'restore-failed') return { healthy: false };
+    const running = await ensureCollectorRunning(installDir, collectorDeps(ctx, deps, { waitMs: restoreWaitOf(ctx.restoreWaitMs) }));
+    return running.healthy && running.version === prevVersion ? { healthy: true, instance_id: running.instance_id, started_at: running.started_at } : { healthy: false };
+  } catch { return { healthy: false }; }
+}
+
+/** The redacted reason text of a thrown collector error (no paths, no stack). */
+const errorText = error => String(error?.code ?? error?.name ?? 'error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'error';
 
 function collectorOpts(state, release, settingsPath) {
   const c = state.collector;
@@ -429,7 +447,7 @@ function collectorComponent(state, outcome, version) {
 }
 
 const collectorRefusal = installed => ({ component: installed.reason === 'content-changed' ? 'release' : installed.reason === 'node-unsupported' || installed.reason === 'incompatible-audit-layout' ? 'compat' : 'collector',
-  reason: installed.reason ?? 'collector-stop-failed', message: installed.message ?? 'The collector install was refused.' });
+  reason: installed.reason ?? 'collector-switch-failed', message: installed.message ?? 'The collector install was refused.' });
 
 // --------------------------------------------------------------------------------------------------
 // Mutating command frame (D7): preflight, home, lock, recovery, preflight again
@@ -527,11 +545,37 @@ function initPlan(ctx, home) {
   return { state, configHome, loc, settings };
 }
 
+/**
+ * Review MA2: the collector install directory may neither equal, contain nor lie inside the Kordrun home, the audit
+ * data directory or the Claude directory (`remove` deletes it recursively). A data directory inside the home stays allowed.
+ */
+function overlapRefusals(ctx, home, configHome, installDir, dataDir) {
+  const refusals = [];
+  for (const [path, label] of [[home, 'the Kordrun home'], [dataDir, 'the audit data directory'], [configHome, 'the Claude configuration directory']]) {
+    if (set(path) && set(installDir) && (pathWithin(installDir, path, process.platform) || pathWithin(path, installDir, process.platform))) {
+      refusals.push({ component: 'collector', reason: 'collector-location-overlap', message: 'The collector install directory overlaps ' + label
+        + ' (equal, inside or containing it); kordrun remove deletes the install directory, so choose a separate --install-dir. Nothing changed.' });
+    }
+  }
+  return refusals;
+}
+
+/** Review m5: a --tarball of init or update must verify and carry exactly this CLI's release (read-only preflight). */
+function checkOwnTarball(ctx) {
+  if (ctx.flags.tarball === undefined) return;
+  const tarball = checkTarball(resolve(ctx.cwd, ctx.flags.tarball));
+  if (tarball.manifest.release_hash !== ctx.manifest.release_hash) {
+    fail('tarball-release-differs', 'The tarball is release ' + versionShown(tarball.manifest.version) + ', not this CLI\'s release ' + versionShown(ctx.cli.version) + '. Nothing changed.');
+  }
+}
+
 async function initPreflight(ctx, deps, home, result) {
   requireRelease(ctx);
   verifyPackage(ctx.pkgRoot, { rebuildPlugin: false });
+  checkOwnTarball(ctx);
   const plan = initPlan(ctx, home);
   const refusals = compatRefusals(ctx, ctx.manifest.compat, plan.state, plan.loc?.dataDir ?? null, plan.loc?.installDir ?? null);
+  if (plan.loc) refusals.push(...overlapRefusals(ctx, home, plan.configHome.dir, plan.loc.installDir, plan.loc.dataDir));
   const plugin = inspectPlugin(plan.configHome.dir);
   if (plugin.state === 'installed' && plugin.source_hash !== ctx.manifest.plugin.source_hash) {
     refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version)
@@ -596,24 +640,49 @@ async function initForward(ctx, deps, home, state, release, settingsPath, result
   let exit = EXIT.OK;
   if (state.collector && ctx.platform === 'win32') {
     let installed;
+    const prevCollector = state.pending?.collector?.prev_version ?? readInstall(state.collector.install_dir)?.version ?? null;
     try {
       installed = await installCollector(collectorOpts(state, release, settingsPath), collectorDeps(ctx, deps, { sourceDir: join(release.dir, 'collector'), checkpoint: step }));
     } catch (error) {
-      installed = { outcome: 'refused', reason: 'collector-stop-failed', message: 'The collector install failed (' + (error?.message ?? error) + ') and was rolled back.' };
+      // Review MA1/m2: a thrown install keeps the pending record (exit 6, kordrun recover) unless the previous
+      // collector is verified healthy again; a first install has no previous collector to verify.
+      const back = await verifyPreviousCollector(ctx, deps, state, prevCollector);
+      const message = 'The collector install failed (' + errorText(error) + ')' + (back.healthy ? '; the previous collector ' + versionShown(prevCollector) + ' runs again.' : '.');
+      if (!back.healthy) {
+        writeState(home, state);
+        result.components.collector = { ...collectorComponent(state, 'restore-failed', prevCollector), healthy: false };
+        result.refusals.push({ component: 'collector', reason: 'collector-install-failed', message: message + ' The interruption is kept; run kordrun recover.' });
+        result.next.push('kordrun recover');
+        result.recovered = null;
+        return finish(result, EXIT.RESTORE_FAILED, 'restore-failed');
+      }
+      installed = { outcome: 'restored', reason: 'collector-install-failed', message, version: prevCollector, healthy: true, instance_id: back.instance_id, started_at: back.started_at };
     }
-    result.components.collector = { ...collectorComponent(state, installed.outcome, installed.version), healthy: Boolean(installed.healthy),
-      instance_id: installed.instance_id ?? null, started_at: installed.started_at ?? null };
-    if (installed.outcome === 'refused' || installed.outcome === 'restore-failed' || installed.outcome === 'restored') {
-      // The plugin stays installed; the collector is recorded only once it is installed (rerun init to complete it).
+    result.components.collector = { ...collectorComponent(state, installed.outcome, installed.outcome === 'restored' ? installed.previous_version ?? installed.version : installed.version),
+      healthy: Boolean(installed.healthy || installed.restored_healthy), instance_id: installed.instance_id ?? null, started_at: installed.started_at ?? null };
+    if (installed.outcome === 'restore-failed') {
+      // Review MA1: the previous collector is not verified running: keep the pending record for kordrun recover.
+      writeState(home, state);
+      result.refusals.push(collectorRefusal(installed));
+      result.next.push('kordrun recover');
+      return finish(result, EXIT.RESTORE_FAILED, 'restore-failed');
+    }
+    if (installed.outcome === 'refused' || installed.outcome === 'restored') {
+      // Review m2: the plugin (and release) stay installed and are recorded; the collector is recorded only once it is
+      // installed. Exit 1 only when nothing changed, otherwise exit 4 with "kordrun init" to complete the collector.
       const refusal = collectorRefusal(installed);
       state.collector = installed.outcome === 'refused' && !readInstall(state.collector.install_dir) ? null : state.collector;
+      const changedSomething = result.changed.some(item => item === 'plugin' || item === 'release') || state.current !== release.manifest.version;
       state.current = release.manifest.version;
       state.pending = null;
-      history(ctx, state, 'init', null, release.manifest.version, 'refused');
+      history(ctx, state, 'init', null, release.manifest.version, changedSomething ? 'installed' : 'refused');
       writeState(home, state);
       result.active = activeOf(state);
       result.next.push('kordrun init');
-      return refuse(result, [refusal], installed.outcome === 'restore-failed' ? EXIT.RESTORE_FAILED : EXIT.REFUSED);
+      if (!changedSomething) return refuse(result, [refusal], EXIT.REFUSED);
+      if (!result.changed.includes('state')) result.changed.push('state');
+      result.refusals.push(refusal);
+      return finish(result, EXIT.UNHEALTHY, 'installed');
     }
     if (installed.outcome === 'installed' || installed.outcome === 'upgraded') result.changed.push('collector');
     if (!installed.healthy) {
@@ -690,16 +759,35 @@ function switchPreflight(ctx, deps, home, targetManifest) {
     refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version)
       + ') but not the copy recorded in the installation state; nothing changed.' });
   }
-  if (state.collector && ctx.platform === 'win32') {
-    for (const name of state.collector.task_candidates) {
-      const info = deps.scheduler.query(name);
-      if (info.exists && !mentionsPath(info.actionCommand, state.collector.install_dir)) {
-        refusals.push({ component: 'collector', reason: 'collector-task-foreign', message: `The scheduled task ${name} does not run the managed collector install; nothing changed.` });
-      }
-    }
-  }
+  if (state.collector && ctx.platform === 'win32') refusals.push(...managedCollectorRefusals(ctx, deps, state));
   if (refusals.length) throw Object.assign(new Error('refused'), { refusals });
   return { state, prevHash: plugin.state === 'installed' ? plugin.source_hash : null };
+}
+
+/**
+ * Read-only collector checks for a recorded (managed) collector before a switch (review m4): foreign candidate tasks,
+ * the checks installCollector applies later (git checkout, legacy task when unguarded, hook mismatch).
+ */
+function managedCollectorRefusals(ctx, deps, state) {
+  const refusals = [];
+  const add = (reason, message) => refusals.push({ component: 'collector', reason, message });
+  const c = state.collector;
+  for (const name of c.task_candidates) {
+    const info = deps.scheduler.query(name);
+    if (info.exists && !mentionsPath(info.actionCommand, c.install_dir)) add('collector-task-foreign', `The scheduled task ${name} does not run the managed collector install; nothing changed.`);
+  }
+  if (existsSync(join(c.install_dir, '.git'))) add('collector-in-git-checkout', 'The collector install directory is a git checkout; nothing changed.');
+  if (!ctx.guard) {
+    for (const name of LEGACY_TASK_NAMES) {
+      if (deps.scheduler.query(name).exists) add('collector-legacy-task', `The legacy collector task ${name} exists; replacing an existing collector is a later roadmap step. Nothing changed.`);
+    }
+  }
+  const hook = hookDataDir(ctx.env);
+  if (!hook || hook.error || !sameDir(hook, c.data_dir)) {
+    add('collector-hook-mismatch', 'Audit hooks would not find the collector data: set KORDRUN_AUDIT_HOME (or DAYFLOW_AUDIT_HOME) to the recorded collector data directory'
+      + ' and restart Claude and VS Code first. Nothing changed.');
+  }
+  return refusals;
 }
 
 /** The plugin and collector switch of update and rollback (R1 2.6 order with R2 D2/D3). */
@@ -748,7 +836,13 @@ async function switchRelease(ctx, deps, home, state, target, action, prevHash, r
     try {
       switched = await installCollector(collectorOpts(state, target, null), collectorDeps(ctx, deps, { sourceDir: join(target.dir, 'collector'), checkpoint: step }));
     } catch (error) {
-      switched = { outcome: 'refused', reason: 'collector-stop-failed', message: 'The collector switch failed (' + (error?.message ?? error) + ').' };
+      // Review MA1: a thrown switch is never "nothing changed". It counts as restored only when the previous collector
+      // is verified healthy again; otherwise the pending record is kept (exit 6, kordrun recover).
+      const back = await verifyPreviousCollector(ctx, deps, state, prevCollector);
+      const message = 'The collector switch failed (' + errorText(error) + ')' + (back.healthy ? '; the previous collector ' + versionShown(prevCollector) + ' was restored and is healthy.' : '.');
+      switched = back.healthy
+        ? { outcome: 'restored', reason: 'collector-switch-failed', failure: 'switch-error', message, version: target.manifest.collector.version, previous_version: prevCollector, restored_healthy: true, instance_id: back.instance_id, started_at: back.started_at }
+        : { outcome: 'restore-failed', reason: 'collector-switch-failed', message: message + ' The interruption is kept; run kordrun recover.' };
     }
     result.components.collector = { ...collectorComponent(state, switched.outcome, switched.version), healthy: Boolean(switched.healthy || switched.restored_healthy),
       instance_id: switched.instance_id ?? null, started_at: switched.started_at ?? null };
@@ -769,7 +863,7 @@ async function switchRelease(ctx, deps, home, state, target, action, prevHash, r
       prune(home, state, result); // a failed candidate that is neither current nor previous leaves the store
       writeState(home, state);
       if (switched.outcome === 'refused') return refuse(result, [collectorRefusal(switched)]);
-      result.refusals.push({ component: 'collector', reason: switched.failure === 'health-timeout' ? 'collector-unhealthy' : 'collector-switch-failed', message: switched.message });
+      result.refusals.push({ component: 'collector', reason: switched.failure === 'health-timeout' ? 'collector-unhealthy' : 'collector-switch-failed', message: switched.message ?? 'The collector switch failed; the previous collector was restored.' });
       cliRollbackNext(ctx, home, state, from, result);
       return finish(result, EXIT.RESTORED, 'restored');
     }
@@ -806,10 +900,7 @@ export async function update(ctx, deps) {
       fail('use-rollback', 'This kordrun (' + versionShown(ctx.cli.version) + ') is older than the active release ' + versionShown(state.current)
         + '; use kordrun rollback to switch back, or install a newer CLI. Nothing changed.', 'state');
     }
-    if (ctx.flags.tarball !== undefined) {
-      const tarball = checkTarball(resolve(ctx.cwd, ctx.flags.tarball));
-      if (tarball.manifest.release_hash !== ctx.manifest.release_hash) fail('tarball-release-differs', 'The tarball is release ' + versionShown(tarball.manifest.version) + ', not this CLI\'s release ' + versionShown(ctx.cli.version) + '. Nothing changed.');
-    }
+    checkOwnTarball(ctx);
     checked = switchPreflight(ctx, deps, home, ctx.manifest);
   };
   return mutating(ctx, deps, result, home, {
@@ -885,6 +976,8 @@ export async function remove(ctx, deps) {
         }
       }
     }
+    // Review MA2: an installation recorded before the overlap check is refused before anything is removed.
+    if (state.collector) refusals.push(...overlapRefusals(ctx, home, state.config_home, state.collector.install_dir, state.collector.data_dir));
     if (refusals.length) throw Object.assign(new Error('refused'), { refusals });
   };
   const outcome = await mutating(ctx, deps, result, home, {
@@ -906,7 +999,14 @@ async function removeForward(ctx, deps, home, state, result) {
     if (ctx.platform === 'win32' || existsSync(state.collector.install_dir)) {
       const removed = await uninstallCollector({
         installDir: state.collector.install_dir, installed: readInstall(state.collector.install_dir), candidates: state.collector.task_candidates, dataDir: state.collector.data_dir,
+        protect: [home, state.config_home],
       }, { platform: ctx.platform, probe: deps.probe, exec: deps.exec, scheduler: deps.scheduler, out: sink, err: sink, stopWaitMs: ctx.stopWaitMs });
+      if (removed.reason === 'collector-location-overlap') {
+        // Nothing was changed by uninstallCollector and the plugin comes after the collector: drop the interruption.
+        state.pending = null;
+        writeState(home, state);
+        return refuse(result, [{ component: 'collector', reason: 'collector-location-overlap', message: removed.message }]);
+      }
       if (removed.reason === 'collector-stop-failed') {
         writeState(home, state);
         result.next.push('kordrun recover');
@@ -1028,7 +1128,7 @@ async function recoverPending(ctx, deps, home, state, result) {
     if (restored.outcome === 'restore-failed') { collectorOk = false; collectorMessage = restored.message; }
     else {
       rmSync(join(installDir, 'app.new'), { recursive: true, force: true, maxRetries: 5 });
-      const running = await ensureCollectorRunning(installDir, collectorDeps(ctx, deps));
+      const running = await ensureCollectorRunning(installDir, collectorDeps(ctx, deps, { waitMs: restoreWaitOf(ctx.restoreWaitMs) }));
       collectorOk = running.healthy && (!pending.collector.prev_version || running.version === pending.collector.prev_version);
       if (!collectorOk) collectorMessage = 'The previous collector ' + versionShown(pending.collector.prev_version) + ' did not report healthy.';
     }
@@ -1055,6 +1155,7 @@ async function recoverPending(ctx, deps, home, state, result) {
   }
   state.pending = null;
   history(ctx, state, pending.action, pending.from, pending.to, 'recovered-restored');
+  prune(home, state, result); // review m10: the candidate leaves the store, as on the direct failure path
   writeState(home, state);
   done('recovered-restored');
   return finish(result, EXIT.OK, 'recovered-restored');
@@ -1128,7 +1229,8 @@ export async function version(ctx) {
 export async function verify(ctx) {
   const result = newResult(ctx);
   if (ctx.flags.tarball !== undefined) {
-    const checked = checkTarball(resolve(ctx.cwd, ctx.flags.tarball), { expectSha256: ctx.flags.sha256?.toLowerCase() });
+    // Review m7/m1: --release-hash is compared through checkTarball's expectReleaseHash (release-mismatch).
+    const checked = checkTarball(resolve(ctx.cwd, ctx.flags.tarball), { expectSha256: ctx.flags.sha256?.toLowerCase(), expectReleaseHash: ctx.flags['release-hash'] });
     result.candidate = candidateOf(checked.manifest);
     result.details = { tarball_sha256: checked.sha256 };
     return finish(result, EXIT.OK, 'checked');
@@ -1140,22 +1242,71 @@ export async function verify(ctx) {
   return finish(result, EXIT.OK, 'checked');
 }
 
-export async function check(ctx) {
+/**
+ * `kordrun check <tgz>` (review MA3): verifies the tarball (sha256 and --release-hash when given), then runs the
+ * read-only inspection that update (state present) or init (no state) would run against the candidate manifest:
+ * compatibility, the installed plugin and the collector (foreign and legacy tasks, git checkout, hook mismatch; for a
+ * first install also unmanaged installs, location overlap and the port). It never writes: no home, lock or state.
+ */
+export async function check(ctx, deps) {
   const result = newResult(ctx);
   const file = ctx.args[0];
-  if (!set(file) || ctx.args.length > 1) fail('usage', 'Use kordrun check <tarball> [--sha256 <hex>].');
-  const checked = checkTarball(resolve(ctx.cwd, file), { expectSha256: ctx.flags.sha256?.toLowerCase() });
-  result.candidate = candidateOf(checked.manifest);
+  if (!set(file) || ctx.args.length > 1) fail('usage', 'Use kordrun check <tarball> [--sha256 <hex>] [--release-hash <hex>].');
+  const checked = checkTarball(resolve(ctx.cwd, file), { expectSha256: ctx.flags.sha256?.toLowerCase(), expectReleaseHash: ctx.flags['release-hash'] });
+  const candidate = checked.manifest;
+  result.candidate = candidateOf(candidate);
   result.details = { tarball_sha256: checked.sha256 };
-  const { state, error } = readStateQuiet(ctx);
+  const { home, state, error } = readStateQuiet(ctx);
   if (error instanceof KordrunError) return refuse(result, error);
   result.active = activeOf(state);
-  let dataDir = state?.collector?.data_dir ?? null;
-  if (!dataDir) {
-    try { dataDir = machineDir(ctx, '/machine/audit_data_dir', ctx.flags['data-dir']).dir; } catch (failure) { if (failure instanceof KordrunError) return refuse(result, failure); throw failure; }
+  const refusals = [];
+  if (state?.current) {
+    // As update: the recorded locations, the candidate's compatibility, the recorded plugin and the managed collector.
+    guardState(ctx, state);
+    if (state.pending) warn(result, 'pending-recovery', 'An interrupted ' + state.pending.action + ' is pending; update and the other changing commands recover it first.');
+    if (state.current !== candidate.version && compareVersions(stripRelease(candidate.version), stripRelease(state.current)) < 0) {
+      refusals.push({ component: 'state', reason: 'use-rollback', message: 'Release ' + versionShown(candidate.version) + ' is older than the active release ' + versionShown(state.current) + '; its update would be refused (use kordrun rollback).' });
+    }
+    refusals.push(...compatRefusals(ctx, candidate.compat, state, state.collector?.data_dir ?? null, state.collector?.install_dir ?? null));
+    if (!state.pending) {
+      try {
+        const plugin = inspectPlugin(state.config_home);
+        const recorded = state.releases[state.current]?.plugin_source_hash ?? null;
+        if (plugin.state === 'installed' && plugin.source_hash !== recorded) {
+          refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version) + ') but not the copy recorded in the installation state; update would refuse.' });
+        }
+      } catch (failure) { const refusal = refusalOf(failure); if (!refusal) throw failure; refusals.push(refusal); }
+      if (state.collector && ctx.platform === 'win32') refusals.push(...managedCollectorRefusals(ctx, deps, state));
+    }
+  } else {
+    // As init: the Claude directory's plugin and, unless --no-collector, the first collector install.
+    try {
+      const configHome = configHomeOf(ctx, state);
+      const plugin = inspectPlugin(configHome.dir);
+      if (plugin.state === 'installed' && plugin.source_hash !== candidate.plugin.source_hash) {
+        refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version) + ') that no installation recorded; init would refuse to replace it.' });
+      }
+      if (!ctx.flags['no-collector']) {
+        if (ctx.platform !== 'win32') {
+          refusals.push({ component: 'collector', reason: 'collector-unsupported-platform', message: 'The collector service is installed on Windows only; pass --no-collector to check a plugin-only installation.' });
+        } else {
+          // Under the test guard the default task names and port are refused, not inspected: without --task-name or
+          // --port those two checks are skipped (and reported), the other checks still run.
+          const skip = { tasks: ctx.guard && ctx.flags['task-name'] === undefined, port: ctx.guard && ctx.flags.port === undefined };
+          const flags = { ...ctx.flags, ...(skip.tasks ? { 'task-name': TEST_PREFIX + 'check' } : {}), ...(skip.port ? { port: String(65535) } : {}) };
+          const loc = collectorLocations({ ...ctx, flags }, state);
+          if (skip.tasks || skip.port) warn(result, 'check-partial', 'The ' + [skip.tasks && 'task name', skip.port && 'port'].filter(Boolean).join(' and ') + ' check was skipped under the test guard; pass --task-name and --port to include it.');
+          refusals.push(...compatRefusals(ctx, candidate.compat, state, loc.dataDir, loc.installDir));
+          if (home) refusals.push(...overlapRefusals(ctx, home, configHome.dir, loc.installDir, loc.dataDir));
+          refusals.push(...await collectorPreflight(ctx, deps, loc, state, skip));
+        }
+      } else refusals.push(...compatRefusals(ctx, candidate.compat, state, null, null));
+    } catch (failure) { const refusal = refusalOf(failure); if (!refusal) throw failure; refusals.push(refusal); }
   }
-  const refusals = compatRefusals(ctx, checked.manifest.compat, state, dataDir, state?.collector?.install_dir ?? null);
-  if (refusals.length) return refuse(result, refusals);
+  if (refusals.length) {
+    const unsupported = refusals.every(item => item.reason === 'collector-unsupported-platform');
+    return refuse(result, refusals, unsupported ? EXIT.UNSUPPORTED : exitForReason(refusals[0].reason) === EXIT.USAGE ? EXIT.USAGE : EXIT.REFUSED);
+  }
   return finish(result, EXIT.OK, 'checked');
 }
 

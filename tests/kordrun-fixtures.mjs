@@ -14,10 +14,11 @@
 //    (`node <install>/app/collector.mjs run --config <install>/install.json`), tracks the processes and kills them;
 //  - in-process and child-process CLI runners (the child process is used for crash points and for guard tests).
 import assert from 'node:assert/strict';
+import { suite, test as nodeTest } from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
+  appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -58,19 +59,21 @@ export async function waitFor(check, { timeoutMs = 30000, intervalMs = 100, what
 }
 
 /** A free loopback port; never 4319 or 4320. */
+const handedOut = new Set();
 export async function freePort() {
   for (;;) {
     const server = createServer();
     await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept); });
     const { port } = server.address();
     await new Promise(accept => server.close(accept));
-    if (port !== 4319 && port !== 4320) return port;
+    if (port !== 4319 && port !== 4320 && !handedOut.has(port)) { handedOut.add(port); return port; }
   }
 }
 
-export async function getHealth(port) {
+/** The collector's /health or null. A stopped collector refuses the connection at once; the timeout only matters for a busy one (parallel suites on a loaded machine). */
+export async function getHealth(port, { timeoutMs = 5000 } = {}) {
   try {
-    const response = await fetch('http://127.0.0.1:' + port + '/health', { signal: AbortSignal.timeout(1000) });
+    const response = await fetch('http://127.0.0.1:' + port + '/health', { signal: AbortSignal.timeout(timeoutMs) });
     return response.ok ? await response.json() : null;
   } catch { return null; }
 }
@@ -335,8 +338,17 @@ export function applyVariant(copy, name) {
   return copy;
 }
 
+// CLI operations of a world run IN this process. A synchronous build (spawnSync, Atomics.wait) while one is in flight stalls its event loop: its
+// health probes time out and a running collector is reported as stopped. Builds therefore happen before the tests start (suiteOf prebuild); this guard
+// turns a build inside a running CLI operation into an explicit failure instead of a flaky one.
+let cliInFlight = 0;
+function assertNoCliInFlight(what) {
+  assert.equal(cliInFlight, 0, 'a synchronous release build must not run while a CLI operation is in flight (' + what + '); list the variant in suiteOf(..., { prebuild })');
+}
+
 function buildFresh(name) {
   assert.ok(VARIANTS[name], 'unknown release variant ' + name);
+  assertNoCliInFlight('building ' + name);
   return packRelease(applyVariant(copyPackageFiles('build-' + name), name), name);
 }
 
@@ -357,10 +369,144 @@ export function packRelease(root, name = 'custom') {
   return { name, root, tgz, sidecar, stdout, info: readJson(sidecar), version: stdout.version, release_hash: stdout.release_hash, tarball_sha256: stdout.tarball_sha256, stderr: run.stderr };
 }
 
+// --------------------------------------------------------------------------------------------------
+// Shared release-build cache (repair round 1, MA5)
+// --------------------------------------------------------------------------------------------------
+// Test files run in separate processes and each needs the same few release variants. A build takes 10 to 35 s, so the builds are
+// kept in the OS temp directory (never in the checkout), keyed by a fingerprint of the sources and the variant:
+//   <tmp>/kordrun-s7-build-cache/<key>/{build.json, <tarball>.tgz, <tarball>.tgz.json, package/}
+// An entry becomes visible only through ONE atomic rename of a complete staging directory, so a partial build is never used, and a
+// `<key>.lock` directory makes concurrent files wait for the first builder instead of building the same variant again. Entries
+// older than a day are pruned on a miss. Set KORDRUN_S7_NO_BUILD_CACHE=1 to bypass the cache.
+const CACHE_ROOT = join(REAL_TMP, 'kordrun-s7-build-cache');
+const CACHE_TTL_MS = 24 * 3600 * 1000;
+const LOCK_STALE_MS = 12 * 60 * 1000;
+const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+let fingerprint = null;
+/** A hash of every source file of the checkout that can end up in a tarball (everything but VCS data, dependencies, outputs and task audits). */
+function sourceFingerprint() {
+  if (fingerprint) return fingerprint;
+  const hash = createHash('sha256');
+  hash.update(process.version + '\0');
+  const skip = new Set(['.git', 'node_modules', 'dist']);
+  const walk = (dir, rel) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const next = rel ? rel + '/' + entry.name : entry.name;
+      if (skip.has(entry.name) || next === 'docs/tasks' || entry.name.endsWith('.tgz')) continue;
+      if (entry.isDirectory()) walk(join(dir, entry.name), next);
+      else if (entry.isFile()) { hash.update(next + '\0'); hash.update(readFileSync(join(dir, entry.name))); hash.update('\0'); }
+    }
+  };
+  walk(REPO, '');
+  fingerprint = hash.digest('hex');
+  return fingerprint;
+}
+const variantKey = name => createHash('sha256')
+  .update(sourceFingerprint() + '\0' + name + '\0' + JSON.stringify(VARIANTS[name], (key, value) => (typeof value === 'function' ? value.toString() : value)))
+  .digest('hex').slice(0, 24);
+
+function renameDirectory(from, to) {
+  for (let attempt = 0; ; attempt += 1) {
+    try { renameSync(from, to); return true; } catch (error) {
+      if (existsSync(to)) return false; // another process published the same entry first
+      if (attempt >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+      sleepSync(150);
+    }
+  }
+}
+function readEntry(dir) {
+  const meta = readJson(join(dir, 'build.json'));
+  const tgz = join(dir, meta.file);
+  return { name: meta.name, root: null, tgz, sidecar: tgz + '.json', stdout: meta.stdout, info: readJson(tgz + '.json'), version: meta.stdout.version, release_hash: meta.stdout.release_hash,
+    tarball_sha256: meta.stdout.tarball_sha256, stderr: '', cached: true, cacheDir: dir };
+}
+function pruneCache() {
+  try {
+    for (const entry of readdirSync(CACHE_ROOT)) {
+      const path = join(CACHE_ROOT, entry);
+      if (Date.now() - lstatSync(path).mtimeMs > CACHE_TTL_MS) rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  } catch { /* best effort: another process may be pruning too */ }
+}
+/** One line per use of the cache (hit, miss with the build time, wait) for measuring; best effort. */
+function logCache(event, name, ms) {
+  try { appendFileSync(join(CACHE_ROOT, 'cache.log'), JSON.stringify({ at: new Date().toISOString(), pid: process.pid, event, variant: name, ms }) + '\n'); } catch { /* best effort */ }
+}
+/**
+ * A PRIVATE copy of a cache entry (tarball and sidecar, a few MB) in this process's workspace. Nothing of the process points into the
+ * shared cache after this, so a concurrent prune, rebuild or a deletion of the cache directory cannot break a test that is running.
+ */
+function snapshotEntry(dir) {
+  const entry = readEntry(dir);
+  const own = join(workspace(), 'build-' + entry.name + '-' + randomUUID().slice(0, 8));
+  mkdirSync(own, { recursive: true });
+  const file = entry.tgz.split(/[\\/]/).pop();
+  cpSync(entry.tgz, join(own, file));
+  cpSync(entry.sidecar, join(own, file + '.json'));
+  return { ...entry, tgz: join(own, file), sidecar: join(own, file + '.json'), cacheDir: undefined };
+}
+
+function buildCached(name) {
+  assert.ok(VARIANTS[name], 'unknown release variant ' + name);
+  const key = variantKey(name);
+  const final = join(CACHE_ROOT, key), lock = final + '.lock';
+  const ready = () => existsSync(join(final, 'build.json'));
+  const started = Date.now();
+  let unreadable = 0;
+  for (;;) {
+    mkdirSync(CACHE_ROOT, { recursive: true }); // the directory may have been deleted meanwhile
+    if (ready()) {
+      try {
+        const entry = snapshotEntry(final);
+        logCache(Date.now() - started > 600 ? 'wait-hit' : 'hit', name, Date.now() - started);
+        return entry;
+      } catch {
+        // Deleted or replaced while it was read: look again, and drop an entry that stays unreadable.
+        unreadable += 1;
+        if (unreadable >= 3) rmSync(final, { recursive: true, force: true });
+        continue;
+      }
+    }
+    try { mkdirSync(lock); break; } catch (error) {
+      if (error.code === 'ENOENT') continue; // the cache directory vanished: it is created again at the top
+      if (error.code !== 'EEXIST') throw error;
+      let age = 0;
+      try { age = Date.now() - lstatSync(lock).mtimeMs; } catch { continue; }
+      if (age > LOCK_STALE_MS || Date.now() - started > LOCK_STALE_MS) { rmSync(lock, { recursive: true, force: true }); continue; }
+      assertNoCliInFlight('waiting for the build cache lock');
+      sleepSync(500); // another test file is building this variant
+    }
+  }
+  const staging = join(CACHE_ROOT, '.staging-' + randomUUID());
+  try {
+    if (ready()) { try { return snapshotEntry(final); } catch { /* build it below */ } }
+    pruneCache();
+    const built = Date.now();
+    const record = buildFresh(name);
+    logCache('miss', name, Date.now() - built);
+    // Publishing is best effort: the build itself (in this process's workspace) is what the caller uses, so a cache that vanished or
+    // was replaced meanwhile only costs the next file a rebuild.
+    try {
+      mkdirSync(CACHE_ROOT, { recursive: true });
+      mkdirSync(staging);
+      const file = record.tgz.split(/[\\/]/).pop();
+      cpSync(record.tgz, join(staging, file));
+      cpSync(record.sidecar, join(staging, file + '.json'));
+      writeFileSync(join(staging, 'build.json'), JSON.stringify({ name, file, stdout: record.stdout }));
+      if (!renameDirectory(staging, final)) rmSync(staging, { recursive: true, force: true });
+    } catch { /* not published */ }
+    return record;
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 const builds = new Map();
-/** The cached build of a variant (built on first use, once per test process). */
+/** The build of a variant: from the shared cache when it exists, built (once, atomically published) otherwise; memoized per process. */
 export function buildRelease(name = 'base') {
-  if (!builds.has(name)) builds.set(name, buildFresh(name));
+  if (!builds.has(name)) builds.set(name, process.env.KORDRUN_S7_NO_BUILD_CACHE === '1' ? buildFresh(name) : buildCached(name));
   return builds.get(name);
 }
 
@@ -381,7 +527,7 @@ export async function extractTarball(tgz, dest) {
 }
 
 const extracted = new Map();
-/** The installed-package equivalent of a variant (its tarball extracted once; treat it as read-only, or copy it). */
+/** The installed-package equivalent of a variant (its tarball extracted once per process, into the workspace; treat it as read-only, or copy it). */
 export async function packageRoot(name = 'base') {
   if (!extracted.has(name)) {
     const build = buildRelease(name);
@@ -457,7 +603,14 @@ export function createFileScheduler({ dir, installDir, dataDir, env }) {
     });
     child.on('error', () => {});
     child.unref();
-    if (child.pid) writeFileSync(pidsFile, JSON.stringify([...read(pidsFile, []), child.pid]));
+    if (child.pid) {
+      writeFileSync(pidsFile, JSON.stringify([...read(pidsFile, []), child.pid]));
+      // The supervisors of this world that have not exited (live.json). pids.json keeps the whole history; a PID that exited can be
+      // reused by another world's process, so the exec stub vouches for and kills only the pids listed here.
+      const liveFile = join(dir, 'live.json');
+      writeFileSync(liveFile, JSON.stringify([...read(liveFile, []).filter(pid => pid !== child.pid), child.pid]));
+      child.on('exit', () => { try { writeFileSync(liveFile, JSON.stringify(read(liveFile, []).filter(pid => pid !== child.pid))); } catch { /* the world is gone */ } });
+    }
   };
   return {
     create(name, xml) { need(name); record('create', name); fault('create'); const all = tasks(); all[name] = { xml, enabled: true }; save(all); },
@@ -497,7 +650,12 @@ export const readCalls = dir => {
 
 /** Stub for child_process.execFileSync as the collector uses it: no git, no real taskkill, no PowerShell. */
 export function createExecStub({ dir, installDir, onKill } = {}) {
-  const pids = () => { try { return JSON.parse(readFileSync(join(dir, 'pids.json'), 'utf8')); } catch { return []; } };
+  // Live supervisors of THIS world only: listed in live.json and still running. A PID that exited may belong to another world's process by now.
+  const liveSupervisors = () => {
+    let listed = [];
+    try { listed = JSON.parse(readFileSync(join(dir, 'live.json'), 'utf8')); } catch { /* none */ }
+    return listed.filter(pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } });
+  };
   const calls = [];
   const stub = (file, args = [], options = {}) => {
     const name = String(file).replace(/^.*[\\/]/, '').toLowerCase();
@@ -505,13 +663,17 @@ export function createExecStub({ dir, installDir, onKill } = {}) {
     if (name === 'git') throw new Error('git is not available in the fixture');
     if (name === 'taskkill.exe' || name === 'taskkill') {
       const pid = Number(args[args.indexOf('/PID') + 1]);
+      if (!liveSupervisors().includes(pid)) {
+        // Not a live supervisor of this world (it exited, its PID may be reused by another world's process): never kill it.
+        return '';
+      }
       onKill?.(pid);
       try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
       return '';
     }
     if (name === 'powershell.exe') {
       const pid = Number(options?.env?.DAYFLOW_PID);
-      if (!pids().includes(pid)) return 'null';
+      if (!liveSupervisors().includes(pid)) return 'null';
       return JSON.stringify({ commandLine: `"${process.execPath}" "${join(installDir, 'app', 'collector.mjs')}" run --config "${join(installDir, 'install.json')}"`,
         created: new Date(Date.now() - 600000).toISOString(), children: [] });
     }
@@ -575,17 +737,25 @@ export async function createWorld(t, { port } = {}) {
     dataDir: snapshotTree(world.dataDir, { ignore: [/^collector(\/|$)/] }), tasks: JSON.stringify(world.tasks()),
   });
   world.killAll = async () => {
-    const health = await getHealth(world.port);
-    const pids = [...world.pids(), ...(health?.pid ? [health.pid] : []), ...(health?.supervisor_pid ? [health.supervisor_pid] : [])];
+    // A busy machine can miss one probe: ask up to three times before deciding that nothing runs on this world's port.
+    let health = null;
+    for (let attempt = 0; attempt < 3 && !health; attempt++) { health = await getHealth(world.port); if (!health && attempt < 2) await new Promise(done => setTimeout(done, 400)); }
+    // Only the processes that answer on THIS world's port right now. The spawned PIDs recorded in pids.json are not killed by number: a
+    // finished supervisor's PID may have been reused by another world's collector (suites run side by side), and killing it would kill that one.
+    const pids = [...(health?.pid ? [health.pid] : []), ...(health?.supervisor_pid ? [health.supervisor_pid] : [])];
     for (const pid of new Set(pids)) {
-      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      if (process.platform === 'win32') await new Promise(done => { const kill = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); kill.on('error', done); kill.on('exit', done); });
       else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
     }
     await waitFor(async () => (await getHealth(world.port)) === null, { timeoutMs: 15000, what: 'the fixture collector to stop' }).catch(() => {});
   };
   world.cleanup = async () => {
     await world.killAll();
-    guardedRemove(dir, 'kordrun-s7-world-');
+    try { guardedRemove(dir, 'kordrun-s7-world-'); } catch (error) {
+      if (error?.code !== 'EPERM' && error?.code !== 'EBUSY') throw error;
+      await world.killAll(); // a collector that was still shutting down held a file
+      guardedRemove(dir, 'kordrun-s7-world-');
+    }
   };
   t.after(() => world.cleanup());
   return world;
@@ -630,10 +800,14 @@ const parseResult = (lines, json) => {
 export async function runCli(world, pkgRoot, args, { json = true, env, deps = {}, checkpoint, waitMs = 25000 } = {}) {
   const main = await loadMain(pkgRoot);
   const out = [], err = [];
-  const code = await main([...args, ...(json ? ['--json'] : [])], {
-    pkgRoot, env: env ?? world.env, platform: 'win32', scheduler: world.scheduler, exec: world.exec, waitMs,
-    out: line => out.push(String(line)), err: line => err.push(String(line)), ...(checkpoint ? { checkpoint } : {}), ...deps,
-  });
+  cliInFlight += 1;
+  let code;
+  try {
+    code = await main([...args, ...(json ? ['--json'] : [])], {
+      pkgRoot, env: env ?? world.env, platform: 'win32', scheduler: world.scheduler, exec: world.exec, waitMs,
+      out: line => out.push(String(line)), err: line => err.push(String(line)), ...(checkpoint ? { checkpoint } : {}), ...deps,
+    });
+  } finally { cliInFlight -= 1; }
   return { code, result: parseResult(out, json), out, err, text: [...out, ...err].join('\n') };
 }
 
@@ -700,4 +874,26 @@ export function assertRefused(run, reason, { exit = CLI_EXIT.REFUSED, component 
   if (component) assert.equal(match.component, component);
   assert.equal(typeof match.message, 'string');
   return match;
+}
+
+// --------------------------------------------------------------------------------------------------
+// Concurrent test suites (repair round 1, MA5)
+// --------------------------------------------------------------------------------------------------
+/**
+ * The scenarios of one file are independent worlds (own directories, own free port, own fake scheduler), so they can run side by
+ * side. `const { test, flush } = suiteOf('name')`: register tests with `test(...)` like node:test, call `flush()` once at the end of the
+ * file. KORDRUN_S7_TEST_CONCURRENCY=1 restores strictly sequential runs (use it when chasing a flaky scenario); the default is 2.
+ */
+export function suiteOf(name, { concurrency = Number(process.env.KORDRUN_S7_TEST_CONCURRENCY) || 2, prebuild = [] } = {}) {
+  const queue = [];
+  return {
+    test: (...args) => { queue.push(args); },
+    flush: () => {
+      // The release builds and the lock waits of the build cache are SYNCHRONOUS and the CLI runs in this process: a build inside one test
+      // would stall the event loop of the test next to it (its health probes time out and report a running collector as stopped). The
+      // variants the file uses are therefore built and extracted here, before any test starts.
+      for (const variant of prebuild) { buildRelease(variant); packageRoot(variant); }
+      return suite(name, { concurrency }, () => { for (const args of queue) nodeTest(...args); });
+    },
+  };
 }

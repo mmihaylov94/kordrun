@@ -2,15 +2,16 @@
 // supervisor on a free port, temporary home, Claude directory, install and data directories). Covers AC-05 (fixture parts),
 // AC-06 to AC-09, AC-14, AC-15 and AC-23 of the step 7 plan. These are fixture checks (F): nothing here reaches a real
 // scheduled task, a real port or the user's profile.
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import {
   CLI_EXIT, HEX64, assertRefused, buildRelease, createWorld, importProduct, makeProjectRepo, packageRoot, readJson, runCli, seedForeignClaude,
-  snapshotTree, tarballEntries, waitFor,
+  snapshotTree, tarballEntries, waitFor, suiteOf
 } from './kordrun-fixtures.mjs';
+
+const { test, flush } = suiteOf('kordrun CLI lifecycle', { prebuild: ['base', 't1b', 't2', 't4'] });
 
 const WAIT = '25';
 const withHome = (world, ...args) => [...args, '--home', world.home];
@@ -601,3 +602,5 @@ test('AC-18: with an installed home, telemetry setup/revert/status --settings in
   const ok = await runCli(world, pkg, withHome(world, 'telemetry', 'status'));
   assert.equal(ok.code, CLI_EXIT.OK, ok.text);
 });
+
+flush();
