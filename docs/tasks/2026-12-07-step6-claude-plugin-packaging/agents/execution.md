@@ -44,5 +44,14 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-07T09:54:39.932Z | dispatch | D018 / W-review | resume / kordrun:code-reviewer / runtime add8de6ecdefaa134 [records/000037.json](../records/000037.json) · [agents/018-reviewer-closure-prompt.md](../agents/018-reviewer-closure-prompt.md) |
 | 2026-12-07T09:56:18.467Z | result | D018 | completed [records/000038.json](../records/000038.json) · [agents/018-reviewer-closure-result.md](../agents/018-reviewer-closure-result.md) |
 | 2026-12-07T09:56:18.963Z | checkpoint | — | freeze [records/000039.json](../records/000039.json) |
+| 2026-12-07T10:01:55.739Z | checkpoint | — | live-acceptance [records/000040.json](../records/000040.json) |
+| 2026-12-07T10:13:55.590Z | checkpoint | — | live-acceptance [records/000041.json](../records/000041.json) |
+| 2026-12-07T10:33:12.906Z | checkpoint | — | live-acceptance [records/000042.json](../records/000042.json) |
+| 2026-12-07T10:34:48.562Z | dispatch | D019 / W-review | resume / kordrun:code-reviewer / runtime add8de6ecdefaa134 [records/000043.json](../records/000043.json) · [agents/019-reviewer-docs-prompt.md](../agents/019-reviewer-docs-prompt.md) |
+| 2026-12-07T10:38:50.513Z | result | D019 | completed [records/000044.json](../records/000044.json) · [agents/019-reviewer-docs-result.md](../agents/019-reviewer-docs-result.md) |
+| 2026-12-07T10:39:36.383Z | dispatch | D020 / W-review | resume / kordrun:code-reviewer / runtime add8de6ecdefaa134 [records/000045.json](../records/000045.json) · [agents/020-reviewer-docs-closure-prompt.md](../agents/020-reviewer-docs-closure-prompt.md) |
+| 2026-12-07T10:40:17.469Z | result | D020 | completed [records/000046.json](../records/000046.json) · [agents/020-reviewer-docs-closure-result.md](../agents/020-reviewer-docs-closure-result.md) |
+| 2026-12-07T11:21:37.138Z | checkpoint | — | verification [records/000047.json](../records/000047.json) |
+| 2026-12-07T11:21:37.539Z | outcome | — | task / completed [records/000048.json](../records/000048.json) · [outcomes/001.md](../outcomes/001.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

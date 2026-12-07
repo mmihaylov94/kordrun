@@ -103,3 +103,15 @@ recorded as open items. Repair round 2 (the last allowed) fixes them before the 
 - C-07: Reviewer note on USER_WORKFLOWS line 99 (enable state is untested Claude Code behaviour): replaced by the
   conditional instruction "If you disabled it earlier, run `claude plugin enable kordrun@skills-dir`." (prose only,
   outside the freeze scope). AC-24 is closed for the frozen scope (agents/018-reviewer-closure-result.md).
+
+## Docs closure dispositions (agents/019-reviewer-docs-result.md; coordinator)
+
+| ID | Disposition | Correction |
+| --- | --- | --- |
+| B-1 | Accepted | Cleanup recorded in evidence/011 "Cleanup (AC-29)": process check, logout, guarded deletion (including the refused first attempt), post-cleanup snapshot; the path-length check is stated as not recorded. |
+| S-1 | Accepted | USER_WORKFLOWS and roadmap rows 8 and 10 name the inline loader (`--plugin-dir`, `kordrun@inline`); the user-scope install is named for the task runs. |
+| S-2 | Accepted | Row 12 and evidence/011 report the three default-home transcript folders as known writes and `~/.claude.json` as not measured. |
+| S-3 | Accepted | Row 12 status is `delivered (live-checked)`; deviations stay in the evidence column. |
+| Nits | Accepted | "the live runs below passed" with a pointer to row 12; "most likely removed by"; row 7 says the AC-26 init agent list and hook stood in for `claude plugin details`, which was not run for the candidate. |
+- C-08: The docs gate is closed by the reviewer (agents/020-reviewer-docs-closure-result.md). Its optional nit was
+  applied: row 12 says the path-length check was not recorded and no path errors occurred.

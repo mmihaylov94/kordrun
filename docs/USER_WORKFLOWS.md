@@ -52,12 +52,22 @@ To stop loading it, use `claude plugin disable kordrun@skills-dir`. Keep its sou
 Recorded from live evidence in task 2026-12-07-step6-claude-plugin-packaging; nothing outside this list is
 claimed.
 
-- Terminal Claude Code CLI: <PLACEHOLDER: version from `claude --version`>
-- VS Code extension `anthropic.claude-code`: <PLACEHOLDER: version>, bundled CLI <PLACEHOLDER: version>
-- Node: 22 or newer (CI uses Node 22). <PLACEHOLDER: Node versions of the live runs>
-- Windows 11: live acceptance (terminal and VS Code) <PLACEHOLDER: result and evidence link>
-- Linux (WSL2 Ubuntu and hosted ubuntu-24.04): identity, fixture and hosted CI evidence only; no live
-  Claude session was run there. <PLACEHOLDER: WSL distribution and hosted CI result>
+- Terminal Claude Code CLI: 2.1.337 (Windows 11).
+- VS Code 1.149.0 with the extension `anthropic.claude-code` 2.1.337 (win32-x64); its bundled CLI is
+  also 2.1.337. The terminal CLI and the bundled CLI are separate binaries and can differ after updates.
+- Node: 22 or newer (CI uses Node 22). Observed: Node 26.13.1 on Windows 11 and Node 22.23.5 on WSL2
+  Ubuntu.
+- Windows 11: the live runs below passed with plugin `0.2.0-dev.0.d2f83c14b7b2`
+  ([evidence](tasks/2026-12-07-step6-claude-plugin-packaging/evidence/)); isolation deviations are in
+  roadmap step 6 row 12. Terminal (print mode, prompt argument): fresh `/kordrun:bug` with an interrupted
+  dispatch and `/kordrun:follow-up` in the same session and in a fresh session, loaded from the installed
+  copy with `--plugin-dir` (`kordrun@inline`); `/kordrun:task` startup through the user-scope install
+  alone (`kordrun@skills-dir`). VS Code: fresh `/kordrun:task` through the user-scope install, with the
+  command and multiline request pasted as one message. Not exercised: an interactive terminal paste,
+  `/kordrun:bug` and `/kordrun:follow-up` in VS Code.
+- Linux (WSL2 Ubuntu): the artifact identity matched the Windows build, the Windows-built artifact
+  verified and installed, and `npm run check` passed. No live Claude session was run on Linux. Hosted
+  ubuntu-24.04 and windows results are reported in the pull request.
 
 Earlier discovery was verified with Claude Code 2.1.334.
 

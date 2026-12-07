@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "sequence": 47,
+  "recorded_at": "2026-12-07T11:21:37.138Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verification",
+    "next_action": "Record the final outcome and deliver.",
+    "open_items": [
+      "Final outcome record, report export, delivery commit, push, draft PR",
+      "Hosted Linux and Windows checks on the final PR head with matching source_hash (AC-13); PR stays draft until then (AC-27)"
+    ],
+    "summary": "Full checks on the final content S4 (fingerprint f48971b2...): WSL Node 22.23.5 exit 0 (1316/1279/0/37); Windows run 1 overlapped two WSL runs and had one npm pack timeout in tests/package.test.mjs (passes alone in 10.7 s); Windows run 2 alone exit 0 (1335/1296/0/39). Evidence 012 and 013. Docs gate closed by the reviewer (agents/020)."
+  },
+  "evidence": null
+}
