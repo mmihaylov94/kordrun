@@ -145,7 +145,7 @@ local-complete and its actual verification evidence.
 
 ### Configuration resolution (written only by the runtime)
 
-Runtime start, and resume when configuration changed or is adopted, append this event. It is never
+Runtime start, resume when configuration changed or is adopted, and runtime override append this event. It is never
 coordinator input: `record --input` rejects it with "Configuration evidence is written only by the
 runtime."
 
@@ -155,21 +155,56 @@ runtime."
       "resolution_path": "config/001-resolution.json"
     }
 
-phase is start or resume. changed_sources is empty at start and adoption, and otherwise names only the
-project file and the shared-defaults label. resolution_path is `config/NNN-resolution.json`, with NNN
+phase is start, resume or override. changed_sources is empty at start and adoption, `["task-overrides"]`
+for an override, and otherwise names the project file, the shared-defaults label and `task-overrides`
+(a resume whose re-applied overrides resolve differently). resolution_path is `config/NNN-resolution.json`, with NNN
 the record's ordinal among config-resolution records. The evidence file holds the loader's safe
 resolution plus warnings; it never holds the raw configuration, an absolute path or a machine-local
 value. Credential-shaped strings are replaced by `<redacted>` by the loader's resolution redaction
 (docs/CONFIG_LOADER.md, Redaction). It is hashed like other evidence. Reading a task
 verifies each file's hash and identity. The event changes no worker, follow-up or delivery state and
 is valid during an active dispatch or after delivery. The generated status gains a `Configuration:`
-line only when such records exist.
+line only when such records exist. Resume and override write the evidence and its records under an exclusive per-task
+write lock kept in git's worktree directory (never in the task, never committed): a second writer exits 3 `task-locked`
+and changes nothing. The lock records its owner's PID and process space (Linux: host, boot ID and PID namespace;
+win32 and darwin: host and boot instant, 120 s tolerance). It is taken over, and reported, only when the caller is in the
+same process space and the owner's process has exited; there is no age takeover. A takeover is serialized by an exclusive
+claim file `<name>.lock.takeover` next to the lock; an existing claim also exits 3 `task-locked`. An older, malformed,
+foreign-space or unverifiable lock exits 3 `task-locked` too, with a manual recovery in the message: remove the lock
+(and the claim file if it exists) in `<git-dir>/kordrun/locks/` only when sure no Kordrun command is running on the task;
+`<git-dir>` is the output of `git rev-parse --git-dir` (in a linked worktree `.git` is a file).
 
 A failed resolution writes no record; its diagnostics are printed only. New runtime tasks also carry
 `launch_arguments` ({slug, workflow, branch, base}; raw values or null) and, when configured,
 `configuration` ({mode, file, project_id}) in task.json, which is written last. For a configured task it is
 immutable: resume, bind and record stop if it changes. Tasks
 without these records are reported as "configuration not recorded"; nothing is backfilled.
+
+### Task override (written only by the runtime)
+
+`runtime override <task-dir> --input <file>` (WORKFLOW.md, Task overrides) appends this event and then
+a config-resolution record with phase override. `record --input` rejects it with "Task overrides are
+written only by the runtime."
+
+    {
+      "type": "task-override", "override_id": "O001", "pointer": "/task/delivery_mode",
+      "value": "local-commit", "source": "user-instruction", "evidence_path": "prompts/001.md",
+      "quote_sha256": "<sha256 of the quote, CRLF normalized to LF>", "supersedes": null
+    }
+
+override_id is sequential per task. supersedes names the latest earlier override of the same pointer
+(null for the first one and for the additive /task/extra_verification). evidence_path is the
+task-relative file that contains the quoted instruction; it is hashed like other evidence, and a later
+change to it stops every command with precondition `override-evidence-changed`. Every later resolution
+re-applies the recorded overrides in record order after the launch arguments.
+
+### Configured rules the recorder enforces (new records only)
+
+Using the latest config-resolution record's effective values: a dispatch that would exceed
+concurrency.max_active_agents or concurrency.max_implementers active workers is refused ("concurrency
+cap: <n> active agents exceed max_active_agents <m>", likewise for implementers); in a local-commit task
+only a local-complete delivery is accepted ("local-commit task: only local-complete delivery is
+allowed"). Existing records are never re-checked on replay.
 
 ## Generated views and recovery
 

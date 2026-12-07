@@ -13,6 +13,8 @@ import { recordTask, readTaskRecords, readFollowUp } from '../tools/workflow/tas
 import { exportReport, followUpWindow } from '../tools/workflow/audit-report.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
+// Machine-local inputs from the caller's environment (both name families) never reach these in-process and child runs.
+for (const name of ['DAYFLOW_AUDIT_HOME','KORDRUN_AUDIT_HOME','DAYFLOW_COLLECTOR_HOME','KORDRUN_COLLECTOR_HOME','DAYFLOW_CLAUDE_BIN','KORDRUN_CLAUDE_EXECUTABLE','KORDRUN_MACHINE_FILE']) delete process.env[name];
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'kordrun-plugin-'));
   t.after(() => {
@@ -57,7 +59,7 @@ test('artifact identity ignores checkout CRLF differences and installer refuses 
  const dir=fixture(t),copy=join(dir,'source');mkdirSync(copy);cpSync(join(source,'plugin'),join(copy,'plugin'),{recursive:true});
  mkdirSync(join(copy,'tools/workflow'),{recursive:true});
  const crlf=file=>readFileSync(join(source,file),'utf8').replace(/\r?\n/g,'\r\n');
- for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','config-defaults.v1.json']) {
+ for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','machine-local.mjs','ci-inventory.mjs','config-defaults.v1.json']) {
   writeFileSync(join(copy,'tools/workflow',name),crlf('tools/workflow/'+name));
  }
  mkdirSync(join(copy,'docs/workflow-config'),{recursive:true});
@@ -121,8 +123,11 @@ test('global hooks leave unbound and legacy sessions untouched, capture bound pr
  assert.equal(captureHook(payload,{cwd:root,store:null,installedRoot:join(source,'plugin')}),true);
  const [event]=readEvents(root);assert.equal(event.configured_model,'opus');assert.equal(event.configured_effort,'high');assert.equal(event.observed_model,null);
  assert.equal(captureHook({...payload,session_id:'unbound'},{cwd:root,store:null}),false);
+ // A legacy task (no runtime key) bound to the session is captured with the legacy hook shape; another runtime is not.
  const file=join(root,started.taskPath,'task.json'),metadata=JSON.parse(readFileSync(file));delete metadata.runtime;writeFileSync(file,JSON.stringify(metadata));
- assert.equal(captureHook(payload,{cwd:root,store:null}),false);assert.equal(readEvents(root).length,1);
+ assert.equal(captureHook(payload,{cwd:root,store:null}),true);assert.equal(readEvents(root).length,2);
+ writeFileSync(file,JSON.stringify({...metadata,runtime:'some-other-runtime'}));
+ assert.equal(captureHook(payload,{cwd:root,store:null}),false);assert.equal(readEvents(root).length,2);
 });
 
 test('existing collector store registers exact worktree/session and rejects cross-project binding',t=>{

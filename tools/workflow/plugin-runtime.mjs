@@ -5,11 +5,13 @@ import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, appendFile
 import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { git, planTask, applyTask, writeTask, taskMetadata } from './start-task.mjs';
-import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir } from './agent-audit.mjs';
+import { git, gitBytes, planTask, applyTask, writeTask, taskMetadata } from './start-task.mjs';
+import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir, projectStoreDir, LEGACY_PROJECT_STORE, PROJECT_STORE } from './agent-audit.mjs';
 import { openStore, pathKey } from './audit-store.mjs';
+import { STORE_ERROR_CODES } from './machine-local.mjs';
 import {
-  main as record, readTaskRecords, initializeTask, appendConfigResolution, configResolutions, latestConfigResolution, openItems, workerState,
+  main as record, readTaskRecords, initializeTask, appendConfigResolution, appendTaskOverride, configResolutions, latestConfigResolution, openItems, workerState,
+  OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
 import { main as fingerprint, manifest as manifestOf, compareManifests, validateManifest } from './fingerprint.mjs';
@@ -131,20 +133,22 @@ function projectContext(root) {
 export function prepare(root, context = projectContext(root)) {
   const { policy } = context;
   const scratch = policy.scratchDir ?? '.kordrun';
-  for (const path of [policy.tasksRoot, scratch, '.dayflow/agent-audit']) safe(root, path);
+  for (const path of [policy.tasksRoot, scratch, LEGACY_PROJECT_STORE, PROJECT_STORE]) safe(root, path);
+  // One project store rule (agent-audit.projectStoreDir): the legacy store while it exists; both present is refused.
+  const store = projectStoreDir(root);
   const exclude = git(root, 'rev-parse', '--git-path', 'info/exclude');
   const destination = resolve(root, exclude);
   // Git owns the location (including linked worktree common dirs). Never follow an exclude-file link.
   if (existsSync(destination) && lstatSync(destination).isSymbolicLink()) throw new Error('Git exclude file cannot be a link.');
   mkdirSync(dirname(destination), { recursive: true });
-  // A configured scratch_dir must already be ignored (the loader checks it); only the fallback is excluded here.
-  for (const pattern of policy.scratchDir ? ['/.dayflow/'] : ['/.kordrun/', '/.dayflow/']) {
+  // A configured scratch_dir must already be ignored (the loader checks it). Both store parents are always excluded.
+  for (const pattern of ['/.kordrun/', '/.dayflow/']) {
     let ignored = false;
     try { git(root, 'check-ignore', '--no-index', pattern.slice(1) + 'kordrun-probe'); ignored = true; } catch (error) { if (error.status !== 1) throw error; }
     if (!ignored) appendFileSync(destination, '\n# Kordrun bootstrap local scratch\n' + pattern + '\n');
   }
   mkdirSync(safe(root, scratch), { recursive: true });
-  return { configured: policy.configured, scratch_dir: scratch, store_dir: '.dayflow/agent-audit' };
+  return { configured: policy.configured, scratch_dir: scratch, store_dir: store.dir };
 }
 
 export function startPortable({ cwd = process.cwd(), ...options }) {
@@ -211,7 +215,7 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
   if (policy.configured) {
     const post = ctx.loadProject(root);
     if (!post.ok) throw stopped('the configuration in the switched checkout does not resolve', ctx.diagnosticLines(post));
-    if (ctx.changedSources(target.resolution, post.resolution).length) throw stopped('the configuration in the switched checkout differs from the validated target');
+    if (ctx.changedSources(target.resolution, post.resolution, { overrides: false }).length) throw stopped('the configuration in the switched checkout differs from the validated target');
   }
   // S10: write; task.json last. Only files created by this run are removed on failure.
   const result = { branch: plan.branch, taskPath: plan.taskPath, sessionId: plan.sessionId, workflow: plan.workflow, branchMode: plan.branchMode };
@@ -238,6 +242,14 @@ function enforcedDifferences(checkout, target) {
   return fields.filter(([, key]) => !same(checkout[key], target[key])).map(([label]) => label);
 }
 
+/** Overrides for re-resolution; a changed instruction file of a recorded override is the override-evidence-changed precondition. */
+function overridesFor(root, taskPath, task) {
+  try { return ctx.taskOverrides(root, taskPath, task); } catch (error) {
+    if (error?.code === OVERRIDE_EVIDENCE_CHANGED) throw preconditionError('override-evidence-changed', scrubRoot(root, error.message));
+    throw error;
+  }
+}
+
 /** R4 steps 1-4 for a configured task: committed, valid configuration and immutable task identity. */
 // Failures are precondition errors (same messages as before) so the step 5 consumers can map them to exit 3.
 function verifyConfigured(root, taskPath, task, { checkRoot = false } = {}) {
@@ -246,10 +258,12 @@ function verifyConfigured(root, taskPath, task, { checkRoot = false } = {}) {
     throw preconditionError('config-missing', 'task was initialized with configuration; ' + ctx.CONFIG_FILE + ' is missing on ' + task.branch + '; restore the committed file. A configured task never resumes unconfigured.');
   }
   if (!detected.tracked || detected.modified) throw preconditionError('config-uncommitted', 'commit or restore kordrun.config.json; resolutions record committed configuration only');
-  const current = ctx.loadProject(root, { task: { path: taskPath, overrides: ctx.launchOverrides(taskPath, task.launch_arguments) } });
+  // Launch arguments plus every recorded user-instruction override, in record order (their instruction files are verified).
+  const current = ctx.loadProject(root, { task: { path: taskPath, overrides: overridesFor(root, taskPath, task) } });
   if (!current.ok) {
+    // A machine-local resolver failure (environment variables, flags, the machine file) is its own precondition code.
     throw Object.assign(ctx.diagnosticsError('The configuration does not resolve for this task; nothing was recorded.', current),
-      { code: 'ERR_KORDRUN_PRECONDITION', precondition: 'config-invalid', details: { diagnostics: ctx.diagnosticLines(current) } });
+      { code: 'ERR_KORDRUN_PRECONDITION', precondition: current.machineLocal ? 'machine-local-invalid' : 'config-invalid', details: { diagnostics: ctx.diagnosticLines(current) } });
   }
   const tasksRoot = current.config.tasks.root;
   if (checkRoot && parentOf(taskPath) !== tasksRoot) throw preconditionError('outside-tasks-root', OUTSIDE_ROOT);
@@ -400,7 +414,7 @@ export function resumePortable(root, taskPath, workflow) {
     }
     const appended = appendConfigResolution(root, taskPath, { phase: 'resume', resolution: current.resolution, warnings: current.warnings,
       changedSources: changed, note: CHANGED_NOTE, adoptLegacy: false, tasksRoot });
-    return { ...task, configuration: ctx.summary({ status: 'appended', resolution: current.resolution, warnings: current.warnings, latest, notes: [CHANGED_NOTE, ...notes],
+    return { ...task, configuration: ctx.summary({ status: 'appended', resolution: current.resolution, warnings: current.warnings, latest, notes: [CHANGED_NOTE, ...setAsideNote(appended), ...notes],
       taskPath, record: 'records/' + String(appended.record.sequence).padStart(6, '0') + '.json', evidence: appended.evidencePath ?? appended.record.event.resolution_path,
       changedSources: changed, installedProfiles: profiles() }) };
   }
@@ -412,16 +426,22 @@ export function resumePortable(root, taskPath, workflow) {
   }
   // R6 (C2): adopt from this resume onward; the earlier period stays "configuration not recorded".
   ctx.requireCommitted(detected, 'commit or restore kordrun.config.json; resolutions record committed configuration only');
-  const current = ctx.loadProject(root, { task: { path: taskPath, overrides: task.launch_arguments ? ctx.launchOverrides(taskPath, task.launch_arguments) : [] } });
+  const current = ctx.loadProject(root, { task: { path: taskPath, overrides: overridesFor(root, taskPath, task) } });
   if (!current.ok) throw ctx.diagnosticsError('The configuration does not resolve for this task; nothing was recorded.', current);
   const tasksRoot = current.config.tasks.root;
   readTaskRecords(root, taskPath, { tasksRoot });
   const adopted = appendConfigResolution(root, taskPath, { phase: 'resume', resolution: current.resolution, warnings: current.warnings,
     changedSources: [], note: ADOPTED_NOTE, adoptLegacy: true, tasksRoot });
-  return { ...task, configuration: ctx.summary({ status: 'adopted', resolution: current.resolution, warnings: current.warnings, notes: [ADOPTED_NOTE, ...notes], taskPath,
+  return { ...task, configuration: ctx.summary({ status: 'adopted', resolution: current.resolution, warnings: current.warnings, notes: [ADOPTED_NOTE, ...setAsideNote(adopted), ...notes], taskPath,
     record: 'records/' + String(adopted.record.sequence).padStart(6, '0') + '.json', evidence: adopted.evidencePath ?? adopted.record.event.resolution_path,
     installedProfiles: profiles() }) };
 }
+
+/** R2-1: unreferenced evidence left by an interrupted run is set aside (bytes kept) and always reported; SF-1: so is a stale lock takeover. */
+const setAsideNote = appended => [
+  ...(appended.staleLock ? [appended.staleLock] : []),
+  ...(appended.setAside ? ['unreferenced configuration evidence from an interrupted run was set aside as ' + appended.setAside + ' (kept, not referenced)'] : [])
+];
 
 function existingStore() {
   const dir = userStoreDir();
@@ -434,7 +454,7 @@ export function bindPortable(root, taskPath, session, { store = existingStore() 
   const previous = store?.sessionRecord(session);
   if (previous && pathKey(previous.worktree_root) !== pathKey(root)) throw new Error('Session belongs to a different worktree.');
   // Validate local binding before registering. No new store, service or telemetry settings are created.
-  const binding = bindTask(root, taskPath, session, { tasksRoot });
+  const binding = bindTask(root, taskPath, session, { tasksRoot, storeDir: projectStoreDir(root).dir });
   if (store) {
     store.registerProject(root);
     store.registerSession({ sessionId: session, worktreeRoot: root, source: 'bind' });
@@ -448,14 +468,27 @@ function recordedProfile(root, taskPath, role) {
     return { model: typeof profile?.model === 'string' ? profile.model : null, effort: typeof profile?.effort === 'string' ? profile.effort : null };
   } catch { return { model: null, effort: null }; }
 }
+/** Store failures that must propagate (nothing written) instead of falling back to the checkout store. */
+const storeFailure = error => STORE_ERROR_CODES.includes(error?.code);
 export function captureHook(payload, { cwd = process.cwd(), store, installedRoot = pluginRoot } = {}) {
   let root;
   try { root = rootAt(cwd); } catch { return false; }
+  // One project store rule shared with bind; two stores (ERR_KORDRUN_STORE_CONFLICT) propagate and nothing is written.
+  const { dir: storeDir } = projectStoreDir(root);
   // No global recording: a genuine task/session binding is the opt-in. Never infer attribution by time.
-  const binding = readBindings(root).find(item => item.session_id === payload?.session_id);
+  const binding = readBindings(root, { storeDir }).find(item => item.session_id === payload?.session_id);
   if (!binding || hasLegacyHooks(root)) return false;
   if (!taskPattern.test(binding.task_path) && !genericTaskPath(binding.task_path)) throw new Error('Invalid task binding.');
-  if (smallJson(safe(root, binding.task_path + '/task.json')).runtime !== RUNTIME) return false;
+  const metadata = smallJson(safe(root, binding.task_path + '/task.json'));
+  if (metadata?.runtime !== RUNTIME) {
+    // A genuine legacy task (no runtime marker) bound by its own workflow: captured exactly as the legacy hook wrote it,
+    // with configured_* from .claude/agents/<type>.md (normalizeHook). Other runtimes are not ours to capture.
+    if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata) || Object.hasOwn(metadata, 'runtime')) return false;
+    const event = normalizeHook(root, payload);
+    if (!event) return false;
+    deliverEvent(root, event, storeDir, store);
+    return true;
+  }
   const task = taskAt(root, binding.task_path);
   const event = normalizeHook(root, payload);
   if (!event) return false;
@@ -475,13 +508,20 @@ export function captureHook(payload, { cwd = process.cwd(), store, installedRoot
       }
     }
   }
+  deliverEvent(root, event, storeDir, store);
+  return true;
+}
+/** The registered user store when the project is known there, otherwise the checkout store (projectStoreDir). */
+function deliverEvent(root, event, storeDir, store) {
   let target = store;
-  if (target === undefined) { try { target = existingStore(); } catch { target = null; } }
+  if (target === undefined) {
+    // Coded store/environment conflicts propagate; only uncoded open failures fall back to the checkout store.
+    try { target = existingStore(); } catch (error) { if (storeFailure(error)) throw error; target = null; }
+  }
   if (target?.projectFor(root)) {
     target.registerSession({ sessionId: event.session_id, worktreeRoot: root, source: 'hook' });
     target.writeEvent(event);
-  } else writeEvent(root, event);
-  return true;
+  } else writeEvent(root, event, { storeDir });
 }
 async function hookInput() {
   let size = 0; const chunks = [];
@@ -510,7 +550,7 @@ function fingerprintExclude(root) {
 // dispatch-profile also receives the verified records, workerState, the running artifact's installed definitions and the environment.
 async function consumer(command, args, root, cwd) {
   const deps = {
-    root, cwd, taskConfiguration, listBranchTasks, git, preconditionError,
+    root, cwd, taskConfiguration, listBranchTasks, git, gitBytes, preconditionError,
     readTaskRecords: (taskPath, options) => readTaskRecords(root, taskPath, options), workerState,
     ...(command === 'dispatch-profile' ? { installedProfiles: ctx.installedProfiles(agentsDirectory()), env: process.env } : {}),
     readTaskFile: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
@@ -533,6 +573,85 @@ async function consumer(command, args, root, cwd) {
     return 3;
   }
 }
+const MANAGED_EVIDENCE = rel => rel === 'task.json' || rel === 'status.md' || rel === 'agents/execution.md' || rel === 'records' || rel.startsWith('records/');
+/**
+ * runtime override <task-dir> --input <file>: record one explicit user instruction as a task-override record plus a
+ * config-resolution (phase override). Input { pointer, value, evidence_path, quote }; the quote must occur verbatim in the
+ * evidence file (task-relative, CRLF normalized). Exit 0 recorded, 1 loader rejection, 2 invalid input, 3 precondition.
+ */
+async function overrideCommand(args, root, cwd) {
+  const print = (fields, exitCode) => {
+    console.log(JSON.stringify({ kind: 'kordrun-override', schema_version: 1, ok: false, override_id: null, record: null, resolution_record: null,
+      applied_overrides: [], superseded_overrides: [], blocked_roles: [], diagnostics: [], ...fields }, null, 2));
+    return exitCode;
+  };
+  const invalid = (code, message, pointer = '') => print({ diagnostics: [{ code, pointer, message }] }, 2);
+  let parsed;
+  try { parsed = parseArgs({ args, allowPositionals: true, options: { input: { type: 'string' } } }); } catch { parsed = null; }
+  if (!parsed || parsed.positionals.length !== 1 || !parsed.values.input) return invalid('usage', 'Usage: override <task-dir> --input <file>');
+  const taskPath = parsed.positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
+  let input;
+  try {
+    const source = resolve(cwd, parsed.values.input), stat = lstatSync(source);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 65536) throw new Error('not a bounded regular file');
+    input = JSON.parse(readFileSync(source, 'utf8').replace(/^﻿/, ''));
+  } catch { return invalid('override-input', 'the input must be a bounded regular JSON file {pointer, value, evidence_path, quote}'); }
+  const fields = ['pointer', 'value', 'evidence_path', 'quote'];
+  if (input === null || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !fields.includes(key)) ||
+      fields.some(key => !Object.hasOwn(input, key)) || typeof input.pointer !== 'string' || !input.pointer || typeof input.evidence_path !== 'string' ||
+      typeof input.quote !== 'string' || input.quote.length < 1 || input.quote.length > 2000 || !input.quote.trim()) {
+    return invalid('override-input', 'the input must be exactly {pointer, value, evidence_path, quote} with a quote of 1 to 2000 characters');
+  }
+  try {
+    const configuration = taskConfiguration(root, taskPath);
+    if (!configuration.configured) {
+      throw preconditionError('not-configured', 'overrides are recorded only for configured tasks (a committed kordrun.config.json resolved at start or adopted at resume)');
+    }
+    if (configuration.state === 'changed-unresolved') {
+      throw preconditionError('config-changed-unresolved', CHANGED_NOTE + '; run runtime resume ' + taskPath + ' first', { changed_sources: [...configuration.changed_sources] });
+    }
+    let rel = input.evidence_path.replaceAll('\\', '/');
+    if (rel.startsWith(taskPath + '/')) rel = rel.slice(taskPath.length + 1);
+    const evidenceProblem = () => invalid('override-evidence-path', 'evidence_path must name an existing UTF-8 instruction file inside the task directory (for example prompts/001.md); ' +
+      'task.json, status.md, agents/execution.md and records/ are not evidence', '/evidence_path');
+    if (!taskRelativePath(rel) || MANAGED_EVIDENCE(rel)) return evidenceProblem();
+    let content;
+    try { content = new TextDecoder('utf-8', { fatal: true }).decode(readTaskFile(root, taskPath, rel, { maxBytes: 1024 * 1024 })); } catch { return evidenceProblem(); }
+    if (!content.replaceAll('\r\n', '\n').includes(input.quote.replaceAll('\r\n', '\n'))) {
+      return invalid('override-quote-not-found', 'the quote does not occur verbatim in ' + rel + ' (compared after CRLF to LF normalization)', '/quote');
+    }
+    // Dry run with every existing override plus the new one; nothing is written when the loader rejects it.
+    const entry = { pointer: input.pointer, value: input.value, source: 'user-instruction', evidence: taskPath + '/' + rel };
+    const result = ctx.loadProject(root, { task: { path: taskPath, overrides: [...overridesFor(root, taskPath, configuration.task), entry] } });
+    if (!result.ok) return print({ diagnostics: result.diagnostics.map(item => ({ code: item.code, pointer: item.pointer ?? '', message: scrubRoot(root, item.message) })) }, 1);
+    // The newest entry is always the last applied task-layer entry (the loader normalizes its pointer).
+    const pointer = result.resolution.applied_overrides.filter(item => item.layer === 'task').at(-1)?.pointer ?? input.pointer;
+    const appended = appendTaskOverride(root, taskPath, { override: { pointer, value: input.value, evidence_path: rel, quote: input.quote },
+      resolution: result.resolution, warnings: result.warnings, tasksRoot: configuration.tasksRoot });
+    const installed = ctx.installedProfiles(agentsDirectory());
+    const view = ctx.summary({ resolution: result.resolution, warnings: result.warnings, installedProfiles: installed, status: 'override', taskPath });
+    // Minor 5 / C3: a cap below the installed definition's maxTurns blocks that role (PR #9 rule, unchanged).
+    const blocked = ctx.ROLES.filter(role => view.profiles[role].diagnostics.some(item => item.severity === 'error' && item.field === 'max_turns'))
+      .map(role => ({ role, cap: result.resolution.effective.profiles?.effective?.[role]?.max_turns ?? null, installed_max_turns: installed[role]?.max_turns ?? null }));
+    const name = sequence => taskPath + '/records/' + String(sequence).padStart(6, '0') + '.json';
+    return print({ ok: true, override_id: appended.overrideRecord.event.override_id, record: name(appended.overrideRecord.sequence),
+      resolution_record: name(appended.resolutionRecord.sequence), resolution_evidence: appended.evidencePath, set_aside_evidence: appended.setAside ?? null,
+      stale_lock: appended.staleLock ?? null,
+      supersedes: appended.overrideRecord.event.supersedes, applied_overrides: view.overrides.applied, superseded_overrides: view.overrides.superseded,
+      blocked_roles: blocked, warnings: result.warnings.map(item => item.message) }, 0);
+  } catch (error) {
+    if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
+    if (error?.code !== PRECONDITION) throw error;
+    console.log(JSON.stringify({ kind: 'kordrun-precondition', code: error.precondition, message: scrubRoot(root, error.message), details: error.details ?? {} }, null, 2));
+    return 3;
+  }
+}
+/** SF-1: another Kordrun command holds the task's write lock; nothing was changed (JSON, exit 3). */
+function lockedPrecondition(root, error) {
+  console.log(JSON.stringify({ kind: 'kordrun-precondition', code: 'task-locked', message: scrubRoot(root, error.message), details: {} }, null, 2));
+  return 3;
+}
+
 export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   const [command, ...args] = argv;
   if (command === 'hook') {
@@ -550,6 +669,8 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('delivery-context <task-dir> | ci-readiness <task-dir> --input <bundle>   (JSON on stdout; exit 0 ok, 1 stale/not ready/problems, 2 invalid input, 3 precondition)');
     console.log('dispatch-profile <task-dir> --role <role> --worker <worker-id>   (before every kordrun: Agent call or SendMessage resume: Agent parameters,');
     console.log('  profile_evidence and the decision dispatch|resume|replacement-required|blocked; exit 0 decided, 1 blocked, 2 invalid input, 3 precondition)');
+    console.log('override <task-dir> --input <file>   (configured tasks: record one explicit user instruction {pointer, value, evidence_path, quote};');
+    console.log('  JSON on stdout; exit 0 recorded, 1 rejected by the loader, 2 invalid input, 3 precondition)');
     console.log('<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a repository with a committed kordrun.config.json.');
     console.log('The runtime never executes configured commands; verify select only renders them for your permission-checked shell tool.');
     return;
@@ -565,6 +686,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     if (!taskPattern.test(args[0] ?? '') && !genericTaskPath(args[0])) throw new Error('Supply one task directory: docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
     const tasksRoot = reportTasksRoot(root, args[0]); taskAt(root, args[0]); return report(args, root, { tasksRoot }); }
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
+  if (command === 'override') return overrideCommand(args, root, cwd);
   if (['verify', 'delivery-context', 'ci-readiness', 'dispatch-profile'].includes(command)) return consumer(command, args, root, cwd);
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -579,7 +701,18 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
       ? { session: { type: 'string' } } : { workflow: { type: 'string' } } });
     if (positionals.length !== 1) throw new Error('Supply one task directory.');
     if (command === 'bind') console.log(JSON.stringify(bindPortable(root, positionals[0], values.session)));
-    else console.log(JSON.stringify(resumePortable(root, positionals[0], values.workflow), null, 2));
+    else {
+      let resumed;
+      try { resumed = resumePortable(root, positionals[0], values.workflow); } catch (error) {
+        // A changed instruction file of a recorded override is the override-evidence-changed precondition (JSON, exit 3);
+        // a held task write lock is the task-locked precondition; every other resume failure keeps its stderr message and exit 1.
+        if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
+        if (error?.code !== OVERRIDE_EVIDENCE_CHANGED && error?.precondition !== 'override-evidence-changed') throw error;
+        console.log(JSON.stringify({ kind: 'kordrun-precondition', code: 'override-evidence-changed', message: scrubRoot(root, error.message), details: error.details ?? {} }, null, 2));
+        return 3;
+      }
+      console.log(JSON.stringify(resumed, null, 2));
+    }
     return;
   }
   throw new Error('Unknown bootstrap command.');

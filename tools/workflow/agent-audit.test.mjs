@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
-  mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync,
+  existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   normalizeHook, normalizeOtlp, writeEvent, bindTask, readEvents, readBindings, startServer, telemetryEnv,
+  LEGACY_PROJECT_STORE, PROJECT_STORE, SERVICE, SERVICE_IDENTITIES, projectStoreDir, userStoreDir,
 } from './agent-audit.mjs';
 import { aggregate, exportReport, aggregateSaved, exportSaved, toCsv, toMarkdown, observationKind } from './audit-report.mjs';
 
@@ -186,7 +187,7 @@ test('parallel processes publish complete unique event files without corrupting 
   assert.equal(events.length, 72);
   assert.equal(new Set(events.map(event => event.event_id)).size, 72);
   assert.equal(new Set(events.map(event => event.request_id)).size, 72);
-  assert.equal(readdirSync(join(root, '.dayflow/agent-audit/events')).filter(name => name.endsWith('.tmp')).length, 0);
+  assert.equal(readdirSync(join(root, '.kordrun/agent-audit/events')).filter(name => name.endsWith('.tmp')).length, 0);
 });
 
 test('session binding is idempotent and concurrent writers cannot reassign or truncate it', async t => {
@@ -224,9 +225,17 @@ test('event storage rejects symlinked output instead of writing outside the chec
   const { root, container } = fixture(t);
   const outside = join(container, 'outside-store');
   mkdirSync(outside);
-  symlinkSync(outside, join(root, '.dayflow'), process.platform === 'win32' ? 'junction' : 'dir');
+  symlinkSync(outside, join(root, '.kordrun'), process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(() => writeEvent(root, api(1)), /symlinks/);
   assert.deepEqual(readdirSync(outside), []);
+  // A linked legacy parent that holds an existing store is selected as the legacy store and still refused.
+  rmSync(join(root, '.kordrun'), { recursive: false, force: true });
+  const legacyOutside = join(container, 'outside-legacy');
+  mkdirSync(join(legacyOutside, 'agent-audit'), { recursive: true });
+  symlinkSync(legacyOutside, join(root, '.dayflow'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(projectStoreDir(root).label, 'legacy');
+  assert.throws(() => writeEvent(root, api(1)), /symlinks/);
+  assert.deepEqual(readdirSync(join(legacyOutside, 'agent-audit')), []);
 });
 
 test('loopback receiver ingests sanitized JSON and refuses browser origins or wrong media types', async t => {
@@ -258,7 +267,9 @@ test('loopback receiver ingests sanitized JSON and refuses browser origins or wr
 
 test('native run wrapper supplies a local receiver environment without shell execution or Claude calls', t => {
   const { root } = fixture(t);
-  put(root, 'tools/workflow/agent-audit.mjs', readFileSync(join(projectRoot, 'tools/workflow/agent-audit.mjs'), 'utf8'));
+  for (const name of ['agent-audit.mjs', 'machine-local.mjs', 'config-json.mjs']) {
+    put(root, 'tools/workflow/' + name, readFileSync(join(projectRoot, 'tools/workflow', name), 'utf8'));
+  }
   const literal = '$(not-a-command); literal & text';
   const script = [
     'const endpoint=process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT;',
@@ -602,7 +613,7 @@ test('exports task and cross-task snapshots with consistent IDs and rejects trav
   assert.ok(readFileSync(join(result.output, 'agents.csv'), 'utf8').includes(json.report_id));
   assert.ok(readFileSync(join(result.output, 'summary.md'), 'utf8').includes(json.report_id));
   const all = exportReport(root, undefined, { all: true, now: at(10) });
-  assert.equal(all.output, join(root, '.dayflow/agent-audit/reports'));
+  assert.equal(all.output, join(root, '.kordrun/agent-audit/reports'));
   assert.throws(() => exportReport(root, '../escape'), /repository-relative/);
   assert.throws(() => exportReport(root, taskPath, { all: true }), /not both/);
   put(root, 'docs/tasks/linked-output/task.json', { branch: 'feat/audit' });
@@ -668,7 +679,7 @@ test('saved export works on another machine with task snapshots but no raw telem
   assert.equal(result.report.scope.mode, 'saved_snapshots');
   assert.equal(result.report.summary.api_request_count, 1);
   assert.equal(result.report.summary.total_tokens, 15);
-  assert.equal(result.output, join(root, '.dayflow/agent-audit/reports'));
+  assert.equal(result.output, join(root, '.kordrun/agent-audit/reports'));
   assert.equal(JSON.parse(readFileSync(join(result.output, 'saved-agents.json'), 'utf8')).report_id,
     result.report.report_id);
   assert.deepEqual(readEvents(root), []);
@@ -761,7 +772,7 @@ test('loss of earlier local raw events blocks refresh and leaves existing snapsh
   writeEvent(root, api(2));
   exportReport(root, taskPath, { now: at(10) });
   const before = metricFiles(root);
-  rmSync(join(root, '.dayflow/agent-audit/events', first.event_id + '.json'));
+  rmSync(join(root, '.kordrun/agent-audit/events', first.event_id + '.json'));
   assert.throws(() => exportReport(root, taskPath, { now: at(20) }));
   assert.deepEqual(metricFiles(root), before);
 });
@@ -857,4 +868,160 @@ test('[efficiency] old saved rows gain derived lifecycle labels without changing
   const stale = aggregateSaved([{ taskPath, report: legacy }], { now: at(30) });
   assert.equal(stale.summary.unidentified_lifecycle_rows, 1, 'derived classification is recomputed from evidence');
   assert.equal(stale.agents.find(row => row.agent_id === 'measured-worker').observation_kind, 'agent');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Store discovery and the Kordrun rename (clarification C2; task 2026-12-06 revision 3 section 1)
+// ---------------------------------------------------------------------------------------------
+test('[C2] the project store is the legacy .dayflow/agent-audit while it exists, otherwise .kordrun/agent-audit', t => {
+  const { root } = fixture(t);
+  assert.equal(LEGACY_PROJECT_STORE, '.dayflow/agent-audit');
+  assert.equal(PROJECT_STORE, '.kordrun/agent-audit');
+  assert.deepEqual(projectStoreDir(root), { dir: '.kordrun/agent-audit', label: 'canonical' });
+  assert.equal(existsSync(join(root, '.kordrun')), false, 'discovery creates nothing');
+  mkdirSync(join(root, '.dayflow/agent-audit'), { recursive: true });
+  assert.deepEqual(projectStoreDir(root), { dir: '.dayflow/agent-audit', label: 'legacy' });
+  bindTask(root, taskPath, 'legacy-session');
+  writeEvent(root, api(1));
+  assert.equal(readdirSync(join(root, '.dayflow/agent-audit/events')).length, 1);
+  assert.equal(readdirSync(join(root, '.dayflow/agent-audit/bindings')).length, 1);
+  assert.equal(existsSync(join(root, '.kordrun')), false, 'nothing is written to the canonical store while the legacy one exists');
+  assert.equal(readEvents(root).length, 1);
+  assert.equal(readBindings(root)[0].session_id, 'legacy-session');
+});
+
+test('[C2] both project stores present is ERR_KORDRUN_STORE_CONFLICT and nothing is read or written', t => {
+  const { root } = fixture(t);
+  mkdirSync(join(root, '.dayflow/agent-audit/events'), { recursive: true });
+  mkdirSync(join(root, '.kordrun/agent-audit'), { recursive: true });
+  const conflict = error => error.code === 'ERR_KORDRUN_STORE_CONFLICT' && /migrate explicitly/.test(error.message);
+  assert.throws(() => projectStoreDir(root), conflict);
+  assert.throws(() => writeEvent(root, api(1)), conflict);
+  assert.throws(() => readEvents(root), conflict);
+  assert.throws(() => readBindings(root), conflict);
+  assert.throws(() => bindTask(root, taskPath, 'session-1'), conflict);
+  assert.throws(() => exportReport(root, taskPath, { now: at(10) }), conflict);
+  assert.deepEqual(readdirSync(join(root, '.dayflow/agent-audit/events')), []);
+  assert.deepEqual(readdirSync(join(root, '.kordrun/agent-audit')), []);
+  assert.equal(existsSync(join(root, taskPath, 'metrics')), false);
+});
+
+test('[C2] an explicit repository-relative storeDir is used by write, read, bind, export and the receiver', async t => {
+  const { root } = fixture(t);
+  const storeDir = 'custom/audit-store';
+  bindTask(root, taskPath, 'session-1', { storeDir });
+  writeEvent(root, api(1), { storeDir });
+  assert.equal(readEvents(root, { storeDir }).length, 1);
+  assert.equal(readBindings(root, { storeDir }).length, 1);
+  assert.deepEqual(readEvents(root), [], 'the default store is untouched');
+  const result = exportReport(root, undefined, { all: true, now: at(10), storeDir });
+  assert.equal(result.output, join(root, 'custom/audit-store/reports'));
+  assert.equal(result.report.summary.api_request_count, 1);
+  const receiver = await startServer({ root, storeDir });
+  t.after(() => receiver.close());
+  const response = await fetch('http://127.0.0.1:' + receiver.port + '/v1/logs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(otlp({ request_id: 'via-receiver' })),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(readEvents(root, { storeDir }).length, 2);
+  for (const bad of ['../escape', '/absolute', 'a/../b', 'a\\b', 'C:/x', '', 'a//b', '.', 'a/.']) {
+    assert.throws(() => writeEvent(root, api(2), { storeDir: bad }), /Invalid audit store directory/, JSON.stringify(bad));
+  }
+  assert.equal(existsSync(join(root, '.kordrun')), false);
+});
+
+test('[rename] the receiver reports the canonical service identity and both identities are recognised', async t => {
+  const { root } = fixture(t);
+  assert.equal(SERVICE, 'kordrun-agent-audit');
+  assert.deepEqual([...SERVICE_IDENTITIES], ['kordrun-agent-audit', 'dayflow-agent-audit']);
+  const receiver = await startServer({ root });
+  t.after(() => receiver.close());
+  const health = await (await fetch('http://127.0.0.1:' + receiver.port + '/health')).json();
+  assert.equal(health.service, 'kordrun-agent-audit');
+});
+
+// userStoreDir: every case uses temporary homes and explicit platform/home; the real store is never consulted.
+function userFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'dayflow-audit-test-'));
+  t.after(() => {
+    const rel = relative(resolve(tmpdir()), resolve(dir));
+    assert.ok(rel.startsWith('dayflow-audit-test-') && !rel.includes(sep) && !rel.includes('..'));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const home = join(dir, 'home');
+  mkdirSync(home);
+  const platform = process.platform === 'win32' ? 'win32' : 'linux';
+  const env = process.platform === 'win32' ? { LOCALAPPDATA: join(dir, 'local'), APPDATA: join(dir, 'roaming') }
+    : { XDG_DATA_HOME: join(dir, 'data'), XDG_CONFIG_HOME: join(dir, 'config') };
+  const base = process.platform === 'win32' ? env.LOCALAPPDATA : env.XDG_DATA_HOME;
+  const legacy = process.platform === 'win32' ? join(base, 'Dayflow', 'agent-audit') : join(base, 'dayflow', 'agent-audit');
+  const canonical = process.platform === 'win32' ? join(base, 'Kordrun', 'agent-audit') : join(base, 'kordrun', 'agent-audit');
+  return { dir, home, platform, env, legacy, canonical, opts: { platform, home } };
+}
+const codeIs = code => error => error.code === code && Array.isArray(error.diagnostics);
+
+test('[C2] userStoreDir: KORDRUN_AUDIT_HOME before DAYFLOW_AUDIT_HOME; equal values agree, different values conflict without values', t => {
+  const f = userFixture(t);
+  const a = join(f.dir, 'canary-store-a'), b = join(f.dir, 'canary-store-b');
+  const guard = { ...f.env, DAYFLOW_REQUIRE_OVERRIDES: '1' };
+  assert.equal(userStoreDir({ ...guard, KORDRUN_AUDIT_HOME: a }, f.opts), a);
+  assert.equal(userStoreDir({ ...guard, DAYFLOW_AUDIT_HOME: b }, f.opts), b);
+  assert.equal(userStoreDir({ ...guard, KORDRUN_AUDIT_HOME: a, DAYFLOW_AUDIT_HOME: a + sep }, f.opts), a);
+  assert.equal(userStoreDir({ ...guard, KORDRUN_AUDIT_HOME: '', DAYFLOW_AUDIT_HOME: b }, f.opts), b, 'an empty value counts as unset');
+  let caught;
+  try { userStoreDir({ ...guard, KORDRUN_AUDIT_HOME: a, DAYFLOW_AUDIT_HOME: b }, f.opts); } catch (error) { caught = error; }
+  assert.ok(codeIs('ERR_KORDRUN_MACHINE_INVALID')(caught));
+  assert.equal(caught.diagnostics[0].code, 'machine.env-conflict');
+  assert.match(caught.message, /KORDRUN_AUDIT_HOME and DAYFLOW_AUDIT_HOME/);
+  assert.ok(!JSON.stringify({ message: caught.message, diagnostics: caught.diagnostics }).includes('canary-store'), 'values never appear');
+  assert.throws(() => userStoreDir({ ...guard, KORDRUN_AUDIT_HOME: 'relative-store' }, f.opts),
+    error => codeIs('ERR_KORDRUN_MACHINE_INVALID')(error) && error.diagnostics[0].code === 'machine.not-absolute');
+});
+
+test('[C2] userStoreDir under either guard name ignores defaults and the default machine file; no store is null', t => {
+  const f = userFixture(t);
+  mkdirSync(f.legacy, { recursive: true });
+  for (const name of ['KORDRUN_REQUIRE_OVERRIDES', 'DAYFLOW_REQUIRE_OVERRIDES']) {
+    assert.equal(userStoreDir({ ...f.env, [name]: '1' }, f.opts), null, name);
+  }
+  const file = process.platform === 'win32' ? join(f.env.APPDATA, 'Kordrun', 'machine.json') : join(f.env.XDG_CONFIG_HOME, 'kordrun', 'machine.json');
+  const fromFile = join(f.dir, 'from-file');
+  put(dirname(file), 'machine.json', { schema_version: 1, audit_data_dir: fromFile });
+  assert.equal(userStoreDir({ ...f.env, KORDRUN_REQUIRE_OVERRIDES: '1' }, f.opts), null, 'the default file location is ignored under the guard');
+  assert.equal(userStoreDir({ ...f.env, KORDRUN_REQUIRE_OVERRIDES: '1', KORDRUN_MACHINE_FILE: file }, f.opts), fromFile, 'an explicit machine file counts');
+});
+
+test('[C2] userStoreDir default tier: legacy only wins, both defaults conflict, otherwise the Kordrun default', t => {
+  const f = userFixture(t);
+  assert.equal(userStoreDir(f.env, f.opts), f.canonical, 'no store yet: the canonical default, created by nobody here');
+  assert.equal(existsSync(f.canonical), false);
+  mkdirSync(f.legacy, { recursive: true });
+  assert.equal(userStoreDir(f.env, f.opts), f.legacy, 'only the legacy default exists');
+  mkdirSync(f.canonical, { recursive: true });
+  assert.throws(() => userStoreDir(f.env, f.opts), codeIs('ERR_KORDRUN_STORE_CONFLICT'));
+  rmSync(f.legacy, { recursive: true });
+  assert.equal(userStoreDir(f.env, f.opts), f.canonical);
+});
+
+test('[C2][M3] userStoreDir refuses a resolution that would split capture away from an existing legacy store', t => {
+  const f = userFixture(t);
+  mkdirSync(f.legacy, { recursive: true });
+  const elsewhere = join(f.dir, 'canary-elsewhere');
+  let caught;
+  try { userStoreDir({ ...f.env, KORDRUN_AUDIT_HOME: elsewhere }, f.opts); } catch (error) { caught = error; }
+  assert.ok(codeIs('ERR_KORDRUN_STORE_SPLIT')(caught));
+  assert.match(caught.message, /env:KORDRUN_AUDIT_HOME/);
+  assert.match(caught.message, /\(default\)/);
+  assert.ok(!caught.message.includes('canary-elsewhere'));
+  assert.equal(userStoreDir({ ...f.env, KORDRUN_AUDIT_HOME: f.legacy }, f.opts), f.legacy, 'pointing at the legacy store is not a split');
+  const file = join(f.dir, 'machine.json');
+  put(f.dir, 'machine.json', { schema_version: 1, audit_data_dir: elsewhere });
+  assert.throws(() => userStoreDir({ ...f.env, KORDRUN_MACHINE_FILE: file }, f.opts),
+    error => codeIs('ERR_KORDRUN_STORE_SPLIT')(error) && /machine-local-file/.test(error.message) && !error.message.includes('canary-elsewhere'));
+  // A legacy DAYFLOW_AUDIT_HOME store that exists is the legacy resolution even under the guard.
+  const legacyEnv = join(f.dir, 'legacy-env');
+  mkdirSync(legacyEnv);
+  assert.equal(userStoreDir({ ...f.env, DAYFLOW_REQUIRE_OVERRIDES: '1', DAYFLOW_AUDIT_HOME: legacyEnv }, f.opts), legacyEnv);
+  assert.equal(userStoreDir({ ...f.env, KORDRUN_REQUIRE_OVERRIDES: '1', KORDRUN_AUDIT_HOME: elsewhere }, f.opts), elsewhere,
+    'under the guard without DAYFLOW_AUDIT_HOME there is no legacy resolution to split from');
 });

@@ -4,17 +4,37 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode } from './config-loader.mjs';
 
-export function validate(root = resolve(fileURLToPath(new URL('../..', import.meta.url))), { definitionsRoot = root } = {}) {
+export const CONFIG_INVALID_LINE = PROJECT_CONFIG_FILE + ' is invalid; validator profiles unavailable.';
+const ROLE_ORDER = ['planner', 'plan-critic', 'implementer', 'test-writer', 'code-reviewer', 'docs-updater', 'bug-investigator'];
+
+/**
+ * Role profiles {role: {model, effort, max_turns}}: the loader's effective profiles when the root has a kordrun.config.json
+ * (working-tree file, no machine-local inputs), otherwise the shared defaults. An invalid configuration throws
+ * ERR_KORDRUN_VALIDATOR_CONFIG with the diagnostics; it never falls back to the defaults.
+ */
+export function validatorProfiles(root) {
+  let present = false;
+  try { present = readdirSync(root).includes(PROJECT_CONFIG_FILE); } catch { present = false; }
+  if (!present) {
+    const defaults = JSON.parse(readFileSync(new URL('./config-defaults.v1.json', import.meta.url), 'utf8')).values.agents.profiles;
+    return Object.fromEntries(ROLE_ORDER.map(role => [role, { ...defaults[role] }]));
+  }
+  const result = loadConfig({ repositoryRoot: root, platform: platformFromNode(process.platform), machineLocal: {} });
+  if (!result.ok) {
+    throw Object.assign(new Error([CONFIG_INVALID_LINE, ...result.diagnostics.map(item => item.message)].join('\n')),
+      { code: 'ERR_KORDRUN_VALIDATOR_CONFIG', diagnostics: result.diagnostics });
+  }
+  const effective = result.config.profiles.effective;
+  return Object.fromEntries(ROLE_ORDER.map(role => [role, { model: effective[role].model, effort: effective[role].effort, max_turns: effective[role].max_turns }]));
+}
+
+export function validate(root = resolve(fileURLToPath(new URL('../..', import.meta.url))), { definitionsRoot = root, profiles, prefix = 'dayflow-' } = {}) {
   const errors = [];
-  const profiles = {
-    planner: ['opus', 'high'], 'plan-critic': ['opus', 'xhigh'],
-    implementer: ['opus', 'high'], 'test-writer': ['sonnet', 'high'],
-    'code-reviewer': ['opus', 'xhigh'], 'docs-updater': ['sonnet', 'medium'],
-    'bug-investigator': ['opus', 'xhigh'],
-  };
-  const agents = Object.keys(profiles).map(name => 'dayflow-' + name);
-  const skills = ['task', 'bug', 'audit', 'test', 'commit', 'ci', 'ui-review'].map(name => 'dayflow-' + name);
+  profiles ??= validatorProfiles(root);
+  const agents = ROLE_ORDER.map(name => prefix + name);
+  const skills = ['task', 'bug', 'audit', 'test', 'commit', 'ci', 'ui-review'].map(name => prefix + name);
   const parse = path => {
     const body = readFileSync(join(definitionsRoot, path), 'utf8');
     const match = body.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
@@ -36,11 +56,12 @@ export function validate(root = resolve(fileURLToPath(new URL('../..', import.me
       if (!['name', 'description', 'tools', 'model', 'effort', 'maxTurns'].includes(key)) errors.push(path + ': unexpected ' + key);
     }
     if (fields.name !== name || !fields.description) errors.push(path + ': name/description invalid');
-    const [model, effort] = profiles[name.slice('dayflow-'.length)];
+    const { model, effort, max_turns: maxTurns } = profiles[name.slice(prefix.length)];
     if (fields.model !== model || fields.effort !== effort) errors.push(path + ': model/effort profile invalid');
     if (!/^[1-9]\d*$/.test(fields.maxTurns ?? '')) errors.push(path + ': turn bound invalid');
+    else if (Number.isInteger(maxTurns) && Number(fields.maxTurns) > maxTurns) errors.push(path + ': maxTurns exceeds configured max_turns ' + maxTurns);
     if (!fields.tools) errors.push(path + ': tools missing');
-    if (['dayflow-planner', 'dayflow-plan-critic', 'dayflow-code-reviewer'].includes(name) &&
+    if (['planner', 'plan-critic', 'code-reviewer'].map(role => prefix + role).includes(name) &&
       fields.tools !== 'Read, Glob, Grep') errors.push(path + ': reviewer tools must be read-only');
   }
   for (const name of skills) {
@@ -90,7 +111,9 @@ export function validate(root = resolve(fileURLToPath(new URL('../..', import.me
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-    const errors = validate(root, { definitionsRoot: join(root, 'templates/dayflow') });
+    // An invalid root configuration stops here with CONFIG_INVALID_LINE and the loader diagnostics.
+    const profiles = validatorProfiles(root);
+    const errors = validate(root, { definitionsRoot: join(root, 'templates/dayflow'), profiles });
     if (errors.length) throw new Error(errors.join('\n'));
     console.log('Workflow definitions and required files are valid.');
   } catch (error) {

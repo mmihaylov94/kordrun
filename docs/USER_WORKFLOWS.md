@@ -146,16 +146,41 @@ merge automatically. Default tool permissions still apply.
   budget was not exercised. That the Agent `model` parameter overrides a definition for kordrun agents
   is documented, not live-observed; whether a running session reloads a changed installed definition is
   not verified. The profile path is covered by fixture tests only.
-- Not enforced or not migrated: concurrency and delivery mode; the runtime never executes a configured command. User-instruction
-  overrides, machine-local inputs, the `.dayflow/agent-audit` store and `DAYFLOW_*` names, the legacy
-  start-task CLI, validator profiles, YAML-based workflow discovery and any
-  active Dayflow configuration remain unmigrated. Hosted CI results belong to the pull request.
+- Task overrides: record a user instruction that changes the task (a lower cap, a model or effort change, extra
+  verification, or `local-commit` delivery) with `runtime override <task-dir> --input <file>`; the command checks
+  the quote against the instruction file and every later command re-applies it. An interrupted override is not
+  applied; retrying records the next number. A lowered `max_turns` below the installed definition's cap blocks
+  that role (the installed cap cannot be changed from the configuration). A local-commit task stops with
+  "committed locally; CI not run; not ready" and never pushes or opens a PR.
+- CI inventory: `runtime ci-readiness` derives the workflow files, names, applicability (a `push` trigger is
+  decided against the task's head branch) and literal matrix checks from `.github/workflows` at the head. Add
+  `decisions[]` to the bundle only for facts it reports undeterminable (applicability, a workflow `name` or a job's
+  expected checks, each with a reason); an undecided fact keeps readiness unverified, and a bundle with the old
+  `workflow_inventory` is refused.
+- Machine-local settings (audit data directory, collector directory, Claude executable): flag, then the
+  `KORDRUN_AUDIT_HOME`, `KORDRUN_COLLECTOR_HOME`, `KORDRUN_CLAUDE_EXECUTABLE` variables, then the old `DAYFLOW_*`
+  names (`DAYFLOW_CLAUDE_BIN` for the executable), then the machine-local file, then the default. The file is
+  `%APPDATA%\Kordrun\machine.json` on Windows and `$XDG_CONFIG_HOME/kordrun/machine.json` (or
+  `~/.config/kordrun/machine.json`) on Linux, or the absolute path in `KORDRUN_MACHINE_FILE`. It is JSON,
+  `{"schema_version": 1, "audit_data_dir": ..., "collector_install_dir": ..., "claude_executable": ...}`, with absolute
+  paths, outside every repository, never committed. If only the legacy store exists it keeps being used; both stores
+  is an error; a resolved store that differs from an existing legacy one is refused so capture cannot split.
+  Nothing is copied or moved and no service is installed or upgraded. A broken machine file at the default location
+  stops hook capture even when `KORDRUN_AUDIT_HOME` is set (intended; it is always reported, never silent): fix or
+  remove the file.
+- The legacy `start-task.mjs` hands a configured repository to the runtime start; without the file it is unchanged.
+- Not enforced or not migrated: the runtime never executes a configured command; full YAML parsing of workflow files
+  (undeterminable facts need decisions); installer automation, collector install/update packaging and live service
+  upgrade. A repository must remove its legacy `agent-audit.mjs` hooks before Kordrun starts a task there. After
+  that, only sessions bound to a task are retained; unbound sessions are deleted as unknown within 24 hours
+  (accepted in the step 5 closeout). `report` refuses an existing user-store folder without `layout.json` (pre-existing).
+  Hosted CI results belong to the pull request.
 - A configured `scratch_dir` must already be ignored. Run `prepare` before `start`: it adds the
   `.kordrun/` fallback (unconfigured repositories) and the `.dayflow/` store to Git's local exclude
   file, and a prompt saved in `.kordrun/` earlier makes `start` report a dirty tree. No workflow copies
   or active configuration are added to the consuming repository.
 - Repository-specific tools and manual acceptance come from its instructions, not inferred defaults.
-- The full plugin/configuration migration and Dayflow pilot remain future roadmap acceptance.
+- The Dayflow configuration lands through its own linked pull request after this runtime; the two-project pilot and the full plugin acceptance remain future roadmap acceptance (steps 6 and 10).
 
 ## Audit and telemetry
 
@@ -167,7 +192,7 @@ Task and follow-up final reports are saved under outcomes/ and recorded with a h
 See [the outcome protocol](../plugin/docs/OUTCOMES.md) for corrections, historical gaps and the
 separate final-commit/CI observations. This is coordinator-authored evidence, not transcript capture.
 
-Global hooks write nothing for unbound or legacy Dayflow sessions. Binding opts one actual session
+Global hooks write nothing for unbound sessions or for projects that still enable the legacy hooks. Binding opts one actual session
 into Kordrun capture. Before binding, SessionStart and any early requests may be absent. Configured,
 requested and observed profiles stay separate. When a task has profile evidence, the report adds a "Dispatch profiles" section comparing to-send, installed, hook-sent and observed values. Observations are attributed to a dispatch only when its runtime ID belongs to that dispatch alone. An original call and its resumes, or a call that Claude continued automatically (several activations under one runtime ID), show unknown per-dispatch observations, and their shared telemetry appears once under "Shared runtime telemetry". Reports retain missing/partial capture warnings.
 
@@ -187,6 +212,8 @@ audits, collector/service code, credentials and local state. npm archives remain
 - [Plugin hooks and path variables](https://code.claude.com/docs/en/plugins/components)
 
 
-Projects still enabling legacy agent-audit.mjs hooks (including Dayflow) keep their existing workflow
-until explicit migration. Kordrun refuses new task entry/binding there and suppresses its own hook
-capture, preventing duplicate events. User-level discovery does not automatically migrate a project.
+Projects still enabling legacy agent-audit.mjs hooks keep their existing workflow until they remove them.
+Kordrun refuses new task entry/binding there and suppresses its own hook capture, preventing duplicate events.
+Dayflow's hooks are removed in its linked pull request. A task started by a legacy workflow and bound to a
+session is captured by the Kordrun hook as the legacy hook recorded it. User-level discovery does not
+automatically migrate a project.

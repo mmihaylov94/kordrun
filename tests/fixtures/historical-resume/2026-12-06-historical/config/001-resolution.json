@@ -1,0 +1,247 @@
+{
+  "schema_version": 1,
+  "kind": "kordrun-config-resolution",
+  "resolution": {
+    "schema_version": 1,
+    "project_id": "rt-demo",
+    "repository_slug": "owner/rt-demo",
+    "platform": "windows",
+    "task_id": "2026-12-06-historical",
+    "shared_defaults": {
+      "version": 1,
+      "label": "shared:0.1.0-dev.0",
+      "algorithm": "sha256-utf8-lf-v1",
+      "sha256": "16f0421ae139b606425244fa916662d53d44ddfda6b9f691481bea86e2e65bde"
+    },
+    "sources": [
+      {
+        "layer": "shared",
+        "label": "shared:0.1.0-dev.0",
+        "algorithm": "sha256-utf8-lf-v1",
+        "sha256": "16f0421ae139b606425244fa916662d53d44ddfda6b9f691481bea86e2e65bde"
+      },
+      {
+        "layer": "project",
+        "label": "kordrun.config.json",
+        "algorithm": "sha256-utf8-lf-v1",
+        "sha256": "f56c9c0da7995fa89a1e7e677be6c81c0a9e7141393d777f98dce8d135ab88df"
+      },
+      {
+        "layer": "task",
+        "label": "work/audit/2026-12-06-historical/task.json",
+        "algorithm": "sha256-utf8-lf-v1",
+        "sha256": "43d0d383815478ab7b6dbbd0c0d60c3ccbff2ef250212a5cd52bf87ec86235e7"
+      }
+    ],
+    "effective": {
+      "platform": "windows",
+      "schema_version": 1,
+      "project": {
+        "id": "rt-demo",
+        "name": "Runtime demo"
+      },
+      "repository": {
+        "host": "github",
+        "slug": "owner/rt-demo",
+        "default_branch": "trunk",
+        "remote": "upstream",
+        "protected_branches": [
+          "release"
+        ]
+      },
+      "tasks": {
+        "root": "work/audit",
+        "scratch_dir": ".scratch",
+        "branch_prefixes": {
+          "feature": "feature/",
+          "bug": "fix/"
+        },
+        "new_task": {
+          "base": "upstream/trunk"
+        }
+      },
+      "commands": {},
+      "resolved_commands": {},
+      "verification": {
+        "rules": []
+      },
+      "ci": null,
+      "manual_acceptance": [],
+      "docs": [],
+      "agents": {
+        "profiles": {
+          "planner": {
+            "model": "opus",
+            "effort": "high",
+            "max_turns": 30
+          },
+          "plan-critic": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 25
+          },
+          "implementer": {
+            "model": "opus",
+            "effort": "high",
+            "max_turns": 80
+          },
+          "test-writer": {
+            "model": "sonnet",
+            "effort": "high",
+            "max_turns": 60
+          },
+          "code-reviewer": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 40
+          },
+          "docs-updater": {
+            "model": "sonnet",
+            "effort": "medium",
+            "max_turns": 30
+          },
+          "bug-investigator": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 50
+          }
+        }
+      },
+      "profiles": {
+        "configured": {
+          "planner": {
+            "model": "opus",
+            "effort": "high",
+            "max_turns": 30
+          },
+          "plan-critic": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 25
+          },
+          "implementer": {
+            "model": "opus",
+            "effort": "high",
+            "max_turns": 80
+          },
+          "test-writer": {
+            "model": "sonnet",
+            "effort": "high",
+            "max_turns": 60
+          },
+          "code-reviewer": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 40
+          },
+          "docs-updater": {
+            "model": "sonnet",
+            "effort": "medium",
+            "max_turns": 30
+          },
+          "bug-investigator": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 50
+          }
+        },
+        "effective": {
+          "planner": {
+            "model": "opus",
+            "effort": "high",
+            "max_turns": 30
+          },
+          "plan-critic": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 25
+          },
+          "implementer": {
+            "model": "opus",
+            "effort": "high",
+            "max_turns": 80
+          },
+          "test-writer": {
+            "model": "sonnet",
+            "effort": "high",
+            "max_turns": 60
+          },
+          "code-reviewer": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 40
+          },
+          "docs-updater": {
+            "model": "sonnet",
+            "effort": "medium",
+            "max_turns": 30
+          },
+          "bug-investigator": {
+            "model": "opus",
+            "effort": "xhigh",
+            "max_turns": 50
+          }
+        }
+      },
+      "concurrency": {
+        "max_active_agents": 3,
+        "max_implementers": 2
+      },
+      "task": {
+        "workflow": "feature",
+        "branch": "feature/2026-12-06-historical",
+        "base": "upstream/trunk",
+        "branch_mode": "new",
+        "delivery_mode": "pull-request",
+        "extra_verification": []
+      },
+      "machine": {
+        "audit_data_dir": null,
+        "collector_install_dir": null,
+        "claude_executable": null
+      }
+    },
+    "configured_profiles": {
+      "planner": {
+        "model": "opus",
+        "effort": "high",
+        "max_turns": 30
+      },
+      "plan-critic": {
+        "model": "opus",
+        "effort": "xhigh",
+        "max_turns": 25
+      },
+      "implementer": {
+        "model": "opus",
+        "effort": "high",
+        "max_turns": 80
+      },
+      "test-writer": {
+        "model": "sonnet",
+        "effort": "high",
+        "max_turns": 60
+      },
+      "code-reviewer": {
+        "model": "opus",
+        "effort": "xhigh",
+        "max_turns": 40
+      },
+      "docs-updater": {
+        "model": "sonnet",
+        "effort": "medium",
+        "max_turns": 30
+      },
+      "bug-investigator": {
+        "model": "opus",
+        "effort": "xhigh",
+        "max_turns": 50
+      }
+    },
+    "applied_overrides": [],
+    "superseded_overrides": [],
+    "evidence_verification": "presence-and-consistency",
+    "remote_head_default": "trunk"
+  },
+  "warnings": []
+}

@@ -60,7 +60,10 @@ export function createProject(t, { config = defaultConfig(), remoteName = 'upstr
   const tmp = join(dir, 'tmp');
   mkdirSync(tmp);
   const env = { ...isolatedGitEnv(dir), DAYFLOW_REQUIRE_OVERRIDES: '1', TMPDIR: tmp, TEMP: tmp, TMP: tmp };
-  delete env.DAYFLOW_AUDIT_HOME;
+  // Machine-local inputs from the caller's environment (both name families) never reach a fixture; under the guard the
+  // machine file is read only when KORDRUN_MACHINE_FILE names it.
+  for (const name of ['DAYFLOW_AUDIT_HOME', 'KORDRUN_AUDIT_HOME', 'DAYFLOW_COLLECTOR_HOME', 'KORDRUN_COLLECTOR_HOME',
+    'DAYFLOW_CLAUDE_BIN', 'KORDRUN_CLAUDE_EXECUTABLE', 'KORDRUN_MACHINE_FILE']) delete env[name];
   // Runtime overrides of the agent model/effort in the caller's environment would add env.* warnings to dispatch-profile output;
   // the explicit env-warning test injects them itself.
   for (const name of ['CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE']) delete env[name];

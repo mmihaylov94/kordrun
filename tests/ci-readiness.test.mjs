@@ -13,26 +13,30 @@ import {
   LINUX, WINDOWS, WORKFLOW_FILE, WORKFLOW_NAME, SAMPLE_HEAD, PR_VIEW_6, RUN_LIST_6, RULES_BRANCHES_MAIN, BRANCH_MAIN, BRANCH_PROTECTION_MAIN_STDERR,
   BRANCH_NOT_FOUND_STDERR, PROTECTION_NOT_FOUND_STDERR, FORBIDDEN_STDERR, RULES_FORBIDDEN_STDERR,
   checkRun, externalCheckRun, statusContext, successChecks, prView, runEntry, rulesWith, unknownRule, legacyBranch, adminProtection, failed, raw, defaultWorkflows, writeGhCase,
+  DERIVED_WORKFLOW_YAML, DECIDABLE_WORKFLOW_YAML, DECIDABLE_JOB, inventoryDecisions,
   SAMPLES, utf16le, utf16be, utf8bom, ps51Stderr,
   ACTIONS_APP_ID, OTHER_APP_ID, providerRun, checkRunsPage, checkRunsPages
 } from './ci-fixtures.mjs';
 import { verificationConfig, verificationProject, decisionsFor, standardDecisions, selectBuildCheck, ciReadinessIn, saveEvidence, writeTaskFile, recordLegacyDelivery, parsed, check as verifyCheck, idOf } from './verification-fixtures.mjs';
 
-const WORKFLOW_YAML = 'name: Kordrun tooling CI\non: pull_request\njobs: {}\n';
+// The inventory is derived from the workflow files at the intended head (ci-inventory.mjs). The default workflow derives
+// WORKFLOW_NAME, applicable, [LINUX, WINDOWS]; the decidable one needs audited decisions for its applicability and job.
+const WORKFLOW_YAML = DERIVED_WORKFLOW_YAML;
 const OTHER_HEAD = 'a'.repeat(40);
 
 // ---------------------------------------------------------------------------------------------------------------
 // Environments
 
-function bootstrapEnv(t, { workflow = true, slug = 'ci-demo' } = {}) {
+/** decidable: commit DECIDABLE_WORKFLOW_YAML and default every case to the decisions equal to defaultWorkflows(). */
+function bootstrapEnv(t, { workflow = true, slug = 'ci-demo', decidable = false } = {}) {
   const p = createProject(t, { config: null, remoteName: 'origin', defaultBranch: 'main' });
   if (workflow) {
-    p.write(WORKFLOW_FILE, WORKFLOW_YAML);
+    p.write(WORKFLOW_FILE, decidable ? DECIDABLE_WORKFLOW_YAML : WORKFLOW_YAML);
     p.commitAll('Add the workflow');
     p.git('push', '-q', 'origin', 'main');
   }
   const started = p.start(slug);
-  return { p, taskPath: started.taskPath, branch: started.branch, head: p.git('rev-parse', 'HEAD') };
+  return { p, taskPath: started.taskPath, branch: started.branch, head: p.git('rev-parse', 'HEAD'), ...(decidable ? { decisions: inventoryDecisions() } : {}) };
 }
 
 /** A configured project (default branch main, declared checks `declared`) with a current, passing verification evidence (the `code` rule's commands ran). */
@@ -47,7 +51,8 @@ async function configuredEnv(t, { declared = [LINUX], decisions = decisionsFor([
 }
 
 async function evaluate(env, id, spec = {}) {
-  const written = writeGhCase(env.p, env.taskPath, id, { head: env.head, ...(env.verification && !('verification' in spec) ? { verification: env.verification } : {}), ...spec });
+  const written = writeGhCase(env.p, env.taskPath, id, { head: env.head, ...(env.verification && !('verification' in spec) ? { verification: env.verification } : {}),
+    ...(env.decisions && !('decisions' in spec) ? { decisions: env.decisions } : {}), ...spec });
   const result = await ciReadinessIn(env.p, env.taskPath, written.arg);
   return { ...result, written };
 }
@@ -338,29 +343,40 @@ test('AT-10 decision table on an unconfigured (bootstrap) task: check states, re
     assert.equal(r.out.code, 'head-unavailable');
   });
 
-  await step('m6 the workflow inventory must equal the workflow files at the intended head', async () => {
-    expectInvalid((await evaluate(env, 'inv-empty', { workflows: [] })), 'inventory-mismatch');
-    expectInvalid((await evaluate(env, 'inv-extra', { workflows: [...defaultWorkflows(), { file: '.github/workflows/other.yml', name: 'Other', applicable: false, expected_checks: [], note: 'not at the head' }] })), 'inventory-mismatch');
-    expectInvalid((await evaluate(env, 'inv-bad-file', { workflows: [{ file: 'tooling.yml', name: WORKFLOW_NAME, applicable: true, expected_checks: [LINUX], note: null }] })));
+  await step('the workflow inventory is derived from the head: name, applicability and matrix check names, no decisions needed', async () => {
+    const out = expectDecision(await evaluate(env, 'inv-derived'), 'ready');
+    assert.deepEqual(out.inventory.workflows, [{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: true, expected_checks: [LINUX, WINDOWS], note: null }]);
+    assert.deepEqual(out.inventory.unresolved, []);
+    assert.deepEqual(out.inventory.decisions, []);
+    assert.equal(out.inventory.derived.kind, 'kordrun-ci-inventory');
+    assert.deepEqual(out.inventory.derived.workflows[0].jobs,[{ key: 'tooling', status: 'derived', check_names: [LINUX, WINDOWS], reason_code: 'matrix-literal' }]);
+    assert.deepEqual(defaultWorkflows().map(({ note, ...rest }) => rest), out.inventory.workflows.map(({ note, ...rest }) => rest), 'equal to the old hand-written inventory');
   });
 
-  await step('F001/m-1 a non-applicable workflow needs a non-empty note: missing, null or empty is exit 2 bundle-inventory at its note pointer', async () => {
-    const base = { file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [] };
-    for (const [id, workflow] of [['missing', base], ['null', { ...base, note: null }], ['empty', { ...base, note: '' }]]) {
-      const out = expectInvalid(await evaluate(env, 'm1-note-' + id, { workflows: [workflow], rulesets: rulesWith({ contexts: null }), runs: [] }), 'bundle-inventory');
-      assert.ok(out.diagnostics.some(item => item.code === 'bundle-inventory' && item.pointer === '/workflow_inventory/workflows/0/note'), `${id}: ${JSON.stringify(out.diagnostics)}`);
+  await step('a bundle that still carries a hand-written inventory is exit 2 bundle-inventory-replaced', async () => {
+    for (const key of ['workflow_inventory', 'inventory']) {
+      const out = expectInvalid(await evaluate(env, 'inv-replaced-' + key, { bundle: bundle => { bundle[key] = { workflows: defaultWorkflows() }; } }), 'bundle-inventory-replaced');
+      assert.ok(out.diagnostics.some(item => item.code === 'bundle-inventory-replaced' && item.pointer === '/' + key), JSON.stringify(out.diagnostics));
     }
-    // An applicable workflow still needs no note.
-    const { note, ...withoutNote } = defaultWorkflows()[0];
-    assert.ok(note);
-    expectDecision(await evaluate(env, 'm1-applicable-no-note', { workflows: [withoutNote] }), 'ready');
   });
 
-  await step('AC12 a workflow marked not applicable adds no expected checks, but every observed check still counts', async () => {
-    const notApplicable = [{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [LINUX, WINDOWS], note: 'path filters exclude this change' }];
-    const out = expectDecision((await evaluate(env, 'inv-not-applicable', { workflows: notApplicable, rulesets: rulesWith({ contexts: null }), runs: [] })), 'ready');
-    assert.ok(!out.checks.some(item => item.sources.includes('expected')));
-    expectDecision((await evaluate(env, 'inv-not-applicable-fail', { workflows: notApplicable, rulesets: rulesWith({ contexts: null }), runs: [], checks: [checkRun(LINUX, { conclusion: 'FAILURE' })] })), 'blocked');
+  await step('decisions only cover undeterminable facts of workflow files at the head: derived, unknown, duplicate and malformed are exit 2', async () => {
+    const applicability = { file: WORKFLOW_FILE, fact: 'applicability', applicable: false, reason: 'not for this change' };
+    expectInvalid(await evaluate(env, 'dec-derived-applicability', { decisions: [applicability] }), 'decision-for-derived-fact');
+    expectInvalid(await evaluate(env, 'dec-derived-job', { decisions: [{ file: WORKFLOW_FILE, fact: 'job:tooling', expected_checks: [LINUX], reason: 'only Linux' }] }), 'decision-for-derived-fact');
+    expectInvalid(await evaluate(env, 'dec-unknown-job', { decisions: [{ file: WORKFLOW_FILE, fact: 'job:nothing', expected_checks: [LINUX], reason: 'no such job' }] }), 'decision-unknown-fact');
+    expectInvalid(await evaluate(env, 'dec-unknown-file', { decisions: [{ ...applicability, file: '.github/workflows/other.yml' }] }), 'decision-unknown-file');
+    expectInvalid(await evaluate(env, 'dec-duplicate', { decisions: [applicability, applicability] }), 'decision-duplicate');
+    expectInvalid(await evaluate(env, 'dec-bad-file', { decisions: [{ ...applicability, file: 'tooling.yml' }] }), 'bundle-decisions');
+    expectInvalid(await evaluate(env, 'dec-shape', { bundle: bundle => { bundle.decisions = {}; } }), 'bundle-decisions');
+  });
+
+  await step('F001/m-1 every decision needs a non-empty reason: missing, null or empty is exit 2 bundle-decisions at its pointer', async () => {
+    const base = { file: WORKFLOW_FILE, fact: 'applicability', applicable: false };
+    for (const [id, decision] of [['missing', base], ['null', { ...base, reason: null }], ['empty', { ...base, reason: '' }]]) {
+      const out = expectInvalid(await evaluate(env, 'm1-reason-' + id, { decisions: [decision], rulesets: rulesWith({ contexts: null }), runs: [] }), 'bundle-decisions');
+      assert.ok(out.diagnostics.some(item => item.code === 'bundle-decisions' && item.pointer === '/decisions/0'), `${id}: ${JSON.stringify(out.diagnostics)}`);
+    }
   });
 
   await step('Q-08 an expected workflow check that no ruleset requires still blocks (ci omitted)', async () => {
@@ -386,8 +402,8 @@ test('AT-10 decision table on an unconfigured (bootstrap) task: check states, re
       'path-drive': bundle => { bundle.pr_view.path = 'C:/Windows/win.ini'; },
       'path-backslash': bundle => { bundle.pr_view.path = 'evidence\\ci\\x.json'; },
       'success-without-path': bundle => { bundle.pr_view.path = null; },
-      'inventory-shape': bundle => { bundle.workflow_inventory = []; },
-      'inventory-no-name': bundle => { delete bundle.workflow_inventory.workflows[0].name; },
+      'inventory-replaced': bundle => { bundle.workflow_inventory = []; },
+      'decisions-entry': bundle => { bundle.decisions = ['applicability']; },
       'exit-status': bundle => { bundle.pr_view.exit_status = 'ok'; },
       'carried-shape': bundle => { bundle.carried_gates = [{ task: 't', item: 'i', disposition: 'maybe' }]; },
       'verification-path': bundle => { bundle.verification = { evidence_path: '../x.json' }; },
@@ -586,7 +602,7 @@ test('AT-10 decision table on an unconfigured (bootstrap) task: check states, re
 
 test('Q-05/AC12 no CI configured is established only from readable, empty evidence', async t => {
   const env = bootstrapEnv(t, { workflow: false, slug: 'ci-none' });
-  const none = { workflows: [], checks: [], runs: [], rulesets: rulesWith({ contexts: null }) };
+  const none = { checks: [], runs: [], rulesets: rulesWith({ contexts: null }) };
 
   await t.test('readable required set, no workflows, empty rollup and run list: ready with ci_state no-ci-configured', async () => {
     const out = expectDecision((await evaluate(env, 'none-ok', none)), 'ready');
@@ -623,12 +639,14 @@ test('Q-05/AC12 no CI configured is established only from readable, empty eviden
     assert.equal(pending.ci_state, 'no-ci-configured');
   });
 
-  await t.test('a workflow file that exists at the head but is absent from the inventory is invalid input, not no-CI', async () => {
-    // The repository without workflows gains one at a later commit; an inventory that omits it is invalid (m6).
+  await t.test('a workflow file that exists at the head is derived into the inventory: its expected checks are missing, not no-CI', async () => {
+    // The repository without workflows gains one at a later commit; the derived inventory includes it.
     env.p.write(WORKFLOW_FILE, WORKFLOW_YAML);
     env.p.commitAll('Add a workflow after the fact');
-    const r = (await evaluate({ ...env, head: env.p.git('rev-parse', 'HEAD') }, 'none-late-workflow', none));
-    expectInvalid(r, 'inventory-mismatch');
+    const out = expectDecision(await evaluate({ ...env, head: env.p.git('rev-parse', 'HEAD') }, 'none-late-workflow', none), 'unverified');
+    assert.notEqual(out.ci_state, 'no-ci-configured');
+    assert.deepEqual(out.inventory.files, [WORKFLOW_FILE]);
+    assert.deepEqual(checkOf(out, LINUX).sources, ['expected']);
   });
 });
 
@@ -789,11 +807,12 @@ void [idOf, verifyCheck, saveEvidence];
 // consistent with the rollup, `null` means not observed.
 
 test('F001/R-1 required-check provider identity: ruleset integration_id and legacy app_id bind a requirement to its provider', async t => {
-  const env = bootstrapEnv(t, { slug: 'ci-provider' });
+  // The decidable workflow: its job's check names come from an audited decision (defaultWorkflows() unless a case says otherwise).
+  const env = bootstrapEnv(t, { slug: 'ci-provider', decidable: true });
   const step = (title, fn) => t.test(title, fn);
   const head = env.head;
   const statusOnly = [statusContext(LINUX, 'SUCCESS'), statusContext(WINDOWS, 'SUCCESS')];
-  const linuxOnly = { workflows: [{ ...defaultWorkflows()[0], expected_checks: [LINUX] }] };
+  const linuxOnly = { decisions: inventoryDecisions([{ ...defaultWorkflows()[0], expected_checks: [LINUX] }]) };
   const requirements = out => [...out.required_set.requirements].sort((a, b) => (a.context + a.provider_id + a.source).localeCompare(b.context + b.provider_id + b.source));
   const actions = (...names) => checkRunsPage(names.map(name => providerRun(name, { head })));
 
@@ -973,11 +992,12 @@ test('F001/R-1 required-check provider identity: ruleset integration_id and lega
 // exclusion ({workflow, reason}) covers only skipped and neutral runs and never satisfies a declared or required check.
 
 test('F001/R-2 applicable workflow results: skipped, neutral and unrecognised runs, workflow exclusions and the empty expected_checks case', async t => {
-  const env = bootstrapEnv(t, { slug: 'ci-workflow-results' });
+  // The decidable workflow: applicability and check names come from audited decisions (defaultWorkflows() unless a case says otherwise).
+  const env = bootstrapEnv(t, { slug: 'ci-workflow-results', decidable: true });
   const step = (title, fn) => t.test(title, fn);
   const head = env.head;
   const emptyExpected = [{ ...defaultWorkflows()[0], expected_checks: [] }];
-  const noRequired = { rulesets: rulesWith({ contexts: null }), workflows: emptyExpected };
+  const noRequired = { rulesets: rulesWith({ contexts: null }), decisions: inventoryDecisions(emptyExpected) };
   const run = (conclusion, extra = {}) => runEntry({ head, conclusion, ...extra });
   const exclude = (file = WORKFLOW_FILE) => [{ workflow: file, reason: 'the workflow is path-filtered and legitimately skipped for this change' }];
   const invalidAt = (r, pointer, code) => {
@@ -1045,7 +1065,7 @@ test('F001/R-2 applicable workflow results: skipped, neutral and unrecognised ru
     const skipped = { ...noRequired, checks: [], runs: [run('skipped')] };
     invalidAt(await evaluate(env, 'r2-bad-unknown', { ...skipped, exclusions: exclude('.github/workflows/other.yml') }), '/exclusions/0', 'exclusion-workflow-not-applicable');
     invalidAt(await evaluate(env, 'r2-bad-not-applicable', {
-      ...skipped, workflows: [{ ...emptyExpected[0], applicable: false, note: 'path filters exclude this change' }], exclusions: exclude()
+      ...skipped, decisions: inventoryDecisions([{ ...emptyExpected[0], applicable: false, note: 'path filters exclude this change' }]), exclusions: exclude()
     }), '/exclusions/0', 'exclusion-workflow-not-applicable');
     invalidAt(await evaluate(env, 'r2-bad-no-skipped', { ...noRequired, checks: successChecks(), runs: [run('success')], exclusions: exclude() }), '/exclusions/0', 'exclusion-workflow-not-skipped');
     invalidAt(await evaluate(env, 'r2-bad-only-unknown', { ...noRequired, checks: [], runs: [run('something_new')], exclusions: exclude() }), '/exclusions/0', 'exclusion-workflow-not-skipped');
@@ -1060,14 +1080,15 @@ test('F001/R-2 applicable workflow results: skipped, neutral and unrecognised ru
 
   await step('F001/m-1 runs of a non-applicable workflow (with its note) and of an uninventoried workflow are listed, not-applicable and uninventoried, without gating', async () => {
     const note = 'path filters exclude this change';
-    const notApplicable = [{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [], note }];
-    const listed = expectDecision(await evaluate(env, 'm1-not-applicable', { workflows: notApplicable, rulesets: rulesWith({ contexts: null }), checks: [], runs: [run('skipped')] }), 'ready');
+    const notApplicable = inventoryDecisions([{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [], note }]);
+    const listed = expectDecision(await evaluate(env, 'm1-not-applicable', { decisions: notApplicable, rulesets: rulesWith({ contexts: null }), checks: [], runs: [run('skipped')] }), 'ready');
     assert.equal(listed.inventory.other_runs.length, 1, JSON.stringify(listed.inventory));
     assert.deepEqual({ workflow: listed.inventory.other_runs[0].workflow, file: listed.inventory.other_runs[0].file, disposition: listed.inventory.other_runs[0].disposition, note: listed.inventory.other_runs[0].note, conclusion: listed.inventory.other_runs[0].conclusion },
-      { workflow: WORKFLOW_NAME, file: WORKFLOW_FILE, disposition: 'not-applicable', note, conclusion: 'skipped' });
+      { workflow: WORKFLOW_NAME, file: WORKFLOW_FILE, disposition: 'not-applicable', note: 'decision: ' + note, conclusion: 'skipped' });
     assert.equal(listed.reasons.length, 0, 'a non-applicable workflow never gates');
+    assert.deepEqual(listed.inventory.decisions, notApplicable, 'the audited decisions are echoed');
     // An unrecognised or failing run of a non-applicable workflow is still only listed.
-    expectDecision(await evaluate(env, 'm1-not-applicable-failed', { workflows: notApplicable, rulesets: rulesWith({ contexts: null }), checks: [], runs: [run('failure')] }), 'ready');
+    expectDecision(await evaluate(env, 'm1-not-applicable-failed', { decisions: notApplicable, rulesets: rulesWith({ contexts: null }), checks: [], runs: [run('failure')] }), 'ready');
     const stranger = expectDecision(await evaluate(env, 'm1-uninventoried', { ...noRequired, checks: [], runs: [run('success', { id: 1 }), runEntry({ head, workflowName: 'Some other workflow', conclusion: 'skipped', id: 2 })] }), 'ready');
     assert.equal(stranger.inventory.other_runs.length, 1, JSON.stringify(stranger.inventory));
     assert.equal(stranger.inventory.other_runs[0].disposition, 'uninventoried');
@@ -1086,5 +1107,25 @@ test('F001/R-2 applicable workflow results: skipped, neutral and unrecognised ru
   await step('R-2 an applicable workflow with an empty expected_checks list and only successful runs stays ready (legitimate case)', async () => {
     expectDecision(await evaluate(env, 'r2-empty-success', { ...noRequired, checks: [], runs: [run('success')] }), 'ready');
     expectDecision(await evaluate(env, 'r2-empty-success-checks', { ...noRequired, checks: successChecks(), runs: [run('success')] }), 'ready');
+  });
+
+  await step('AC12 a workflow decided not applicable adds no expected checks, but every observed check still counts', async () => {
+    const notApplicable = inventoryDecisions([{ file: WORKFLOW_FILE, name: WORKFLOW_NAME, applicable: false, expected_checks: [LINUX, WINDOWS], note: 'path filters exclude this change' }]);
+    const out = expectDecision((await evaluate(env, 'inv-not-applicable', { decisions: notApplicable, rulesets: rulesWith({ contexts: null }), runs: [] })), 'ready');
+    assert.ok(!out.checks.some(item => item.sources.includes('expected')));
+    expectDecision((await evaluate(env, 'inv-not-applicable-fail', { decisions: notApplicable, rulesets: rulesWith({ contexts: null }), runs: [], checks: [checkRun(LINUX, { conclusion: 'FAILURE' })] })), 'blocked');
+  });
+
+  await step('undeterminable facts without a decision keep readiness unverified (inventory-undeterminable), never ready', async () => {
+    const none = expectDecision(await evaluate(env, 'unresolved-all', { decisions: [] }), 'unverified');
+    assert.deepEqual(none.inventory.unresolved.map(item => item.fact), ['applicability']);
+    assert.ok(reasonOf(none, 'inventory-undeterminable', WORKFLOW_FILE), JSON.stringify(none.reasons));
+    const [applicability] = inventoryDecisions();
+    const jobOpen = expectDecision(await evaluate(env, 'unresolved-job', { decisions: [applicability] }), 'unverified');
+    assert.deepEqual(jobOpen.inventory.unresolved.map(item => item.fact), [DECIDABLE_JOB]);
+    assert.equal(jobOpen.inventory.workflows[0].applicable, true);
+    const decided = expectDecision(await evaluate(env, 'unresolved-none'), 'ready');
+    assert.deepEqual(decided.inventory.unresolved, []);
+    assert.deepEqual(decided.inventory.workflows[0].expected_checks, [LINUX, WINDOWS]);
   });
 });

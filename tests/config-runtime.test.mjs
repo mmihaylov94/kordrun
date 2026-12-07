@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, cpSync, readdirSync, realpathSync, lstatSync, unlinkSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { loadConfig, platformFromNode } from '../tools/workflow/config-loader.mjs';
 import { buildPlugin, installPlugin, verifyPlugin } from '../scripts/plugin-package.mjs';
@@ -118,8 +120,9 @@ test('RT-01 configured feature start honours the configuration and leaves verifi
   assert.ok(existsSync(join(p.root, '.scratch')));
   assert.equal(existsSync(join(p.root, '.kordrun')), false, 'a configured scratch directory replaces the .kordrun fallback');
   const exclude = p.read('.git/info/exclude') ?? '';
-  assert.match(exclude, /\/\.dayflow\//);
-  assert.doesNotMatch(exclude, /^\/?\.scratch\/?$|^\/?\.kordrun\/?$/m, 'the scratch directory must already be ignored; no exclude is written for it');
+  assert.match(exclude, /^\/\.dayflow\/$/m);
+  assert.match(exclude, /^\/\.kordrun\/$/m, 'both project store parents are always excluded');
+  assert.doesNotMatch(exclude, /^\/?\.scratch\/?$/m, 'the scratch directory must already be ignored; no exclude is written for it');
 
   p.write('.scratch/prompt.md', 'Build the feature.\n');
   const base = p.git('rev-parse', 'upstream/trunk');
@@ -802,8 +805,9 @@ test('RT-17 redaction: no absolute path, home path, canary store value or creden
     const evidence = verifyResolution(p, started.taskPath, record);
     assert.equal(evidence.resolution.effective.project.name, '<redacted>');
     assert.ok(evidence.warnings.some(warning => warning.code === 'credential.suspected' && warning.severity === 'warning'), 'warnings are part of the evidence');
-    for (const value of Object.values(evidence.resolution.effective.machine ?? {})) assert.equal(value, null);
-    assert.equal(evidence.resolution.sources.some(source => source.layer === 'machine-local'), false);
+    // Machine-local inputs reach the loader (machine-local.mjs loaderInput): their values are always redacted, never recorded.
+    for (const value of Object.values(evidence.resolution.effective.machine ?? {})) assert.ok(value === null || value === '<redacted>', String(value));
+    assert.ok(!JSON.stringify(evidence.resolution.sources).includes(canary), 'machine-local sources carry labels only');
   }
   assert.ok(Array.isArray(started.configuration.warnings));
   assert.ok(started.configuration.warnings.length > 0, 'the summary surfaces the credential warning');
@@ -1782,4 +1786,29 @@ test('F001 (simulated) a failing ownership check still fails the start when the 
   assertCleanupFailureStopped(p, before, result, { originalFailure: /validated successfully/ });
   assert.match(result.out, /ownership|git-common-dir|administrative entry/i, 'the output says why our entry could not be removed:\n' + result.out);
   assert.doesNotMatch(result.out, /stale-worktree/, 'the unrelated entry is never named');
+});
+
+// Repair R2-6: validateInWorktree keeps the machine-local flag of a failed load, so its headline stays the machine-local one.
+const VALIDATE_CHILD = [
+  "const [url, root, base, taskPath] = process.argv.slice(1);",
+  "const ctx = await import(url);",
+  "const result = ctx.validateInWorktree(root, base, taskPath, '{}', []);",
+  "const headline = ctx.diagnosticsError('The configuration does not resolve.', result).message.split(String.fromCharCode(10))[0];",
+  "process.stdout.write(JSON.stringify({ ok: result.ok, machineLocal: result.machineLocal ?? null, layers: result.diagnostics.map(item => item.layer), headline, text: JSON.stringify(result) }));"
+].join('\n');
+
+test('R2-6 validateInWorktree keeps machineLocal on a machine-local failure; the headline is the machine-local one and no value leaks', t => {
+  const p = createProject(t);
+  const canary = 'relative-audit-canary';
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', VALIDATE_CHILD,
+    pathToFileURL(join(REPO, 'tools/workflow/project-context.mjs')).href, realpathSync.native(p.root), p.git('rev-parse', 'HEAD'), 'work/audit/2026-12-06-r2-6'],
+  { cwd: p.root, encoding: 'utf8', timeout: 120000, env: { ...p.env, KORDRUN_AUDIT_HOME: canary, DAYFLOW_AUDIT_HOME: canary } });
+  assert.equal(child.status, 0, child.stderr);
+  const out = JSON.parse(child.stdout);
+  assert.equal(out.ok, false);
+  assert.equal(out.machineLocal, true);
+  assert.ok(out.layers.length > 0 && out.layers.every(layer => layer === 'machine-local'), JSON.stringify(out.layers));
+  assert.match(out.headline, /^Machine-local configuration is invalid/);
+  assert.ok(!out.text.includes(canary) && !out.headline.includes(canary), 'values are never reported');
+  assert.equal(p.worktreeCount(), 1, 'the temporary worktree was removed');
 });

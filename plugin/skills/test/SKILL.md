@@ -45,3 +45,8 @@ it; for config-changed-unresolved or config-not-adopted run runtime resume <task
 
 If the task edits kordrun.config.json, commit that change first (or start from a commit containing it)
 so verification runs on committed configuration; this is stricter than verifying uncommitted edits.
+
+Recorded task overrides apply here: /task/extra_verification command IDs are part of verify context and
+must run like configured commands. A local-commit task (delivery_mode local-commit) still needs the
+full local gate before its commit, but no remote CI follows: report its outcome as "committed locally;
+CI not run; not ready", never as CI passed or ready.

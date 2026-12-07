@@ -4,6 +4,7 @@
 // Exit codes: 0 ok, 1 problems, 2 invalid arguments, 3 precondition.
 
 const GITHUB_HOST = 'github.com';
+export const LOCAL_COMMIT_NOTE = 'committed locally; CI not run; not ready';
 const OWNER = '[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?';
 const NAME = '[A-Za-z0-9._-]+';
 const URL_FORMS = [
@@ -87,12 +88,18 @@ export function refusedBranch(branch, { remote, defaultBranch, remoteHeadDefault
  */
 export function deliveryContext({ configuration, taskPath, git, root, listBranchTasks }) {
   const settings = settingsFrom(configuration);
+  // Local-commit delivery comes only from a recorded explicit user instruction (task-override record).
+  const effectiveTask = configuration.configured ? (configuration.latest?.resolution?.effective ?? configuration.resolution?.effective)?.task : null;
+  const deliveryMode = effectiveTask?.delivery_mode === 'local-commit' ? 'local-commit' : 'pull-request';
+  const localOnly = deliveryMode === 'local-commit';
   const task = configuration.task ?? {};
   const branch = task.branch ?? null;
   const workflow = task.workflow ?? null;
   const problems = [];
   const warnings = [];
-  const problem = (code, message) => problems.push({ code, message });
+  // In local-commit mode nothing is pushed: remote and PR-base problems do not apply; branch refusals still do.
+  const REMOTE_ONLY = new Set(['remote-missing', 'remote-url-unparsed', 'remote-slug-mismatch', 'pushurl-slug-mismatch', 'default-branch-unknown']);
+  const problem = (code, message) => { if (!(localOnly && REMOTE_ONLY.has(code))) problems.push({ code, message }); };
 
   const currentBranch = configuration.current_branch ?? null;
   const branchMatches = configuration.branch_matches ?? (currentBranch !== null && currentBranch === branch);
@@ -168,6 +175,8 @@ export function deliveryContext({ configuration, taskPath, git, root, listBranch
     task: { path: taskPath, id: task.id ?? null, workflow, branch },
     current_branch: currentBranch,
     branch_matches: branchMatches,
+    delivery_mode: deliveryMode,
+    ...(localOnly ? { note: LOCAL_COMMIT_NOTE } : {}),
     remote: settings.remote,
     remote_present: remotePresent,
     remote_urls: remoteUrls,
@@ -178,7 +187,7 @@ export function deliveryContext({ configuration, taskPath, git, root, listBranch
     expected_prefix: expectedPrefix,
     repository_slug: slug,
     slug_source: slugSource,
-    argv: {
+    argv: localOnly ? {} : {
       push: ['git', 'push', '-u', settings.remote, 'HEAD:refs/heads/' + branch],
       pr_lookup: ['gh', 'pr', 'list', ...repo, '--head', branch, '--base', base, '--state', 'all',
         '--json', 'number,state,isDraft,url,headRefName,baseRefName,headRefOid'],

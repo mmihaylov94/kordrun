@@ -24,7 +24,7 @@ import {
   GUIDE, verificationConfig, verificationProject, bootstrapProject, standardDecisions, decisionsFor, select, context, check, selectBuildCheck, buildEvidence,
   saveEvidence, saveManifest, writeTaskFile, readTaskFile, forgeOtherPlatformResolution, configurationReference, argvSha, absoluteForms, parsed, writeScratch, idOf, checkMany, contextCli, selectCli, checkCli
 } from './verification-fixtures.mjs';
-import { LINUX, WORKFLOW_FILE, writeGhCase, utf16le, utf16be, utf8bom } from './ci-fixtures.mjs';
+import { LINUX, WORKFLOW_FILE, DERIVED_WORKFLOW_YAML, writeGhCase, utf16le, utf16be, utf8bom } from './ci-fixtures.mjs';
 
 const HOST = process.platform === 'win32' ? 'windows' : 'linux';
 const SHELL = process.platform === 'win32' ? 'powershell' : 'posix';
@@ -71,7 +71,8 @@ test('AT-07/AC1-AC8 configured verification flow: context, selection, rendering,
   const config = verificationConfig({ ci: { required_checks: [LINUX] } });
   const env = verificationProject(t, { config, files: {
     '.claude/settings.json': '{ "permissions": { "allow": [] } }\n',
-    [WORKFLOW_FILE]: 'name: Kordrun tooling CI\non: pull_request\n'
+    // A workflow whose inventory facts are all derived (ci-inventory.mjs): name, applicability and the two matrix check names.
+    [WORKFLOW_FILE]: DERIVED_WORKFLOW_YAML
   } });
   const { p, taskPath } = env;
   const settingsBefore = readFileSync(join(p.root, '.claude/settings.json'));
@@ -777,6 +778,17 @@ else registerHooks({ resolve(specifier, context, next) { const result = next(spe
     assert.equal((await context(p, taskPath)).status, 0);
   });
 
+  await step('R2-6 a machine-local resolver failure is exit 3 machine-local-invalid (not config-invalid), with its own headline and no value', async () => {
+    const canary = 'relative-audit-canary';
+    const r = parsed(p.run(['verify', 'context', taskPath], { env: { KORDRUN_AUDIT_HOME: canary, DAYFLOW_AUDIT_HOME: canary } }));
+    const out = expectPrecondition(r, 'machine-local-invalid');
+    assert.match(out.message, /Machine-local configuration is invalid/);
+    assert.doesNotMatch(out.message, /kordrun\.config\.json is invalid/);
+    assert.ok((out.details?.diagnostics ?? []).length > 0, r.raw);
+    assert.ok(!r.raw.includes(canary), 'values are never printed');
+    assert.equal((await context(p, taskPath)).status, 0, 'without the bad variable the context resolves again');
+  });
+
   await step('F7/L-06 a committed configuration change is exit 3 until resume; then older evidence is stale (exit 1) with the changed sources', async () => {
     const base = (await make(() => {}));
     assert.equal((await check(p, taskPath, base.rel)).status, 0);
@@ -959,7 +971,9 @@ test('AT-12 static guard: the new modules never import child_process and only de
   const expected = {
     'command-render.mjs': [],
     'verification.mjs': ['./config-loader.mjs', './command-render.mjs'],
-    'ci-readiness.mjs': [],
+    // The derived workflow inventory is pure: the caller passes git output in.
+    'ci-readiness.mjs': ['./ci-inventory.mjs'],
+    'ci-inventory.mjs': [],
     'delivery.mjs': [],
     // The profile evaluator is imported by task-record.mjs and project-context.mjs, so it is also loaded on the hook path:
     // no local import and no process API keeps that path loader-free (plan delta 008, section 2.1).

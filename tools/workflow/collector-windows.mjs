@@ -1,4 +1,4 @@
-// Windows Task Scheduler helpers for the Dayflow token collector. taskXml/hiddenLauncher are pure; the
+// Windows Task Scheduler helpers for the Kordrun token collector. taskXml/hiddenLauncher are pure; the
 // scheduler runs schtasks.exe with argument arrays (no shell) through an injectable exec.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -123,11 +123,18 @@ export function taskXml({
 }
 
 /**
+ * Default task names of existing (Dayflow) installs. New code never creates them; install refuses while one
+ * exists, because replacing a live collector is a later roadmap step (service upgrade).
+ */
+export const LEGACY_TASK_NAMES = Object.freeze(['Dayflow\\TokenCollector', 'DayflowTokenCollector']);
+
+/**
  * The registered name is index 1, the cleanup-only candidate index 0 (plan 003 M8, decision J0-4).
- * Default: ['Dayflow\\TokenCollector', 'DayflowTokenCollector']; a base gives root-level [base-a, base-b].
+ * Default: ['Kordrun\\TokenCollector', 'KordrunTokenCollector']; a base gives root-level [base-a, base-b].
+ * Existing installs keep the names recorded in their install.json (task_candidates).
  */
 export function candidateTaskNames(base) {
-  if (base === undefined) return ['Dayflow\\TokenCollector', 'DayflowTokenCollector'];
+  if (base === undefined) return ['Kordrun\\TokenCollector', 'KordrunTokenCollector'];
   if (typeof base !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(base)) throw new Error('Invalid task name base.');
   return [base + '-a', base + '-b'];
 }
@@ -166,7 +173,7 @@ export function createScheduler({ exec = execFileSync, requirePrefix } = {}) {
   const checked = name => {
     if (typeof name !== 'string' || !name) throw new Error('A task name is required.');
     if (requirePrefix !== undefined && (!name.startsWith(requirePrefix) || name.includes('\\'))) {
-      throw new Error(`Refusing task name outside the ${requirePrefix} prefix while DAYFLOW_REQUIRE_OVERRIDES=1.`);
+      throw new Error(`Refusing task name outside the ${requirePrefix} prefix while KORDRUN_REQUIRE_OVERRIDES or DAYFLOW_REQUIRE_OVERRIDES is 1.`);
     }
     return name;
   };

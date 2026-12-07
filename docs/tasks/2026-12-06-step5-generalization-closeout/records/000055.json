@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 55,
+  "recorded_at": "2026-12-06T18:52:01.582Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D025",
+    "outcome": "completed",
+    "result_path": "agents/025-dayflow-rebase-result.md",
+    "runtime_id": "a46713325ba307167"
+  },
+  "evidence": {
+    "path": "agents/025-dayflow-rebase-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "17444c874fd24fe05fb126f40929043d3579f22f8b8eeb79e894a8dcff39a915"
+  }
+}

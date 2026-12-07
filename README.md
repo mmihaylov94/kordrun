@@ -3,16 +3,19 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
-**Status: user-level task/bug/follow-up workflows, configuration loader, configuration-aware task startup and resume, configuration-aware verification, delivery context and CI readiness, and configuration-aware agent profiles implemented.** The loader API in
+**Status: user-level task/bug/follow-up workflows, configuration loader and its consumers (task startup and resume, verification, delivery context, CI readiness, agent profiles, task overrides, the legacy start-task CLI and validator profiles), machine-local resolution and the Kordrun names with legacy-name compatibility implemented.** The loader API in
 `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` (see
 [CONFIG_LOADER.md](docs/CONFIG_LOADER.md)). The plugin runtime consumes it for task startup and resume: a valid
 file sets the remote, branches, task root and scratch directory, and each task keeps immutable
 `config-resolution` audit records. For configured tasks the test, commit and CI skills also use the configuration: the runtime
 renders the configured commands for the agent's own shell tool (it never executes them), checks verification evidence, supplies
-the delivery remote, branches and slug, and evaluates exact-head CI readiness. Dispatch also evaluates the configured agent profiles
+the delivery remote, branches and slug, and evaluates exact-head CI readiness, deriving the workflow inventory from the workflow files. Dispatch also evaluates the configured agent profiles
 (model alias and effort sent as parameters, installed `maxTurns` verified against the configured cap, unsatisfiable roles blocked); that path is covered by fixture tests only.
-Remaining consumer migration (validator profiles, the legacy start-task CLI), user-instruction override recording, YAML-based workflow discovery, the
-machine-local file format, the `DAYFLOW_*` rename, Dayflow activation and collector installation/update packaging remain unimplemented.
+`runtime override` records explicit user-instruction overrides, including local-commit delivery. The machine-local
+file, the `KORDRUN_*` variables (with `DAYFLOW_*` fallback) and the store selection rules are described in
+[USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md). The closeout behavior is fixture-tested; live Dayflow and Claude results are in the
+[roadmap checklist](docs/WORKFLOW_PLATFORM_ROADMAP.md), and hosted CI results are reported in the pull request. Full YAML parsing of workflow files, installer and collector installation/update packaging,
+live service upgrade, the permissions rollout, the second-project pilot and PostgreSQL remain unimplemented in their later roadmap stages.
 
 ## Develop and verify
 
@@ -46,15 +49,15 @@ original conversation. It reuses available agents and appends a numbered audit r
 Each task and follow-up preserves a [final outcome report](plugin/docs/OUTCOMES.md) with an integrity
 hash, including changes, verification, limitations and next steps. This is not a full chat transcript.
 Without `kordrun.config.json` the workflows use `origin`, its default branch and `docs/tasks/`. A committed, valid
-file is enforced for startup and resume, and an invalid one stops the command instead of falling back. No global
+file is enforced for startup and resume, and an invalid one stops the command instead of falling back. Recorded overrides and machine-local settings apply to every later command. No global
 permission changes or npm publication are needed.
 
 ## Layout
 
 - `plugin/`: portable skills, agent profiles, gated lifecycle hooks and shared protocol.
-- `tools/workflow/`: extracted Node tools and tests, retaining existing Dayflow defaults for now, plus the
-  configuration loader (`config-loader.mjs`, `config-json.mjs`, `config-schema.mjs`, `config-defaults.v1.json`)
-  and `project-context.mjs`, its only runtime consumer.
+- `tools/workflow/`: extracted Node tools and tests; unconfigured projects keep the legacy defaults. Also the
+  configuration loader (`config-loader.mjs`, `config-json.mjs`, `config-schema.mjs`, `config-defaults.v1.json`),
+  `project-context.mjs` (its runtime consumer), `machine-local.mjs` and `ci-inventory.mjs`.
 - `templates/dayflow/.claude/`: inactive agent, skill and hook definitions; not automatically loaded.
 - `docs/WORKFLOW_CONFIG_CONTRACT.md`: authoritative reusable configuration design.
 - `docs/CONFIG_LOADER.md`: the implemented loader API, diagnostics, limits and what is not yet consumed.

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Background Claude token collector: a portable supervisor/worker core plus the install/status CLI.
 // Library functions take explicit paths; only main() resolves default locations, and it refuses them
-// (and non-test task names) under DAYFLOW_REQUIRE_OVERRIDES=1. Never prints settings values or payloads.
+// (and non-test task names) under the test guard (KORDRUN_REQUIRE_OVERRIDES=1 or DAYFLOW_REQUIRE_OVERRIDES=1).
+// Locations resolve through machine-local.mjs (flag, KORDRUN_* then DAYFLOW_* environment, machine-local file,
+// then the default, which keeps the legacy Dayflow location while only it exists). Never prints settings values
+// or payloads. It never migrates, copies or moves a store, and it never replaces a legacy-named collector task.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
@@ -11,19 +14,25 @@ import {
 import { request } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { homedir, userInfo } from 'node:os';
-import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { startServer } from './agent-audit.mjs';
-import { LAYOUT_VERSION, defaultDataDir, listWorktrees, openStore, pathKey } from './audit-store.mjs';
+import { SERVICE_IDENTITIES, startServer } from './agent-audit.mjs';
+import { LAYOUT_VERSION, listWorktrees, openStore, pathKey } from './audit-store.mjs';
 import { applyRevert, applySetup, PENDING_UPDATE_WARNING, telemetryStatus } from './claude-settings.mjs';
 import {
-  NORMAL_LAST_RESULTS, TEST_PREFIX, candidateTaskNames, createScheduler, hiddenLauncher, taskXml,
+  LEGACY_TASK_NAMES, NORMAL_LAST_RESULTS, TEST_PREFIX, candidateTaskNames, createScheduler, hiddenLauncher, taskXml,
 } from './collector-windows.mjs';
+import {
+  STORE_ERROR_CODES, defaultLocations, requireOverridesGuard, resolveAuditDataDir, resolveMachineDir,
+} from './machine-local.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const APP_DIR = dirname(SCRIPT);
-const APP_FILES = ['agent-audit.mjs', 'audit-store.mjs', 'claude-settings.mjs', 'collector.mjs', 'collector-windows.mjs'];
+// machine-local.mjs and config-json.mjs are imported by agent-audit.mjs, so an installed copy needs them too.
+const APP_FILES = ['agent-audit.mjs', 'audit-store.mjs', 'claude-settings.mjs', 'collector.mjs', 'collector-windows.mjs', 'config-json.mjs', 'machine-local.mjs'];
+const GUARD_TEXT = 'KORDRUN_REQUIRE_OVERRIDES or DAYFLOW_REQUIRE_OVERRIDES is 1';
+const AUDIT_VARIABLES = 'KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME';
 const BASE_VERSION = '1.0.0';
 const DEFAULT_PORT = 4320;
 const GUARDED_PORTS = new Set([4319, 4320]); // the live manual receiver and the real collector default
@@ -193,11 +202,14 @@ function httpJson({ port, method = 'GET', path, headers = {}, timeoutMs = 1000 }
   });
 }
 
-/** Our health document from 127.0.0.1:<port>, or null (closed, silent, foreign or not JSON). */
+/**
+ * Our health document from 127.0.0.1:<port>, or null (closed, silent, foreign or not JSON). Both service
+ * identities are accepted: kordrun-agent-audit (this code) and dayflow-agent-audit (existing installs).
+ */
 export async function probeHealth(port, { timeoutMs = 1000 } = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   const result = await httpJson({ port, path: '/health', timeoutMs });
-  return result?.status === 200 && result.body?.service === 'dayflow-agent-audit' ? result.body : null;
+  return result?.status === 200 && SERVICE_IDENTITIES.includes(result.body?.service) ? result.body : null;
 }
 
 function portBusy(port) {
@@ -568,20 +580,39 @@ export function mentionsPath(text, path, platform = process.platform) {
 const mentions = (text, path) => mentionsPath(text, path);
 
 /**
- * The data directory the hook (agent-audit.mjs) and export resolve: DAYFLOW_AUDIT_HOME if absolute, else
- * the default. Under the guard only DAYFLOW_AUDIT_HOME counts. null means hooks have no user store.
+ * The data directory the hook (agent-audit.mjs userStoreDir) and export resolve: KORDRUN_AUDIT_HOME, then
+ * DAYFLOW_AUDIT_HOME, then the machine-local file, then the default. Under the guard only the environment (and
+ * an explicitly located machine file) counts. null means hooks have no user store; { error: code } means the
+ * hooks cannot resolve one (machine.env-conflict or other invalid input, two stores, or a split store).
  */
 export function hookDataDir(env = process.env) {
-  const home = env.DAYFLOW_AUDIT_HOME;
-  if (home) return isAbsolute(home) ? home : null;
-  if (env.DAYFLOW_REQUIRE_OVERRIDES === '1') return null;
-  return defaultDataDir({ env });
+  const resolved = hookResolution(env);
+  return resolved.error ? { error: resolved.error } : resolved.dir;
+}
+
+// The same resolution as userStoreDir (agent-audit.mjs), with its source label: { dir, source } or { error }.
+function hookResolution(env) {
+  try {
+    const { dir, source } = resolveAuditDataDir({ env });
+    return { dir, source };
+  } catch (error) {
+    if (STORE_ERROR_CODES.includes(error.code)) return { error: error.code };
+    throw error;
+  }
 }
 
 function hookMismatch(dataDir, env) {
-  const hook = hookDataDir(env);
-  return hook && sameKey(hook, dataDir) ? null : { hook };
+  const hook = hookResolution(env);
+  if (hook.error) return { hook: null, source: null, error: hook.error };
+  return hook.dir && sameKey(hook.dir, dataDir) ? null : { hook: hook.dir, source: hook.dir ? hook.source : null };
 }
+
+// Mismatch text names variables and source labels only, never a directory that came from the environment, the
+// machine-local file or a default derived from the environment.
+const mismatchText = mismatch => mismatch.error
+  ? `no user store, because hooks cannot resolve one (${mismatch.error}: check ${AUDIT_VARIABLES}, the machine-local file and duplicate default stores)`
+  : mismatch.hook ? `the directory resolved from ${mismatch.source} (${AUDIT_VARIABLES} if set, else the machine-local file or the default)`
+  : `no user store because neither KORDRUN_AUDIT_HOME nor DAYFLOW_AUDIT_HOME is set`;
 
 function taskUser(env = process.env) {
   if (env.USERDOMAIN && env.USERNAME) return env.USERDOMAIN + '\\' + env.USERNAME;
@@ -597,7 +628,7 @@ export function collectorTaskXml(config, { now = Date.now(), userId = taskUser()
   return taskXml({
     taskName: config.task_name, userId, command: launcher.command, args: launcher.args,
     workingDirectory: config.install_dir,
-    description: 'Dayflow token collector: hidden per-user OTLP receiver installed by tools/workflow/collector.mjs.',
+    description: 'Kordrun token collector: hidden per-user OTLP receiver installed by tools/workflow/collector.mjs.',
     restart: { kind: 'repetition', interval: 'PT5M' }, startBoundary: new Date(now),
     ...(test ? { endBoundary: new Date(now + TEST_TASK_LIFETIME_MS), deleteExpiredTaskAfter: 'PT0S' } : {}),
   });
@@ -626,7 +657,9 @@ function cleanupCandidates(scheduler, names, keep, installDir, warn) {
 }
 
 /**
- * Installs or updates the per-user collector. opts: { installDir, dataDir, port, settingsPath, candidates }.
+ * Installs or updates the per-user collector. opts: { installDir, dataDir, dataDirSource?, port, settingsPath,
+ * candidates, legacyCandidates? }. dataDirSource labels where dataDir came from; a refusal echoes dataDir only when
+ * the caller passed it (no label, or flag:--data-dir), otherwise it names the source.
  * deps: { scheduler, probe, exec, platform, now, out, warn, nodePath, nodeVersion, waitMs, sourceDir }.
  */
 export async function install(opts, deps = {}) {
@@ -638,10 +671,20 @@ export async function install(opts, deps = {}) {
   if (platform !== 'win32') { warn('install supports Windows only; on other platforms run `collector.mjs run` under your service manager.'); return EXIT.ERROR; }
   const mismatch = hookMismatch(resolve(opts.dataDir), env);
   if (mismatch) {
-    warn(`Refusing to install: Dayflow hooks would not find the data in ${resolve(opts.dataDir)}. Hooks and export use ` +
-      (mismatch.hook ? `${mismatch.hook} (DAYFLOW_AUDIT_HOME if set, else the default)` : 'no user store because DAYFLOW_AUDIT_HOME is not set') +
-      '. Omit --data-dir, or set a user-level DAYFLOW_AUDIT_HOME to this directory and restart Claude and VS Code first. Nothing was installed.');
+    const where = opts.dataDirSource && opts.dataDirSource !== 'flag:--data-dir' ? `the data directory from ${opts.dataDirSource}` : resolve(opts.dataDir);
+    warn(`Refusing to install: audit hooks would not find the data in ${where}. Hooks and export use ` +
+      mismatchText(mismatch) +
+      `. Omit --data-dir, or set a user-level ${AUDIT_VARIABLES} to this directory and restart Claude and VS Code first. Nothing was installed.`);
     return EXIT.ERROR;
+  }
+  // A legacy-named collector task means an existing (Dayflow) install: replacing or upgrading it is a later
+  // roadmap step, and a second collector must never start. Under the guard real task names are never queried.
+  const legacyNames = opts.legacyCandidates ?? (requireOverridesGuard(env) ? [] : LEGACY_TASK_NAMES);
+  for (const name of legacyNames) {
+    if (scheduler.query(name).exists) {
+      warn(`Refusing to install: the legacy collector task ${name} exists. Replacing or upgrading an existing collector is a later roadmap step (service upgrade); nothing was installed.`);
+      return EXIT.ERROR;
+    }
   }
   if (Number(/^v(\d+)\./.exec(nodeVersion)?.[1]) < MIN_NODE_MAJOR) { warn(`Node ${MIN_NODE_MAJOR}+ is required (found ${nodeVersion}).`); return EXIT.ERROR; }
   for (const name of APP_FILES) if (!existsSync(join(sourceDir, name))) { warn('Missing source file ' + name + '.'); return EXIT.ERROR; }
@@ -753,9 +796,11 @@ export async function status(opts, deps = {}) {
     const mismatch = hookMismatch(config.data_dir, deps.env ?? process.env);
     if (mismatch) {
       report.hook_data_dir = mismatch.hook;
+      if (mismatch.source) report.hook_data_dir_source = mismatch.source;
+      if (mismatch.error) report.hook_data_dir_error = mismatch.error;
       report.notes.push(`The collector stores data in ${config.data_dir}, but hooks and export resolve ` +
-        (mismatch.hook ?? 'no user store (DAYFLOW_AUDIT_HOME is not set)') +
-        '; sessions will stay unknown. Set a user-level DAYFLOW_AUDIT_HOME to the collector data directory or reinstall without --data-dir.');
+        mismatchText(mismatch) +
+        `; sessions will stay unknown. Set a user-level ${AUDIT_VARIABLES} to the collector data directory or reinstall without --data-dir.`);
     }
     if (platform === 'win32') {
       const info = scheduler.query(config.task_name);
@@ -851,17 +896,9 @@ const OPTIONS = {
   instance: { type: 'string' }, version: { type: 'string' }, supervisor: { type: 'string' },
 };
 
-function defaultInstallDir(env = process.env, platform = process.platform, home = homedir()) {
-  if (platform === 'win32') {
-    const local = env.LOCALAPPDATA && win32.isAbsolute(env.LOCALAPPDATA) ? env.LOCALAPPDATA : win32.join(home, 'AppData', 'Local');
-    return win32.join(local, 'Dayflow', 'collector');
-  }
-  const data = env.XDG_DATA_HOME && posix.isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : posix.join(home, '.local', 'share');
-  return posix.join(data, 'dayflow', 'collector');
-}
-
-// The real account's default locations, from both the environment and the OS profile directory (which
-// ignores a redirected USERPROFILE/HOME). Under the guard an explicit override may not name one of them.
+// The real account's default locations (legacy Dayflow and canonical Kordrun), from both the environment and
+// the OS profile directory (which ignores a redirected USERPROFILE/HOME). Under the guard an explicit override
+// may not name one of them.
 function realDefaultKeys(env = process.env) {
   const homes = new Set([homedir()]);
   try { homes.add(userInfo().homedir); } catch { /* no profile information */ }
@@ -869,8 +906,11 @@ function realDefaultKeys(env = process.env) {
   for (const home of homes) {
     if (!home) continue;
     for (const variant of [env, {}]) {
-      keys.add(pathKey(defaultInstallDir(variant, process.platform, home)));
-      keys.add(pathKey(defaultDataDir({ env: variant, home })));
+      for (const pointer of ['/machine/collector_install_dir', '/machine/audit_data_dir']) {
+        const { legacy, canonical } = defaultLocations(pointer, { env: variant, platform: process.platform, home });
+        keys.add(pathKey(legacy));
+        keys.add(pathKey(canonical));
+      }
     }
     keys.add(pathKey(join(home, '.claude', 'settings.json')));
   }
@@ -878,17 +918,28 @@ function realDefaultKeys(env = process.env) {
 }
 
 function refuseRealDefault(value, what, env = process.env) {
-  if (value && env.DAYFLOW_REQUIRE_OVERRIDES === '1' && realDefaultKeys(env).has(pathKey(value))) {
-    throw fail(`Refusing the real default ${what} ${value} while DAYFLOW_REQUIRE_OVERRIDES=1.`, 'GUARD');
+  if (value && requireOverridesGuard(env) && realDefaultKeys(env).has(pathKey(value))) {
+    throw fail(`Refusing the real default ${what} ${value} while ${GUARD_TEXT}.`, 'GUARD');
   }
   return value;
 }
 
 function refuseGuardedPort(port, env = process.env) {
-  if (env.DAYFLOW_REQUIRE_OVERRIDES === '1' && GUARDED_PORTS.has(port)) {
-    throw fail(`Refusing port ${port} while DAYFLOW_REQUIRE_OVERRIDES=1.`, 'GUARD');
+  if (requireOverridesGuard(env) && GUARDED_PORTS.has(port)) {
+    throw fail(`Refusing port ${port} while ${GUARD_TEXT}.`, 'GUARD');
   }
   return port;
+}
+
+// Machine-local resolution for the CLI; coded failures are kept and reported when the location is needed.
+function machineDir(pointer, env) {
+  try {
+    const result = pointer === '/machine/audit_data_dir' ? resolveAuditDataDir({ env }) : resolveMachineDir(pointer, { env });
+    return { dir: result.dir ? resolve(result.dir) : null, source: result.dir ? result.source : null, error: null };
+  } catch (error) {
+    if (!STORE_ERROR_CODES.includes(error.code)) throw error;
+    return { dir: null, source: null, error };
+  }
 }
 
 function parsePort(text) {
@@ -897,15 +948,24 @@ function parsePort(text) {
   return port;
 }
 
-// Resolves locations: flag > environment > install.json > default. Under the guard defaults are refused.
+// Resolves locations: flag > environment (KORDRUN_* then DAYFLOW_*) > machine-local file > install.json (data
+// directory only) > default. Under the guard defaults are refused. A coded resolution failure (conflicting
+// variables, two default stores, a split store, an invalid machine file) is raised when the location is needed.
 function context(values, env = process.env) {
-  const guard = env.DAYFLOW_REQUIRE_OVERRIDES === '1';
-  const refuse = what => { throw fail(`Refusing the default ${what} while DAYFLOW_REQUIRE_OVERRIDES=1; pass an explicit override.`, 'GUARD'); };
-  const installDir = values['install-dir'] ? resolve(values['install-dir'])
-    : env.DAYFLOW_COLLECTOR_HOME ? resolve(env.DAYFLOW_COLLECTOR_HOME) : guard ? null : defaultInstallDir(env);
+  const guard = requireOverridesGuard(env);
+  const refuse = what => { throw fail(`Refusing the default ${what} while ${GUARD_TEXT}; pass an explicit override.`, 'GUARD'); };
+  const install = values['install-dir'] ? { dir: resolve(values['install-dir']), error: null } : machineDir('/machine/collector_install_dir', env);
+  const installDir = install.dir;
   const installed = installDir ? readInstall(installDir) : null;
-  const dataDir = values['data-dir'] ? resolve(values['data-dir'])
-    : env.DAYFLOW_AUDIT_HOME ? resolve(env.DAYFLOW_AUDIT_HOME) : installed?.data_dir ?? (guard ? null : defaultDataDir({ env }));
+  let data = { dir: null, source: null, error: null };
+  if (values['data-dir']) data = { dir: resolve(values['data-dir']), source: 'flag:--data-dir', error: null };
+  else {
+    const resolved = machineDir('/machine/audit_data_dir', env);
+    const explicit = resolved.source && resolved.source !== 'default';
+    if (explicit || !installed?.data_dir) data = { dir: resolved.dir, source: resolved.source, error: resolved.error };
+    else data = { dir: installed.data_dir, source: 'install.json', error: resolved.error };
+  }
+  const dataDir = data.dir;
   const explicitSettings = values.settings ? resolve(values.settings) : null;
   const settingsPath = explicitSettings
     ?? installed?.settings_path ?? (guard ? null : join(homedir(), '.claude', 'settings.json'));
@@ -918,15 +978,17 @@ function context(values, env = process.env) {
   const base = values['task-name'];
   if (guard && base !== undefined && !base.startsWith(TEST_PREFIX)) refuse('task name (use a ' + TEST_PREFIX + ' name)');
   return {
-    guard, installDir, installed, dataDir, settingsPath, explicitSettings, explicitPort, base,
+    guard, installDir, installed, dataDir, dataSource: data.source, settingsPath, explicitSettings, explicitPort, base,
     need(name) {
+      const error = { installDir: install.error, dataDir: data.error }[name];
+      if (error) throw fail(error.message, error.code);
       const value = { installDir, dataDir, settingsPath }[name];
       if (!value) refuse({ installDir: 'install directory', dataDir: 'data directory', settingsPath: 'Claude settings path' }[name]);
       return value;
     },
     port() {
       const port = explicitPort ?? installed?.port ?? DEFAULT_PORT;
-      if (guard && GUARDED_PORTS.has(port)) throw fail(`Refusing port ${port} while DAYFLOW_REQUIRE_OVERRIDES=1; pass --port.`, 'GUARD');
+      if (guard && GUARDED_PORTS.has(port)) throw fail(`Refusing port ${port} while ${GUARD_TEXT}; pass --port.`, 'GUARD');
       return port;
     },
     candidates() {
@@ -1077,7 +1139,7 @@ async function uninstallCommand(ctx, values, deps, out, err) {
 function usage(out) {
   out('Dayflow token collector (node tools/workflow/collector.mjs <command>):');
   out('  install [--port 4320] [--task-name] [--install-dir] [--data-dir] [--settings]   Windows: hidden per-user task');
-  out('                                    (--data-dir must equal the directory hooks use: DAYFLOW_AUDIT_HOME, else the default)');
+  out('                                    (--data-dir must equal the directory hooks use: KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME, else the machine-local file or the default)');
   out('  start | stop                      enable+run, or disable+stop until start');
   out('  status [--json]                   exit 0 healthy, 2 not installed, 3 stopped/unhealthy, 1 error');
   out('  uninstall [--delete-data --yes]   remove task and install; revert telemetry keys; keep data unless asked');
@@ -1111,7 +1173,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       return supervise({ dataDir: ctx.need('dataDir'), port: ctx.port(), out, err });
     case 'install':
       return install({
-        installDir: ctx.need('installDir'), dataDir: ctx.need('dataDir'), port: ctx.port(),
+        installDir: ctx.need('installDir'), dataDir: ctx.need('dataDir'), dataDirSource: ctx.dataSource, port: ctx.port(),
         settingsPath: ctx.explicitSettings,
         candidates: ctx.base !== undefined ? candidateTaskNames(ctx.base) : ctx.candidates(),
       }, { ...deps, scheduler: deps.scheduler ?? ctx.scheduler(exec), out, warn: err });
@@ -1179,7 +1241,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().then(code => { process.exitCode = code ?? EXIT.OK; }, error => {
-    console.error(error.code === 'GUARD' || error.code === 'USAGE' || error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ||
+    console.error(error.code === 'GUARD' || error.code === 'USAGE' || STORE_ERROR_CODES.includes(error.code) || error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ||
       error.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' || error.code === 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL'
       ? error.message : 'Dayflow collector command failed (' + (error.code ?? error.name) + '): ' + error.message);
     process.exitCode = EXIT.ERROR;

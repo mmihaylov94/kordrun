@@ -10,6 +10,11 @@ This skill is available to the task coordinator; it does not itself grant public
 Read the recorded task scope and delivery instructions. An explicit full kordrun:task or kordrun:bug
 workflow authorizes its recorded branch commit/push/PR. A standalone commit request authorizes only a local commit
 unless push/PR was also requested. Respect plan-only, local-only and wait-for-review instructions.
+A user instruction for a local commit only is recorded with runtime override (/task/delivery_mode
+local-commit); delivery-context then returns delivery_mode local-commit, argv {} and its note. For
+such a task do steps 1-4 (problems about the remote or default branch are not reported), skip steps
+5-6 (no push, PR, CI or ready), record only a local-complete delivery (the recorder refuses others)
+and stop with exactly "committed locally; CI not run; not ready".
 
 1. Join all active workers before delivery; no background writer may still change this checkout.
    Inspect git status --short -uall, git diff, git diff --staged, recent log, current branch and remote.

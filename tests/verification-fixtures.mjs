@@ -371,7 +371,7 @@ export async function consumerIn(p, command, args) {
   const state = stateOf(p);
   const root = realpathSync(p.root);
   const deps = {
-    root, cwd: p.root, listBranchTasks: runtime.listBranchTasks, git: startTask.git, preconditionError: runtime.preconditionError,
+    root, cwd: p.root, listBranchTasks: runtime.listBranchTasks, git: startTask.git, gitBytes: startTask.gitBytes, preconditionError: runtime.preconditionError,
     taskConfiguration: (at, taskPath, options = {}) => {
       const key = taskPath + '|' + JSON.stringify(options);
       if (!state.configurations.has(key)) state.configurations.set(key, runtime.taskConfiguration(at, taskPath, options));

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 89,
+  "recorded_at": "2026-12-07T05:52:41.087Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D041",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/041-docs-lock-result.md",
+    "runtime_id": "ac4a126eac3256562"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/041-docs-lock-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "dd76e3365a1ef0956dff3e1155ade8f55bfb75b0f252e7fc1735e1942d97369f"
+  }
+}
