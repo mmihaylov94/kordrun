@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T13:13:41.204Z",
+  "generated_at": "2026-12-07T13:26:31.078Z",
   "is_provisional": true,
   "scope": {
     "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -123,8 +123,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:41.204Z",
-      "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955"
+      "source_generated_at": "2026-12-07T13:26:31.078Z",
+      "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -184,8 +184,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:41.204Z",
-      "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955"
+      "source_generated_at": "2026-12-07T13:26:31.078Z",
+      "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -238,8 +238,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:41.204Z",
-      "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955"
+      "source_generated_at": "2026-12-07T13:26:31.078Z",
+      "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -292,8 +292,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:41.204Z",
-      "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955"
+      "source_generated_at": "2026-12-07T13:26:31.078Z",
+      "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -353,8 +353,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:41.204Z",
-      "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955"
+      "source_generated_at": "2026-12-07T13:26:31.078Z",
+      "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -406,8 +406,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "compaction",
-      "source_generated_at": "2026-12-07T13:13:41.204Z",
-      "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955"
+      "source_generated_at": "2026-12-07T13:26:31.078Z",
+      "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -459,17 +459,17 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "coordinator",
-      "source_generated_at": "2026-12-07T13:13:41.204Z",
-      "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955"
+      "source_generated_at": "2026-12-07T13:26:31.078Z",
+      "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38"
     }
   ],
-  "report_id": "239dc7d8-548e-497e-9b13-9787b72f7955",
+  "report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38",
   "provenance": {
     "sessions": [
       {
         "session_id": "30a9f125-d418-45fe-9365-5c18d42c0193",
-        "source_generated_at": "2026-12-07T13:13:41.204Z",
-        "source_report_id": "239dc7d8-548e-497e-9b13-9787b72f7955",
+        "source_generated_at": "2026-12-07T13:26:31.078Z",
+        "source_report_id": "f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38",
         "source_event_ids": [
           "0006cd5c-66df-459b-8be1-e12afa665288",
           "00811c97-bad1-4cfb-a383-1e50f65e5fe3",

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-07T13:13:36.211Z",
+  "generated_at": "2026-12-07T13:26:27.460Z",
   "is_provisional": true,
   "scope": {
     "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -11,7 +11,7 @@
   },
   "coverage": {
     "bound_sessions": 1,
-    "event_records": 780,
+    "event_records": 800,
     "unbound_event_records_excluded": 0,
     "identical_event_records_discarded": 0,
     "preserved_sessions": 0
@@ -21,22 +21,22 @@
     "unidentified_lifecycle_rows": 14,
     "coordinator_rows": 1,
     "other_rows": 3,
-    "api_request_count": 706,
+    "api_request_count": 726,
     "tokens": {
-      "input_tokens": 33487,
-      "output_tokens": 893641,
-      "cache_read_tokens": 131125776,
-      "cache_creation_tokens": 5237308
+      "input_tokens": 33529,
+      "output_tokens": 902855,
+      "cache_read_tokens": 134576470,
+      "cache_creation_tokens": 5253272
     },
     "token_field_coverage": {
-      "input_tokens": 706,
-      "output_tokens": 706,
-      "cache_read_tokens": 706,
-      "cache_creation_tokens": 706
+      "input_tokens": 726,
+      "output_tokens": 726,
+      "cache_read_tokens": 726,
+      "cache_creation_tokens": 726
     },
-    "total_tokens": 137290212,
-    "observed_event_span_ms": 18874864,
-    "api_duration_ms": 8696916,
+    "total_tokens": 140766126,
+    "observed_event_span_ms": 19643457,
+    "api_duration_ms": 8818772,
     "duplicate_requests_discarded": 0,
     "conflicting_request_duplicates": 0,
     "requests_without_identity": 0
@@ -109,8 +109,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -163,8 +163,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -217,8 +217,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -278,8 +278,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -339,8 +339,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -393,8 +393,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -447,8 +447,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -501,8 +501,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -555,8 +555,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -609,8 +609,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -663,8 +663,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -717,8 +717,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -771,8 +771,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -825,8 +825,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -886,8 +886,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -940,8 +940,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1001,8 +1001,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1062,8 +1062,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1116,8 +1116,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1170,8 +1170,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1223,8 +1223,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "compaction",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1248,36 +1248,36 @@
       "activations": 0,
       "completed_activations": 0,
       "first_observed_at": "2026-12-07T07:59:03.576Z",
-      "last_observed_at": "2026-12-07T13:13:27.828Z",
-      "observed_span_ms": 18864252,
+      "last_observed_at": "2026-12-07T13:26:16.421Z",
+      "observed_span_ms": 19632845,
       "active_duration_ms": null,
       "observed_closed_interval_ms": null,
       "reported_completed_calls": 0,
       "reported_run_duration_ms": null,
       "reported_tool_count": null,
-      "api_request_count": 391,
-      "api_duration_ms": 3714525,
+      "api_request_count": 411,
+      "api_duration_ms": 3836381,
       "tokens": {
-        "input_tokens": 884,
-        "output_tokens": 344347,
-        "cache_read_tokens": 83425071,
-        "cache_creation_tokens": 810826
+        "input_tokens": 926,
+        "output_tokens": 353561,
+        "cache_read_tokens": 86875765,
+        "cache_creation_tokens": 826790
       },
       "token_field_coverage": {
-        "input_tokens": 391,
-        "output_tokens": 391,
-        "cache_read_tokens": 391,
-        "cache_creation_tokens": 391
+        "input_tokens": 411,
+        "output_tokens": 411,
+        "cache_read_tokens": 411,
+        "cache_creation_tokens": 411
       },
-      "total_tokens": 84581128,
+      "total_tokens": 88057042,
       "duplicate_requests_discarded": 0,
       "conflicting_request_duplicates": 0,
       "requests_without_identity": 0,
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "coordinator",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1331,8 +1331,8 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     },
     {
       "task_path": "docs/tasks/2026-12-07-step6-claude-plugin-packaging",
@@ -1386,17 +1386,17 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-07T13:13:36.211Z",
-      "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee"
+      "source_generated_at": "2026-12-07T13:26:27.460Z",
+      "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda"
     }
   ],
-  "report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee",
+  "report_id": "db040c51-bc09-4362-b807-e252a762ddda",
   "provenance": {
     "sessions": [
       {
         "session_id": "30a9f125-d418-45fe-9365-5c18d42c0193",
-        "source_generated_at": "2026-12-07T13:13:36.211Z",
-        "source_report_id": "833bdc07-eb83-4fc1-84e4-82739b2feaee",
+        "source_generated_at": "2026-12-07T13:26:27.460Z",
+        "source_report_id": "db040c51-bc09-4362-b807-e252a762ddda",
         "source_event_ids": [
           "0006cd5c-66df-459b-8be1-e12afa665288",
           "0032e7ff-389b-4bda-b114-bb28b4e093ce",
@@ -1416,6 +1416,7 @@
           "05bf7583-b4cb-42b5-b10d-477b186e6e16",
           "0676f4a0-a018-4976-b42f-a32b2d162479",
           "06c8bd3d-230a-4f34-a4b0-28ca93f0e920",
+          "06d8a61f-8e00-4a3c-948e-ee18d7e1f94a",
           "0789ecb0-d659-4ca6-a4bf-a4d11505fa7c",
           "0893a137-f015-47f0-b99e-3af9b46b68af",
           "08c74936-6b09-4a8e-85da-cfd04829914f",
@@ -1556,6 +1557,7 @@
           "3291ecf1-ec08-4abc-bda0-ef65b2bc93d8",
           "3293aa8d-ba08-4138-9aaf-9e1d28644b8a",
           "32992bf5-cdbe-4248-a93b-a0147ea44f3f",
+          "32c6fa62-b1ae-4699-84b3-b7dd68d112d5",
           "3336d90b-7acb-4d59-8724-8976852af569",
           "34524788-c1f0-480a-8dec-e78533d9e094",
           "3484f5b1-f315-46e9-a645-1d71e22f54ac",
@@ -1566,6 +1568,7 @@
           "35982c2b-56dc-4412-a4f5-1f04b59ef4ae",
           "35b65abd-f281-4723-8f9b-83c555a90e0c",
           "362e7909-4cd1-4fc8-9cb0-3ee3fc58af3e",
+          "3635515d-5cd1-42f0-9f72-ed00c6b1d94d",
           "364734f7-b511-4caf-b2e1-f8741eb522a4",
           "364d346b-5d65-4043-8622-9383493931d5",
           "36ac9a65-2bbd-40ca-9de2-b16fb2422496",
@@ -1591,6 +1594,7 @@
           "3d14b7fe-0b57-4cdd-a8e0-badd198ae1df",
           "3d184978-4f2c-46ad-b89d-5977077a8c06",
           "3d89fbab-41f3-42d1-b2d2-1b7a749a55b9",
+          "3d92513e-c426-49a9-a559-33769f27a718",
           "3dd1a6e3-fae5-4ff7-b3a7-ef4d569951a4",
           "3e9f73f2-91d9-4479-8fc7-a3121d04e268",
           "3f4d5091-33af-48c6-8c90-e1156cdf1081",
@@ -1657,6 +1661,7 @@
           "53a8af92-d664-47c7-9253-3399bbd4ae38",
           "53d27b19-b5c3-4d22-8fb5-413df2528d23",
           "542ed4ca-0561-41a5-88be-1067634f7fc1",
+          "549a6a35-f4f9-4b53-9fd6-afa437489b58",
           "549ea5b7-d855-4519-8dea-e575d378e990",
           "54e07cfd-ffdc-4f41-9095-ad91c7dfd88e",
           "5519acae-aa95-43e3-bcb2-906f544efc37",
@@ -1811,6 +1816,7 @@
           "860bea53-068b-460d-9e1e-3f3cb28b9978",
           "86282231-1d5d-4480-b69f-1dc507e4caf5",
           "864e5e22-2592-4caf-a35c-18998647ba2c",
+          "86877dc4-ce45-4efe-a3b3-51083121b63f",
           "8765e9b6-f558-4464-b827-b1749e53a0cf",
           "87d7442f-daef-4c51-b73b-d26bea423b8c",
           "87f22a3f-feca-4dda-804a-b45ba3ae15ab",
@@ -1835,6 +1841,7 @@
           "8d0665bd-b1bf-41ea-8ff5-867c7d6c5fe5",
           "8d30994c-ef48-441e-91aa-43ad18cad227",
           "8db789e4-08d3-461a-bfbd-834436c684e5",
+          "8dd837a5-b977-4527-9816-0e4cc6bd1a73",
           "8e08715b-074a-49bc-b818-2a1f37c32237",
           "8e1ec1a0-4c09-45f6-b3f0-9da77bab05aa",
           "8e2444a5-79e3-455b-9883-2a01781c7b02",
@@ -1848,9 +1855,11 @@
           "907edaf2-1938-4266-8f5d-8c0bb7d8b656",
           "90c09a3b-65d0-4ff5-a111-81b9667543fe",
           "90d3e33d-4370-4e77-872f-19e99d60fad5",
+          "90dd3aa0-890f-4052-b1fe-9882aa8fce46",
           "91465dfb-35b8-4004-a134-5e78b0f74bd4",
           "914d4e27-3fc9-480e-8b72-f032b2c45718",
           "91665f2a-e2a1-4341-9e45-d102303066c2",
+          "91cb4732-ae62-4a24-9c7e-d0f45b34c687",
           "9267aada-feb2-429f-96e7-a3e6bcb62437",
           "92a823e7-3e42-4e6e-b812-311a085234d5",
           "9333715d-0f2e-4561-af89-09c9ffedad14",
@@ -1890,6 +1899,8 @@
           "9e5ffa93-cf64-4d73-929d-30d0fb0462a8",
           "9ecc08b5-e2e9-42e2-ba77-aaaefe79835d",
           "9f3e2a89-78a1-4e78-ad06-1cd1f88e7229",
+          "9f97110c-cf3a-4738-995c-4641a5a0c15e",
+          "9faee4b3-d4d2-47ab-9eb9-ab43682d0461",
           "9fe9e6f3-709a-4ee5-b459-b2043dd8011e",
           "a0466879-9032-4926-86d6-ffe51f8bb2d7",
           "a04d3171-e25f-4089-847c-d94e990e4819",
@@ -1906,6 +1917,7 @@
           "a682e991-e4f7-4cdb-924b-ba783989e985",
           "a69724ea-6e8f-4a08-97b0-5a6a8c87aa9e",
           "a6eb5598-1b96-486e-b0e8-42d8843f323c",
+          "a728e50a-571b-4def-b78b-1016acf51d04",
           "a784a7c5-672b-486a-87ce-2821c40c172c",
           "a7b54054-5fd4-45d4-8b23-ee867592d0ed",
           "a7c1f760-ad76-4c56-ada4-cbfc90e0c259",
@@ -1929,6 +1941,7 @@
           "ad63f9dd-1bd8-4fef-9a30-39ef62c9c397",
           "ad9dace9-52dd-4a35-acca-a2b4361bb3df",
           "adf7fad5-f0c1-4835-864e-4d67f956fc2b",
+          "ae0cdd15-ccc9-43b8-aaa2-c269bda48b16",
           "ae3f61ab-35c8-47b9-8a6e-fe933bf4a73f",
           "ae9d5139-6a08-4899-9e33-957a523b4585",
           "aec8f750-3daf-4ad4-bb47-3056612a67a1",
@@ -1996,12 +2009,14 @@
           "c29fd7fe-349c-4bd8-8d11-abf535021899",
           "c2c55d44-c9a8-410a-97fe-5f4d3d01669d",
           "c2d5bfe3-2ff5-4f31-9602-c35c4b78eff7",
+          "c2daa034-3f03-4499-9165-245bbb487206",
           "c2eabd93-59c0-4418-9503-11796ef14d86",
           "c31f6cc7-7384-47de-8773-33f6c2230cf3",
           "c337e2b2-d417-43b0-84c7-1cf0098eb7a8",
           "c3c90ed0-267f-4a93-b39c-d899eab95b2c",
           "c434f35b-dcb6-4e75-8352-7eb9629a28cd",
           "c44c0ae9-f32b-41a5-93b9-8af7d3b64105",
+          "c45969c3-c79a-4d7b-a2f0-bfb92d413902",
           "c49ab2f2-f98c-426f-b17d-b30d0a8a73d9",
           "c4a2f291-2721-44a0-ad51-4258ac7a7d03",
           "c4aeb439-17b6-4760-a456-4980e41d0189",
@@ -2013,6 +2028,7 @@
           "c67dbfea-e788-46e4-8a78-872c1e589186",
           "c6de6b0a-c96c-4820-92bc-8ff88fabbb6a",
           "c71beed4-4453-48e5-8fa6-3e3b519e3163",
+          "c71c2b00-85c9-48d2-8a69-8475f71a0c1c",
           "c766da3d-3354-4ab2-b24c-2d072fb24573",
           "c766eda8-56bc-44b2-a3ab-f716e2b7f008",
           "c77d5ffe-3deb-45e8-b680-0281477f9dc4",
@@ -2053,6 +2069,7 @@
           "d3287159-8332-445b-befc-b2c8468486e3",
           "d34f1cb2-9898-4c9a-9ac6-66dd2e60e960",
           "d4892f86-6c9c-4bb0-94cb-6b321eadd1ce",
+          "d48a7264-1394-47c7-9a0d-aa700810fae9",
           "d4b4dd3d-92d4-4052-812e-1f577cddfbd2",
           "d4bac4cb-a3bd-4ad9-b4c9-dd11bbb53abc",
           "d5366f6c-1a19-465a-9c59-a646c45ac7cc",
@@ -2131,6 +2148,7 @@
           "eebbda6b-c2e7-436d-848f-c37c2e7919ae",
           "eed1f2c9-7624-4d91-9805-a4375efba547",
           "eeee5ce0-d649-4dcd-adbc-f1aa7ee54c30",
+          "ef0bc661-82c6-4882-a43e-8efb67fd0510",
           "ef4e2bec-a6ba-4c93-8b23-5d7545ce4da7",
           "ef6cdd87-af4a-4308-9501-9efaac8a30df",
           "ef824231-b86f-45b4-8af9-9742b88730f0",
@@ -2140,10 +2158,12 @@
           "f1baebff-d02c-4a8e-8457-74f0a94ffdea",
           "f213eb07-4b36-4319-bd2e-61880059638c",
           "f21ce1a7-f5b2-4ef6-8edd-875f47b69364",
+          "f2e0aa02-bf73-4cbb-99a2-88ae0a2124dc",
           "f311ba22-f094-45fb-8c06-8003d548d540",
           "f3ac83e3-3fe5-44b4-8482-679e2a3cbca6",
           "f3f22d4e-39c7-4867-b6c4-ef28dc22a8e4",
           "f499dacf-2f12-4999-b330-fffaaf6bb557",
+          "f4d5e1a3-1962-4eb8-81ed-a5738b9580e0",
           "f4d7ed3c-c3f4-4442-8c87-c7feb446d60a",
           "f5264eaa-6025-479b-a9e7-0c539af55e64",
           "f5adffdb-e390-4d38-aad9-abd354638289",
@@ -2180,7 +2200,7 @@
           "fe2f9429-6598-40c7-91fd-031827fa5429"
         ],
         "first_observed_at": "2026-12-07T07:58:52.964Z",
-        "last_observed_at": "2026-12-07T13:13:27.828Z"
+        "last_observed_at": "2026-12-07T13:26:16.421Z"
       }
     ],
     "preserved_session_ids": []

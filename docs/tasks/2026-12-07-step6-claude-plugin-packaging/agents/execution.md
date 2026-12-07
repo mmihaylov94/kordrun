@@ -70,5 +70,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-07T13:10:03.226Z | result | D026 | completed [records/000063.json](../records/000063.json) · [follow-ups/F001/agents/026-code-reviewer-r1-rereview-result.md](../follow-ups/F001/agents/026-code-reviewer-r1-rereview-result.md) |
 | 2026-12-07T13:13:14.550Z | outcome | — | F001 / completed [records/000064.json](../records/000064.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
 | 2026-12-07T13:13:28.557Z | follow-up | — | F001 / finish / completed [records/000065.json](../records/000065.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
+| 2026-12-07T13:26:17.268Z | delivery | — | published [records/000066.json](../records/000066.json) · [evidence/018-publication-f001.md](../evidence/018-publication-f001.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

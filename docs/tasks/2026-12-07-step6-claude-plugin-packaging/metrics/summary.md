@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-07T13:13:36.211Z. Report: 833bdc07-eb83-4fc1-84e4-82739b2feaee. **Provisional.**
+Generated: 2026-12-07T13:26:27.460Z. Report: db040c51-bc09-4362-b807-e252a762ddda. **Provisional.**
 
-Observed API requests: 706. Total tokens with all fields present: 137290212.
+Observed API requests: 726. Total tokens with all fields present: 140766126.
 
-Observed event span: 18874864 ms. API-request time: 8696916 ms. These are not summed agent/task wall time.
+Observed event span: 19643457 ms. API-request time: 8818772 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -15,7 +15,7 @@ Observed event span: 18874864 ms. API-request time: 8696916 ms. These are not su
 | docs/tasks/2026-12-07-step6-claude-plugin-packaging / kordrun:planner | claude-opus-5-5 | high | 468677 | 17 | 36 | 46314 | 907473 | 161443 | stopped | unavailable |
 | docs/tasks/2026-12-07-step6-claude-plugin-packaging / kordrun:code-reviewer | claude-opus-5-5 | xhigh | 1651072 | 95 | 16378 | 149186 | 16356983 | 1624950 | stopped | agent:custom |
 | docs/tasks/2026-12-07-step6-claude-plugin-packaging / compaction | claude-opus-5-5 | high | unavailable | 2 | 7715 | 18534 | 731143 | 3450 | request_observations | compact |
-| docs/tasks/2026-12-07-step6-claude-plugin-packaging / coordinator | claude-opus-5-5 | high | unavailable | 391 | 884 | 344347 | 83425071 | 810826 | request_observations | sdk |
+| docs/tasks/2026-12-07-step6-claude-plugin-packaging / coordinator | claude-opus-5-5 | high | unavailable | 411 | 926 | 353561 | 86875765 | 826790 | request_observations | sdk |
 | docs/tasks/2026-12-07-step6-claude-plugin-packaging / unattributed | claude-haiku-5-5 | medium | unavailable | 1 | 2504 | 25 | 0 | 0 | request_observations | generate_session_title |
 | docs/tasks/2026-12-07-step6-claude-plugin-packaging / unattributed | claude-opus-5-5 | high | unavailable | 11 | 5566 | 263 | 2855042 | 954 | request_observations | prompt_suggestion |
 

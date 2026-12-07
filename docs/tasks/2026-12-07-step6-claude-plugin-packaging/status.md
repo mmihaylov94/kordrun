@@ -1,22 +1,22 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-07T13:13:28.557Z.
+Recorded through: 2026-12-07T13:26:17.268Z.
 
-Stage: follow-up-plan
+Stage: Delivery observed: published
 
-Next: Resume W-test for the failing regression tests.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
-F001 started (continued, same session). Plan follow-ups/F001/plan.md: R-1 Linux installer race; POSIX mkdir claim plus rename of the staged copy over the installer's own claim, win32 single rename with immediate collision refusal, new reason install-collision, test-only publishOps seam; failing regression first (R1-a/R1-b Linux, R1-c win32), then the fix, focused checks, identity rebuild, review.
+Evidence: [evidence/018-publication-f001.md](evidence/018-publication-f001.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/11
+Observed head: 0d23906a973f52ceace09d036e2c4b47b38bb736
 
 Recorded open items:
-- RED regression on the current head
-- Fix in scripts/plugin-package.mjs
-- Focused checks on Windows and WSL; identity rebuild
-- Independent review
-- Docs, outcome, delivery, hosted CI
+- Required Linux and Windows checks on the F001 audit closure head, head recheck and ready transition: observed in the pull request, not in a further commit
+- Merge: left to the owner
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

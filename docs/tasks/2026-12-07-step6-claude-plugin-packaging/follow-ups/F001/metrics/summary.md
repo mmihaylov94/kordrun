@@ -1,6 +1,6 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-07T13:13:41.204Z. Report: 239dc7d8-548e-497e-9b13-9787b72f7955. **Provisional.**
+Generated: 2026-12-07T13:26:31.078Z. Report: f3d11d26-0f0e-4d57-b6a0-2b4e1da75d38. **Provisional.**
 
 Follow-up: F001. Window [2026-12-07T12:13:46.591Z, 2026-12-07T13:13:28.557Z). Recorded elapsed: 3581966 ms. **Observed window only; not exact round attribution or active time.**
 
