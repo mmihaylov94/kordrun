@@ -7,21 +7,38 @@ instructions, checks and task records. The inactive Dayflow templates remain pro
 ## Install locally
 
 Requires Node 22+, Git and a native Claude Code version supporting skills-directory plugins and
-exec-form hooks. Verified discovery uses Claude Code 2.1.334. No npm account or publication is needed.
+exec-form hooks. No npm account or publication is needed. See "Supported versions" below for what has
+and has not been observed.
 
-From the Kordrun checkout:
+Build, verify and install the plugin artifact from a Kordrun checkout or from the private archive
+(`npm run pack:local`). Verify and install run from one of those two places; the installed plugin does
+not depend on the source tree.
 
 ```sh
 npm run check
 npm run plugin:build
-npm run plugin:install
+npm run plugin:verify -- <artifact-dir>
+npm run plugin:install -- --artifact <artifact-dir>
 ```
 
-Installation creates `~/.claude/skills/kordrun/` (or `CLAUDE_CONFIG_DIR/skills/kordrun`). An explicit
-`npm run plugin:install -- --config-home <absolute-directory>` selects a custom Claude directory.
-It preserves unrelated files and settings; no global permissions, telemetry or memory setting changes.
-A matching installed artifact is an idempotent no-op. A foreign, edited or different version is
-refused without overwrite. Automatic upgrades/rollback remain later packaging work.
+`plugin:build` writes `dist/claude-plugin/<digest>` and prints one JSON line with `destination`,
+`version`, `digest`, `source_hash` and `file_count`. The version is the base version plus the first 12
+characters of the content digest. Text is hashed with LF line endings and no BOM, so the identity does
+not depend on the checkout's line endings (see "Supported versions" for the observed Windows/Linux check).
+`plugin:verify` prints `version`, `source_hash`, `file_count` and `install_record_sha256`. It recomputes
+the digest from the stored files and refuses an artifact that was edited, even when its hash records
+were patched. `plugin:install -- --artifact` installs only a verified artifact. Without `--artifact`,
+`plugin:install` builds from the checkout first.
+
+The Claude directory is chosen in this order: `--config-home <absolute-directory>`, then
+`CLAUDE_CONFIG_DIR`, then `~/.claude`. A relative or empty value is refused (`config-home-relative`).
+Installation creates `skills/kordrun/` in that directory and preserves unrelated files and settings; no
+global permissions, telemetry or memory setting changes. The install prints one JSON line with `target`,
+`version`, `source_hash`, `unchanged`, `config_home_source` (`flag`, `CLAUDE_CONFIG_DIR` or `default`)
+and `leftover_staging` (see "Upgrade and recovery").
+
+An identical installed copy is a no-op (`unchanged: true`). Anything else that already exists is refused
+without any change; see "Upgrade and recovery". Automatic upgrade and rollback are not provided.
 
 Start a fresh Claude Code conversation in the terminal or VS Code, or use `/reload-plugins` to refresh
 plugin discovery. New tasks use a fresh conversation; follow-ups retain/resume the original one. Check `claude plugin list --json` and
@@ -29,6 +46,73 @@ plugin discovery. New tasks use a fresh conversation; follow-ups retain/resume t
 are per computer/user; the Linux VM needs its own installation. Cloud sessions do not use this folder.
 
 To stop loading it, use `claude plugin disable kordrun@skills-dir`. Keep its source and task records.
+
+### Supported versions
+
+Recorded from live evidence in task 2026-12-07-step6-claude-plugin-packaging; nothing outside this list is
+claimed.
+
+- Terminal Claude Code CLI: <PLACEHOLDER: version from `claude --version`>
+- VS Code extension `anthropic.claude-code`: <PLACEHOLDER: version>, bundled CLI <PLACEHOLDER: version>
+- Node: 22 or newer (CI uses Node 22). <PLACEHOLDER: Node versions of the live runs>
+- Windows 11: live acceptance (terminal and VS Code) <PLACEHOLDER: result and evidence link>
+- Linux (WSL2 Ubuntu and hosted ubuntu-24.04): identity, fixture and hosted CI evidence only; no live
+  Claude session was run there. <PLACEHOLDER: WSL distribution and hosted CI result>
+
+Earlier discovery was verified with Claude Code 2.1.334.
+
+## Upgrade and recovery
+
+The installer never overwrites, merges or deletes an existing `skills/kordrun` folder. Each refusal is one
+line on stderr, `kordrun-plugin: <reason>: <sentence>`, with exit status 1. A refused install changes no
+existing file; the only thing it can leave behind is its own staging folder when the staged copy fails its
+final check (see "Interrupted install").
+
+| Existing state | Result |
+| --- | --- |
+| `skills/kordrun` identical to the candidate | No-op, `unchanged: true` |
+| `skills/kordrun` edited, with an extra or missing file, a link inside it, or a forged record (`content-changed`, `unowned-files`, `missing-files`, `identity-mismatch`, `metadata-invalid`) | Refused |
+| `skills/kordrun` not installed by Kordrun (`not-managed`) | Refused |
+| `skills/kordrun` is itself a link or junction (`link-target`) | Refused |
+| `skills/kordrun` is a different version (`different-version`) | Refused |
+| `skills/kordrun` is a legacy schema 1 install, for example `0.2.0-dev.0.2c26b796b737` | Refused as `different-version` |
+| The Claude directory or `skills` is a file, or a link to a missing folder (`not-managed`) | Refused |
+
+Links above `skills/kordrun` (for example a linked Claude directory or `skills` folder) are followed; a
+link at `skills/kordrun` itself is refused. A `skills` folder on a different drive or file system from the
+Claude directory is refused (`not-managed`), because the staged copy is moved into place with a rename.
+
+**Trust.** `verify` proves that an artifact is consistent with itself, not where it came from. Compare its
+`source_hash` with a trusted value, such as the hosted CI line
+`Kordrun plugin artifact: version=<version> source_hash=<64hex>`.
+
+**Manual upgrade.** The installer will not replace an installed copy, so make the move yourself:
+
+1. Finish or stop running Kordrun tasks; open sessions keep the copy they loaded until they reload.
+2. Move the old `skills/kordrun` folder out of `skills/` (for example to a backup folder outside the Claude
+   directory). This keeps it; do not delete it.
+3. Run `npm run plugin:install -- --artifact <artifact-dir>`.
+4. Run `npm run plugin:verify -- <claude-dir>/skills/kordrun` on the installed copy, then check
+   `claude plugin list --json`.
+5. Start a new Claude Code session or use `/reload-plugins`.
+
+The plugin ID stays `kordrun@skills-dir`. If you disabled it earlier, run
+`claude plugin enable kordrun@skills-dir`.
+
+**Rollback.** Move the new folder out of `skills/`, move the old one back and reload.
+
+**Interrupted install.** A `.kordrun-install-<uuid>` folder in the Claude directory is left by an install
+that stopped. It does not block a new install. The installer reports it (`leftover_staging` and a stderr
+warning, exit 0) and never deletes it. Remove it manually once no install is running.
+
+**Edited build output.** A folder under `dist/claude-plugin/<digest>` that was edited fails `verify`.
+Delete it and run `npm run plugin:build` again.
+
+**Known limit.** Two installs racing on the same Claude directory can fail safely (an `unexpected` rename
+error); no content is lost. Run the install again.
+
+Automatic upgrade and rollback and packaging of the command-line tools and collector are later roadmap
+work (step 7 and after).
 
 ## Run and resume
 

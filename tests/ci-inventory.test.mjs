@@ -17,7 +17,7 @@ import * as inventory from '../tools/workflow/ci-inventory.mjs';
 
 const dollar = text => text.replaceAll('@{{', '$' + '{{');
 
-// Copied verbatim from .github/workflows/workflow-tools.yml of this repository (`${{` is written `@{{` and restored here).
+// Copied verbatim from .github/workflows/workflow-tools.yml of this repository as of d7cb89e; the workflow has since gained a plugin artifact step that this fixture does not mirror (`${{` is written `@{{` and restored here).
 const KORDRUN_WORKFLOW = dollar(String.raw`name: Kordrun tooling CI
 
 on:

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "sequence": 7,
+  "recorded_at": "2026-12-07T08:26:44.185Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "implement",
+    "next_action": "Dispatch implementer, test-writer and docs-updater.",
+    "open_items": [
+      "Implement G1-G7 and the CI identity step",
+      "Tests AC-01..AC-10 and forgery fixtures",
+      "plugin/README.md pass 1",
+      "Stable verification wave with independent code review before freeze",
+      "Freeze commit, candidate build, Windows/WSL identity",
+      "Live terminal runs S1/S2/follow-up and skills-dir run",
+      "VS Code owner action (AC-21)",
+      "Docs pass 2, final checks, PR and hosted CI"
+    ],
+    "summary": "Plan revision 2 finalized (draft + delta + dispositions). Implementation wave: implementer, test-writer and docs-updater pass 1 on disjoint files."
+  },
+  "evidence": null
+}

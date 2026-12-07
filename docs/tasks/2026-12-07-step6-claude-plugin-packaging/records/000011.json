@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 11,
+  "recorded_at": "2026-12-07T08:28:12.059Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D006",
+    "outcome": "completed",
+    "result_path": "agents/006-docs-pass1-result.md",
+    "runtime_id": "a9b96223273bfa5a5"
+  },
+  "evidence": {
+    "path": "agents/006-docs-pass1-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f2af8c95ae889409a95017d43812903debb5d7b68cd2c518044e31b2bd8d6879"
+  }
+}

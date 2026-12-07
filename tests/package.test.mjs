@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { join, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildPlugin } from '../scripts/plugin-package.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 test('private archive installs offline without activating hooks or including audit data', t => {
@@ -27,7 +28,7 @@ test('private archive installs offline without activating hooks or including aud
   const [packed] = JSON.parse(npm(['pack', '--json', '--ignore-scripts', '--offline', '--pack-destination', temp]));
   const files = packed.files.map(item => item.path);
   assert.ok(files.includes('tools/workflow/audit-report.mjs'));
-  for (const required of ['scripts/pack.mjs', 'scripts/plugin-package.mjs', 'plugin/.claude-plugin/plugin.json', 'tests/plugin.test.mjs', 'tests/package.test.mjs', '.github/workflows/workflow-tools.yml']) assert.ok(files.includes(required), required);
+  for (const required of ['scripts/pack.mjs', 'scripts/plugin-package.mjs', 'plugin/.claude-plugin/plugin.json', 'tests/plugin.test.mjs', 'tests/plugin-install.test.mjs', 'tests/package.test.mjs', '.github/workflows/workflow-tools.yml']) assert.ok(files.includes(required), required);
   assert.ok(files.includes('templates/dayflow/.claude/skills/dayflow-task/SKILL.md'));
   assert.ok(files.includes('docs/workflow-config/project-config.v1.schema.json'));
   // Machine-local resolution (imported by agent-audit.mjs) and CI inventory derivation ship with the runtime.
@@ -56,6 +57,33 @@ test('private archive installs offline without activating hooks or including aud
   const built = spawnSync(process.execPath, [join(installed, 'scripts/plugin-package.mjs'), 'build'], { cwd: install, env, encoding: 'utf8', timeout: 10000 });
   assert.equal(built.status, 0, built.stderr);
   const artifact = JSON.parse(built.stdout);
+  assert.match(artifact.source_hash, /^[0-9a-f]{64}$/);
+  assert.equal(artifact.digest, artifact.source_hash);
+  assert.ok(Number.isInteger(artifact.file_count) && artifact.file_count > 0, 'build reports file_count');
+  assert.ok(artifact.version.endsWith('.' + artifact.source_hash.slice(0, 12)));
+  // The private archive reproduces the identity of the source tree, and verify and install --artifact work from it offline.
+  const sourceBuild = buildPlugin({ output: join(temp, 'source-artifact') });
+  assert.equal(artifact.source_hash, sourceBuild.source_hash);
+  assert.equal(artifact.file_count, sourceBuild.file_count);
+  const verified = spawnSync(process.execPath, [join(installed, 'scripts/plugin-package.mjs'), 'verify', artifact.destination], { cwd: install, env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(verified.status, 0, verified.stderr);
+  const verifiedLines = verified.stdout.split('\n').filter(Boolean);
+  assert.equal(verifiedLines.length, 1);
+  const verifiedJson = JSON.parse(verifiedLines[0]);
+  assert.equal(verifiedJson.source_hash, artifact.source_hash);
+  assert.equal(verifiedJson.version, artifact.version);
+  assert.equal(verifiedJson.file_count, artifact.file_count);
+  assert.match(verifiedJson.install_record_sha256, /^[0-9a-f]{64}$/);
+  const claudeHome = join(temp, 'Claude home');
+  for (const unchanged of [false, true]) {
+    const placed = spawnSync(process.execPath, [join(installed, 'scripts/plugin-package.mjs'), 'install', '--artifact', artifact.destination, '--config-home', claudeHome], { cwd: install, env, encoding: 'utf8', timeout: 10000 });
+    assert.equal(placed.status, 0, placed.stderr);
+    const placedJson = JSON.parse(placed.stdout);
+    assert.equal(placedJson.unchanged, unchanged);
+    assert.equal(placedJson.source_hash, artifact.source_hash);
+    assert.equal(placedJson.config_home_source, 'flag');
+  }
+  assert.ok(existsSync(join(claudeHome, 'skills/kordrun/kordrun-install.json')));
   assert.ok(existsSync(join(artifact.destination, 'skills/task/SKILL.md')));
   assert.ok(existsSync(join(artifact.destination, 'tools/workflow/plugin-runtime.mjs')));
   for (const name of ['machine-local.mjs', 'ci-inventory.mjs', 'config-json.mjs']) assert.ok(existsSync(join(artifact.destination, 'tools/workflow', name)), name);

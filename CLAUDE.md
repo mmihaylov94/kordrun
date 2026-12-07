@@ -15,7 +15,7 @@ config-resolution evidence, and by the runtime's verify, delivery-context and ci
 for configured tasks (commands are rendered, never executed), and by the runtime's dispatch-profile command for
 kordrun: agent dispatches (fixture-tested only), by task overrides (`runtime override`), the legacy start-task CLI and the
 validator profiles (fixture-tested), and by the machine-local resolver. Live Dayflow and Claude results are recorded in the
-roadmap checklist and the task audit, hosted CI results in the pull request; installer packaging and live service upgrade are not delivered. Do not
+roadmap checklist and the task audit, hosted CI results in the pull request; automatic plugin upgrade and rollback, collector packaging and live service upgrade are not delivered. Do not
 activate the old templates or replace
 the working Dayflow collector. Follow the installed protocol and preserve project-local task audits, including numbered final outcome
 reports and their hashed outcome records (plugin/docs/OUTCOMES.md). Do not rewrite older reports
