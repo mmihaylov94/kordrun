@@ -75,8 +75,10 @@ Earlier discovery was verified with Claude Code 2.1.334.
 
 The installer never overwrites, merges or deletes an existing `skills/kordrun` folder. Each refusal is one
 line on stderr, `kordrun-plugin: <reason>: <sentence>`, with exit status 1. A refused install changes no
-existing file; the only thing it can leave behind is its own staging folder when the staged copy fails its
-final check (see "Interrupted install").
+existing file. What it can leave behind is its own staging folder, when the staged copy fails its final
+check or the final step refuses a collision, and, in the rare cases described under "Interrupted install"
+and "Concurrent installs", the folder it created for itself at `skills/kordrun`, either empty or with whatever
+another process wrote into it.
 
 | Existing state | Result |
 | --- | --- |
@@ -87,6 +89,7 @@ final check (see "Interrupted install").
 | `skills/kordrun` is a different version (`different-version`) | Refused |
 | `skills/kordrun` is a legacy schema 1 install, for example `0.2.0-dev.0.2c26b796b737` | Refused as `different-version` |
 | The Claude directory or `skills` is a file, or a link to a missing folder (`not-managed`) | Refused |
+| `skills/kordrun` appeared while the install was being staged, for example from a second install (`install-collision`) | Refused; whatever is at `skills/kordrun` is left unchanged, and the verified staging folder is kept and named |
 
 Links above `skills/kordrun` (for example a linked Claude directory or `skills` folder) are followed; a
 link at `skills/kordrun` itself is refused. A `skills` folder on a different drive or file system from the
@@ -113,13 +116,25 @@ The plugin ID stays `kordrun@skills-dir`. If you disabled it earlier, run
 
 **Interrupted install.** A `.kordrun-install-<uuid>` folder in the Claude directory is left by an install
 that stopped. It does not block a new install. The installer reports it (`leftover_staging` and a stderr
-warning, exit 0) and never deletes it. Remove it manually once no install is running.
+warning, exit 0) and never deletes it. Remove it manually once no install is running. An install stopped
+in the instant of its final step on Linux can also leave an empty `skills/kordrun` folder. Later installs
+refuse it as `not-managed`. Remove that empty folder by hand once no install is running.
 
 **Edited build output.** A folder under `dist/claude-plugin/<digest>` that was edited fails `verify`.
 Delete it and run `npm run plugin:build` again.
 
-**Known limit.** Two installs racing on the same Claude directory can fail safely (an `unexpected` rename
-error); no content is lost. Run the install again.
+**Concurrent installs.** The final step publishes `skills/kordrun` atomically and refuses an existing folder,
+including one created a moment earlier by another install or process (`install-collision`). On Linux (and
+other POSIX systems, such as macOS, which are untested) the installer first creates `skills/kordrun` itself,
+which fails if anything is already there, and then moves the verified staging folder over its own empty
+folder. On Windows the move itself refuses an existing folder. A folder that appeared is never written,
+moved or re-permissioned. If another process writes into the installer's own new folder before the move,
+that folder is also refused as `install-collision` and left in place with what was written. Check what
+created `skills/kordrun`, then remove the kept staging folder once no install is running. A second install
+that starts while the first is publishing may instead be refused as `not-managed`, because it finds the
+first install's empty folder; this is equally safe. Known limit: on POSIX systems, a process that deletes
+the installer's own new folder and puts its own empty folder there between its creation and the move could
+still have that folder replaced; Node offers no rename that refuses a destination directly.
 
 Automatic upgrade and rollback and packaging of the command-line tools and collector are later roadmap
 work (step 7 and after).

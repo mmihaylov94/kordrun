@@ -2,7 +2,7 @@
 // Build, verify and install a normalized, content-addressed Claude plugin; installation is always an explicit command.
 // Dependency-free (node: builtins only). `verify` and `install --artifact` work from a copy of this file alone.
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, statSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, realpathSync } from 'node:fs';
+import { lstatSync, statSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, realpathSync, rmdirSync } from 'node:fs';
 import { resolve, join, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
@@ -132,12 +132,44 @@ function ensureFolder(path, reason, label, tail) {
 }
 
 // Windows can briefly refuse a rename while a scanner holds the new files; retry a bounded number of times.
-function renameWithRetry(from, to) {
+// `onFailure(error)` runs after every failed attempt and may throw to stop retrying.
+function renameWithRetry(from, to, rename = renameSync, onFailure = () => {}) {
   for (let attempt = 1; ; attempt++) {
-    try { renameSync(from, to); return; } catch (error) {
+    try { rename(from, to); return; } catch (error) {
+      onFailure(error);
       if (process.platform !== 'win32' || attempt >= 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * attempt);
     }
+  }
+}
+
+const sameIdentity = (stat, claim) => stat !== null && stat.isDirectory() && !stat.isSymbolicLink() && stat.dev === claim.dev && stat.ino === claim.ino;
+function lstatIdentity(path) {
+  try { return lstatSync(path, { bigint: true }); } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error; }
+}
+
+// Publishes the verified staging folder as skills/kordrun without ever replacing something that appeared there.
+// POSIX rename replaces an empty destination directory, so the destination is first claimed with an atomic mkdir
+// (EEXIST means a collision) and only that fresh, empty claim is replaced. Windows rename never replaces a directory,
+// so win32 keeps the single rename and stops retrying as soon as the destination exists.
+// Residual (POSIX): a process that deletes this installer's own fresh claim and puts its own empty folder in its place
+// between creating its claim and the rename could still be replaced; Node offers no no-replace rename.
+function publish(staging, target, ops, collision) {
+  if (process.platform === 'win32') {
+    renameWithRetry(staging, target, (from, to) => ops.renameSync(from, to), () => { if (lstatOrNull(target)) collision(); });
+    return;
+  }
+  try { ops.mkdirSync(target); } catch (error) { if (error.code === 'EEXIST') collision(); throw error; }
+  const claimStat = lstatIdentity(target);
+  if (!claimStat || !claimStat.isDirectory() || claimStat.isSymbolicLink()) collision();
+  const claim = { dev: claimStat.dev, ino: claimStat.ino };
+  const ours = () => { const stat = lstatIdentity(target); return sameIdentity(stat, claim) && readdirSync(target).length === 0; };
+  if (!ours()) collision();
+  try { ops.renameSync(staging, target); } catch (error) {
+    // Remove only this installer's own claim, and only while it is still empty; plain node:fs, never the seam.
+    if (ours()) rmdirSync(target);
+    if (error.code === 'EEXIST' || error.code === 'ENOTEMPTY') collision();
+    throw error;
   }
 }
 
@@ -309,12 +341,20 @@ const realDevice = path => statSync(path).dev;
 // - `beforeCopy({ artifact })`: run after the candidate is verified and the target is found absent, just before staging.
 // - `deviceOf(path, role)`: returns the device of the Claude directory (role 'config-home') or skills (role 'skills');
 //   defaults to statSync(path).dev. Lets a test simulate a skills folder on another device.
-export function installPlugin(artifact, configHome, { configHomeSource = 'flag', beforeCopy, deviceOf = realDevice } = {}) {
+// - `publishOps`: an object with optional `mkdirSync` and/or `renameSync` functions (defaults: node:fs), used only for
+//   the calls that create or replace skills/kordrun during publication: the POSIX claim mkdirSync(target) and the final
+//   renameSync(staging, target). The cleanup of the installer's own claim always uses node:fs.
+export function installPlugin(artifact, configHome, { configHomeSource = 'flag', beforeCopy, deviceOf = realDevice, publishOps } = {}) {
   if (typeof configHome !== 'string' || configHome === '' || !isAbsolute(configHome)) fail('config-home-relative', 'The Claude configuration directory must be an absolute path; nothing changed.');
   if (!CONFIG_HOME_SOURCES.includes(configHomeSource)) fail('usage', 'configHomeSource must be one of ' + CONFIG_HOME_SOURCES.join(', ') + '.');
   if (typeof artifact !== 'string' || artifact === '') fail('usage', USAGE);
   if (beforeCopy !== undefined && typeof beforeCopy !== 'function') fail('usage', 'beforeCopy must be a function when given.');
   if (typeof deviceOf !== 'function') fail('usage', 'deviceOf must be a function when given.');
+  if (publishOps !== undefined && (publishOps === null || typeof publishOps !== 'object')) fail('usage', 'publishOps must be an object when given.');
+  for (const member of ['mkdirSync', 'renameSync']) {
+    if (publishOps?.[member] !== undefined && typeof publishOps[member] !== 'function') fail('usage', 'publishOps.' + member + ' must be a function when given.');
+  }
+  const ops = { mkdirSync: publishOps?.mkdirSync ?? mkdirSync, renameSync: publishOps?.renameSync ?? renameSync };
   const artifactDir = resolve(artifact);
   const candidate = verifyPlugin(artifactDir, ARTIFACT);
   const home = resolve(configHome), skills = join(home, 'skills'), target = join(skills, 'kordrun');
@@ -360,7 +400,9 @@ export function installPlugin(artifact, configHome, { configHomeSource = 'flag',
   // The copy is verified again, so an artifact changed after the first check is never installed.
   const staged = verifyPlugin(staging, stagingContext(stagingName));
   if (staged.install_record_sha256 !== candidate.install_record_sha256) fail('identity-mismatch', 'The artifact changed while it was copied.' + stagingContext(stagingName).tail);
-  renameWithRetry(staging, target);
+  publish(staging, target, ops, () => fail('install-collision', 'skills/kordrun appeared while this install was being staged (another install or process created it); '
+    + 'it was left unchanged. The verified staging folder ' + stagingName + ' in the Claude configuration directory was kept; remove it manually once no install is running. '
+    + 'Candidate ' + safeVersion(candidate.version) + '. ' + RECOVERY));
   return result(false);
 }
 

@@ -5,7 +5,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, cpSync, copyFileSync, symlinkSync, readlinkSync, lstatSync, utimesSync, realpathSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, cpSync, copyFileSync, symlinkSync, readlinkSync, lstatSync, utimesSync, realpathSync, chmodSync, statSync, renameSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, relative, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +34,7 @@ const RECORD = 'kordrun-install.json';
 // file_count counts every file of the artifact folder: the files map plus the install record.
 const FILE_COUNT = EXPECTED_FILES.length + 1;
 const REASONS = ['usage', 'config-home-relative', 'unlisted-source', 'not-managed', 'metadata-invalid', 'missing-files', 'unowned-files', 'content-changed',
-  'identity-mismatch', 'different-version', 'link-target', 'artifact-invalid'];
+  'identity-mismatch', 'different-version', 'link-target', 'artifact-invalid', 'install-collision'];
 
 // ---------------------------------------------------------------------------------------------------------
 // Helpers.
@@ -1263,7 +1263,7 @@ test('N-2 a skills folder on another device is refused as not-managed before sta
   assert.equal(realpathSync(calls.find(call => call[0] === 'skills')[1]), realpathSync(join(home, 'skills')));
   assert.match(error.message, /different drive or file system/);
   assert.match(error.message, /skills/);
-  assert.match(error.message, /USER_WORKFLOWS.md/);
+  assert.ok(error.message.includes('USER_WORKFLOWS.md'));
   assertNoAbsolutePath(error.message, dir, home);
   assert.deepEqual(readdirSync(home).filter(name => name.startsWith('.kordrun-install-')), [], 'no staging folder is created');
   assert.deepEqual(readdirSync(join(home, 'skills')), [], 'nothing is installed');
@@ -1283,4 +1283,205 @@ test('N-2 a skills folder on another device is refused as not-managed before sta
   const again = installPlugin(art.destination, home, { configHomeSource: 'flag', deviceOf: split });
   assert.equal(again.unchanged, true, 'nothing would be renamed, so nothing is refused');
   assert.deepEqual(snapshot(home, { times: true }), before);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// R-1 (follow-up F001): a directory that appears at skills/kordrun while the install is staged is never replaced.
+// POSIX rename replaces an empty destination directory, so the install must claim the destination atomically.
+
+function createRacer(path) {
+  mkdirSync(path);
+  chmodSync(path, 0o700);
+  const stat = statSync(path, { bigint: true });
+  return { dev: stat.dev, ino: stat.ino, mode: Number(stat.mode) & 0o777 };
+}
+function assertRacerIntact(racer, path, label) {
+  const stat = statSync(path, { bigint: true });
+  assert.equal(stat.dev, racer.dev, label + ': same device');
+  assert.equal(stat.ino, racer.ino, label + ': the racer directory was not replaced (same inode)');
+  assert.deepEqual(readdirSync(path), [], label + ': the racer directory is still empty');
+}
+function assertCollision(error, dir, home, racer, label) {
+  assert.ok(error.message.includes('skills/kordrun'), label + ': names the target');
+  assert.ok(error.message.includes('USER_WORKFLOWS.md'), label + ': points to the recovery');
+  assertNoAbsolutePath(error.message, dir, home);
+  const skills = join(home, 'skills');
+  assert.deepEqual(readdirSync(skills), ['kordrun'], label + ': nothing else was created in skills');
+  assertRacerIntact(racer, join(skills, 'kordrun'), label);
+  if (process.platform !== 'win32') assert.equal(Number(statSync(join(skills, 'kordrun')).mode) & 0o777, 0o700, label + ': the mode is unchanged');
+  const staging = readdirSync(home).filter(name => name.startsWith('.kordrun-install-'));
+  assert.equal(staging.length, 1, label + ': the verified staging folder is left in place');
+  assert.ok(error.message.includes(staging[0]), label + ': the message names the staging folder: ' + error.message);
+}
+
+test('R1-a (Linux) a directory created during staging through beforeCopy is refused as install-collision and kept intact', t => {
+  if (process.platform === 'win32') { t.skip('POSIX rename semantics: the Windows case is R1-c'); return; }
+  const dir = fixture(t), art = sharedArtifact(), home = join(dir, 'Claude home'), target = join(home, 'skills', 'kordrun');
+  let racer = null;
+  const error = refusal(() => installPlugin(art.destination, home, { configHomeSource: 'flag', beforeCopy() { racer = createRacer(target); } }), 'install-collision');
+  assert.ok(racer, 'the racer was created');
+  assert.equal(racer.mode, 0o700);
+  assertCollision(error, dir, home, racer, 'R1-a');
+});
+
+test('R1-b (Linux) a directory created inside the final publication call is refused as install-collision and kept intact', t => {
+  if (process.platform === 'win32') { t.skip('POSIX rename semantics: the Windows case is R1-c'); return; }
+  const dir = fixture(t), art = sharedArtifact(), home = join(dir, 'Claude home'), target = resolve(join(home, 'skills', 'kordrun'));
+  let racer = null;
+  const seen = [];
+  const race = (op, path) => {
+    seen.push(op);
+    if (racer === null && resolve(String(path)) === target) racer = createRacer(target);
+  };
+  const publishOps = {
+    mkdirSync(path, ...rest) { race('mkdirSync', path); return mkdirSync(path, ...rest); },
+    renameSync(from, to) { race('renameSync', to); return renameSync(from, to); }
+  };
+  const error = refusal(() => installPlugin(art.destination, home, { configHomeSource: 'flag', publishOps }), 'install-collision');
+  assert.ok(racer, 'the racer was created inside a publication call, so the seam is wired (calls: ' + seen.join(',') + ')');
+  assert.equal(racer.mode, 0o700);
+  assertCollision(error, dir, home, racer, 'R1-b');
+});
+
+test('R1-c (win32) a directory created during staging through beforeCopy is refused as install-collision and kept intact', t => {
+  if (process.platform !== 'win32') { t.skip('Windows rename semantics only; R1-a and R1-b cover POSIX'); return; }
+  const dir = fixture(t), art = sharedArtifact(), home = join(dir, 'Claude home'), target = join(home, 'skills', 'kordrun');
+  let racer = null;
+  const error = refusal(() => installPlugin(art.destination, home, { configHomeSource: 'flag', beforeCopy() { racer = createRacer(target); } }), 'install-collision');
+  assert.ok(racer, 'the racer was created');
+  assertCollision(error, dir, home, racer, 'R1-c');
+});
+
+test('R1 a malformed publishOps is refused as usage before anything is written', t => {
+  const dir = fixture(t), art = sharedArtifact();
+  const bad = [['a string', 'not an object'], ['a number', 42], ['a non-function mkdirSync', { mkdirSync: 'no' }], ['a non-function renameSync', { renameSync: 1 }],
+    ['a null member', { renameSync: null }], ['null (N-6)', null]];
+  for (const [label, publishOps] of bad) {
+    const home = join(dir, 'home ' + label.replaceAll(' ', '-'));
+    const error = refusal(() => installPlugin(art.destination, home, { configHomeSource: 'flag', publishOps }), 'usage');
+    assert.match(error.message, /publishOps/, label);
+    assert.equal(existsSync(home), false, label + ': nothing was written');
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// R-1 repair round 1 (review I-1): the checks after the POSIX claim in publish(), reached through publishOps.
+
+function onlyStaging(home, label) {
+  const names = readdirSync(home).filter(name => name.startsWith('.kordrun-install-'));
+  assert.equal(names.length, 1, label + ': exactly one staging folder is kept');
+  return names[0];
+}
+function assertStagingKept(home, art, label) {
+  const name = onlyStaging(home, label);
+  assert.equal(verifyPlugin(join(home, name)).source_hash, art.source_hash, label + ': the kept staging folder is the verified candidate');
+  return name;
+}
+function claimIdentity(path) {
+  const stat = statSync(path, { bigint: true });
+  return { dev: stat.dev, ino: stat.ino };
+}
+const failingFs = (code, message) => Object.assign(new Error(message), { code });
+
+test('R1-d (Linux) content written into the installer own claim after mkdir is refused as install-collision and kept', t => {
+  if (process.platform === 'win32') { t.skip('POSIX claim logic only; Windows has the single rename'); return; }
+  const dir = fixture(t), art = sharedArtifact(), home = join(dir, 'Claude home'), target = join(home, 'skills', 'kordrun');
+  let claim = null;
+  const publishOps = {
+    mkdirSync(path, ...rest) {
+      const made = mkdirSync(path, ...rest);
+      if (claim === null && resolve(String(path)) === resolve(target)) {
+        writeFileSync(join(path, 'intruder.txt'), 'written by another process\n');
+        claim = claimIdentity(path);
+      }
+      return made;
+    }
+  };
+  const error = refusal(() => installPlugin(art.destination, home, { configHomeSource: 'flag', publishOps }), 'install-collision');
+  assert.ok(claim, 'the seam was wired: the claim was created and written into');
+  assert.ok(error.message.includes('skills/kordrun'));
+  assert.ok(error.message.includes('USER_WORKFLOWS.md'));
+  assertNoAbsolutePath(error.message, dir, home);
+  assert.deepEqual(claimIdentity(target), claim, 'skills/kordrun is still the same folder');
+  assert.deepEqual(readdirSync(target), ['intruder.txt']);
+  assert.equal(readText(target, 'intruder.txt'), 'written by another process\n');
+  assert.deepEqual(readdirSync(join(home, 'skills')), ['kordrun'], 'nothing else was created in skills');
+  const staging = assertStagingKept(home, art, 'R1-d');
+  assert.ok(error.message.includes(staging), 'the message names the staging folder: ' + error.message);
+});
+
+test('R1-e (Linux) content written into the claim just before the move leaves the claim in place as install-collision', t => {
+  if (process.platform === 'win32') { t.skip('POSIX claim logic only; Windows has the single rename'); return; }
+  const dir = fixture(t), art = sharedArtifact(), home = join(dir, 'Claude home'), target = join(home, 'skills', 'kordrun');
+  let claim = null;
+  const publishOps = {
+    renameSync(from, to) {
+      if (claim === null && resolve(String(to)) === resolve(target)) {
+        writeFileSync(join(to, 'intruder.txt'), 'written just before the move\n');
+        claim = claimIdentity(to);
+      }
+      return renameSync(from, to);
+    }
+  };
+  const error = refusal(() => installPlugin(art.destination, home, { configHomeSource: 'flag', publishOps }), 'install-collision');
+  assert.ok(claim, 'the seam was wired: the destination was written into before the move');
+  assert.ok(error.message.includes('skills/kordrun'));
+  assert.ok(error.message.includes('USER_WORKFLOWS.md'));
+  assertNoAbsolutePath(error.message, dir, home);
+  assert.deepEqual(claimIdentity(target), claim, 'the claim was not removed or replaced');
+  assert.deepEqual(readdirSync(target), ['intruder.txt'], 'the claim holds only the written file');
+  assert.equal(readText(target, 'intruder.txt'), 'written just before the move\n');
+  assert.deepEqual(readdirSync(join(home, 'skills')), ['kordrun']);
+  const staging = assertStagingKept(home, art, 'R1-e');
+  assert.ok(error.message.includes(staging), 'the message names the staging folder: ' + error.message);
+});
+
+test('R1-f (Linux) a failing move other than a collision removes only the installer own empty claim and rethrows untyped', t => {
+  if (process.platform === 'win32') { t.skip('POSIX claim logic only; Windows has the single rename'); return; }
+  const dir = fixture(t), art = sharedArtifact(), home = join(dir, 'Claude home'), target = join(home, 'skills', 'kordrun');
+  let attempted = false;
+  const publishOps = {
+    renameSync(from, to) {
+      if (resolve(String(to)) === resolve(target)) {
+        attempted = true;
+        assert.deepEqual(readdirSync(to), [], 'the claim existed and was empty when the move failed');
+        throw failingFs('EXDEV', 'EXDEV: simulated cross-device rename');
+      }
+      return renameSync(from, to);
+    }
+  };
+  let error;
+  try { installPlugin(art.destination, home, { configHomeSource: 'flag', publishOps }); } catch (caught) { error = caught; }
+  assert.ok(error, 'the failure propagates');
+  assert.ok(attempted, 'the seam was wired');
+  assert.equal(error.code, 'EXDEV');
+  assert.equal(error.reason, undefined, 'it is not a typed refusal');
+  assert.notEqual(error.reason, 'install-collision');
+  assert.equal(existsSync(target) || isLink(target), false, 'the installer removed its own empty claim');
+  assert.deepEqual(readdirSync(join(home, 'skills')), [], 'nothing else is in skills');
+  assertStagingKept(home, art, 'R1-f');
+});
+
+test('R1-g (Linux) a claim mkdir that fails with EACCES is rethrown untyped with nothing at the target', t => {
+  if (process.platform === 'win32') { t.skip('POSIX claim logic only; Windows has the single rename'); return; }
+  const dir = fixture(t), art = sharedArtifact(), home = join(dir, 'Claude home'), target = join(home, 'skills', 'kordrun');
+  let attempted = false;
+  const publishOps = {
+    mkdirSync(path, ...rest) {
+      if (resolve(String(path)) === resolve(target)) {
+        attempted = true;
+        throw failingFs('EACCES', 'EACCES: simulated permission denied');
+      }
+      return mkdirSync(path, ...rest);
+    }
+  };
+  let error;
+  try { installPlugin(art.destination, home, { configHomeSource: 'flag', publishOps }); } catch (caught) { error = caught; }
+  assert.ok(error, 'the failure propagates');
+  assert.ok(attempted, 'the seam was wired');
+  assert.equal(error.code, 'EACCES');
+  assert.equal(error.reason, undefined, 'it is not a typed refusal');
+  assert.equal(existsSync(target) || isLink(target), false, 'nothing exists at the target');
+  assert.deepEqual(readdirSync(join(home, 'skills')), []);
+  assertStagingKept(home, art, 'R1-g');
 });

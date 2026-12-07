@@ -115,3 +115,38 @@ recorded as open items. Repair round 2 (the last allowed) fixes them before the 
 | Nits | Accepted | "the live runs below passed" with a pointer to row 12; "most likely removed by"; row 7 says the AC-26 init agent list and hook stood in for `claude plugin details`, which was not run for the candidate. |
 - C-08: The docs gate is closed by the reviewer (agents/020-reviewer-docs-closure-result.md). Its optional nit was
   applied: row 12 says the path-length check was not recorded and no path errors occurred.
+
+## F001: installer publication race (follow-ups/F001; coordinator)
+
+- C-09: m9b above is superseded. Its premise, "fails safely (no content lost)", was wrong on POSIX: the PR review
+  reproduced `rename` replacing an empty `skills/kordrun` created during staging, which changed its inode and mode.
+  F001 makes publication refuse such a folder (`install-collision`) with an atomic `mkdir` claim; Windows refuses at once
+  (follow-ups/F001/plan.md, evidence/015-r1-red-green.md). The remaining POSIX window, in which another process deletes
+  the installer's own claim and substitutes a folder, is documented, because Node has no no-replace rename.
+
+### Review dispositions, F001 round 1 (follow-ups/F001/agents/023-code-reviewer-r1-result.md)
+
+| ID | Disposition | Correction |
+| --- | --- | --- |
+| I-1 | Accepted | Linux tests for the post-claim checks: content written into the claim at `mkdirSync` or before the move, a failing move (claim removed) and a failing claim (D024). |
+| N-1 | Accepted | Residual-window comment: "between creating its claim and the rename" (D025). USER_WORKFLOWS uses the same wording. evidence/015 keeps its reviewed wording; the correction is in evidence/016. |
+| N-2 | Accepted | USER_WORKFLOWS: the installer's own claim can be left in place with what another process wrote; the refusal row says "whatever is at `skills/kordrun`". The refusal message wording is unchanged: it stays accurate for the common case. |
+| N-3 | Accepted | USER_WORKFLOWS names Linux as tested and other POSIX systems, such as macOS, as untested. |
+| N-4 | Rejected | An `lstatOrNull` failure on Windows during the retry still ends as a typed `unexpected` with no absolute path. No guarantee is lost. |
+| N-5 | Accepted | USER_WORKFLOWS: a second install that starts during publication may be refused as `not-managed`, which is equally safe. |
+| N-6 | Accepted | `publishOps: null` added to the usage test (D024). |
+| N-7 | No action | The equivalent N-2 test assertion change was already reported in D021. |
+- C-10: D024's remaining test gap is accepted. The check before the rename that the claim is still the installer's own
+  empty folder cannot be isolated through the seam; removing it changes no outcome, since ENOTEMPTY gives the same
+  `install-collision`. It is kept as defense in depth, and the gap is recorded in evidence/016.
+
+### Re-review dispositions, F001 round 1 (follow-ups/F001/agents/026-code-reviewer-r1-rereview-result.md)
+
+| ID | Disposition | Correction |
+| --- | --- | --- |
+| D-1 | Accepted | The USER_WORKFLOWS intro says the folder the installer created for itself may be left empty or with whatever another process wrote into it. |
+| D-2 | Accepted | Correction to C-10 and evidence/016, which keep their reviewed wording. In a real race, the check before the rename also refuses an empty folder swapped in between recording the claim's identity and the check; without the check, that folder would be replaced. So the check narrows the documented residual window. This is a further reason to keep it; the seam cannot reach it, so the test gap stands. |
+| D-3 | Accepted | "Interrupted install" says an install stopped during its final step on Linux can leave an empty `skills/kordrun`, which later installs refuse as `not-managed`; remove it by hand. |
+- C-11: The F001 review gate is closed by D026 ("acceptable for delivery"). The D-1 and D-3 prose fixes use the
+  reviewer's suggested wording and change only USER_WORKFLOWS.md (no code or tests), so no further review round was
+  run. One repair round was used.

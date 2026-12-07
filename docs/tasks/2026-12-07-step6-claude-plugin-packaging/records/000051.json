@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 51,
+  "recorded_at": "2026-12-07T12:14:40.021Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "follow-up-plan",
+    "next_action": "Resume W-test for the failing regression tests.",
+    "open_items": [
+      "RED regression on the current head",
+      "Fix in scripts/plugin-package.mjs",
+      "Focused checks on Windows and WSL; identity rebuild",
+      "Independent review",
+      "Docs, outcome, delivery, hosted CI"
+    ],
+    "summary": "F001 started (continued, same session). Plan follow-ups/F001/plan.md: R-1 Linux installer race; POSIX mkdir claim plus rename of the staged copy over the installer's own claim, win32 single rename with immediate collision refusal, new reason install-collision, test-only publishOps seam; failing regression first (R1-a/R1-b Linux, R1-c win32), then the fix, focused checks, identity rebuild, review."
+  },
+  "evidence": null
+}

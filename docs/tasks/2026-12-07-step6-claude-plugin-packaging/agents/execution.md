@@ -54,5 +54,21 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-07T11:21:37.138Z | checkpoint | — | verification [records/000047.json](../records/000047.json) |
 | 2026-12-07T11:21:37.539Z | outcome | — | task / completed [records/000048.json](../records/000048.json) · [outcomes/001.md](../outcomes/001.md) |
 | 2026-12-07T11:33:14.202Z | delivery | — | published [records/000049.json](../records/000049.json) · [evidence/014-publication.md](../evidence/014-publication.md) |
+| 2026-12-07T12:13:46.591Z | follow-up | — | F001 / start / continued [records/000050.json](../records/000050.json) · [follow-ups/F001/prompt.md](../follow-ups/F001/prompt.md) |
+| 2026-12-07T12:14:40.021Z | checkpoint | — | follow-up-plan [records/000051.json](../records/000051.json) |
+| 2026-12-07T12:15:01.514Z | dispatch | D021 / W-test | resume / kordrun:test-writer / runtime a045273d0a08e99b7 [records/000052.json](../records/000052.json) · [follow-ups/F001/agents/021-test-writer-r1-prompt.md](../follow-ups/F001/agents/021-test-writer-r1-prompt.md) |
+| 2026-12-07T12:19:39.968Z | result | D021 | completed [records/000053.json](../records/000053.json) · [follow-ups/F001/agents/021-test-writer-r1-result.md](../follow-ups/F001/agents/021-test-writer-r1-result.md) |
+| 2026-12-07T12:20:04.789Z | dispatch | D022 / W-impl | resume / kordrun:implementer / runtime a1a96463507283957 [records/000054.json](../records/000054.json) · [follow-ups/F001/agents/022-implementer-r1-prompt.md](../follow-ups/F001/agents/022-implementer-r1-prompt.md) |
+| 2026-12-07T12:24:47.497Z | result | D022 | completed [records/000055.json](../records/000055.json) · [follow-ups/F001/agents/022-implementer-r1-result.md](../follow-ups/F001/agents/022-implementer-r1-result.md) |
+| 2026-12-07T12:34:55.606Z | dispatch | D023 / W-review | resume / kordrun:code-reviewer / runtime add8de6ecdefaa134 [records/000056.json](../records/000056.json) · [follow-ups/F001/agents/023-code-reviewer-r1-prompt.md](../follow-ups/F001/agents/023-code-reviewer-r1-prompt.md) |
+| 2026-12-07T12:42:06.185Z | result | D023 | completed [records/000057.json](../records/000057.json) · [follow-ups/F001/agents/023-code-reviewer-r1-result.md](../follow-ups/F001/agents/023-code-reviewer-r1-result.md) |
+| 2026-12-07T12:42:43.484Z | dispatch | D024 / W-test | resume / kordrun:test-writer / runtime a045273d0a08e99b7 [records/000058.json](../records/000058.json) · [follow-ups/F001/agents/024-test-writer-r1-repair-prompt.md](../follow-ups/F001/agents/024-test-writer-r1-repair-prompt.md) |
+| 2026-12-07T12:42:43.992Z | dispatch | D025 / W-impl | resume / kordrun:implementer / runtime a1a96463507283957 [records/000059.json](../records/000059.json) · [follow-ups/F001/agents/025-implementer-r1-repair-prompt.md](../follow-ups/F001/agents/025-implementer-r1-repair-prompt.md) |
+| 2026-12-07T12:43:36.321Z | result | D025 | completed [records/000060.json](../records/000060.json) · [follow-ups/F001/agents/025-implementer-r1-repair-result.md](../follow-ups/F001/agents/025-implementer-r1-repair-result.md) |
+| 2026-12-07T12:58:18.132Z | result | D024 | completed [records/000061.json](../records/000061.json) · [follow-ups/F001/agents/024-test-writer-r1-repair-result.md](../follow-ups/F001/agents/024-test-writer-r1-repair-result.md) |
+| 2026-12-07T13:07:59.106Z | dispatch | D026 / W-review | resume / kordrun:code-reviewer / runtime add8de6ecdefaa134 [records/000062.json](../records/000062.json) · [follow-ups/F001/agents/026-code-reviewer-r1-rereview-prompt.md](../follow-ups/F001/agents/026-code-reviewer-r1-rereview-prompt.md) |
+| 2026-12-07T13:10:03.226Z | result | D026 | completed [records/000063.json](../records/000063.json) · [follow-ups/F001/agents/026-code-reviewer-r1-rereview-result.md](../follow-ups/F001/agents/026-code-reviewer-r1-rereview-result.md) |
+| 2026-12-07T13:13:14.550Z | outcome | — | F001 / completed [records/000064.json](../records/000064.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
+| 2026-12-07T13:13:28.557Z | follow-up | — | F001 / finish / completed [records/000065.json](../records/000065.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
