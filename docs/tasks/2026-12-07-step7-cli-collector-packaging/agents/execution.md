@@ -86,5 +86,13 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-08T05:39:37.362Z | dispatch | D038 / W-docs | resume / kordrun:docs-updater / runtime a38c85bac72a702b0 [records/000079.json](../records/000079.json) · [agents/038-docs-round3-prompt.md](../agents/038-docs-round3-prompt.md) |
 | 2026-12-08T05:40:29.878Z | result | D038 | completed [records/000080.json](../records/000080.json) · [agents/038-docs-round3-result.md](../agents/038-docs-round3-result.md) |
 | 2026-12-08T05:40:39.922Z | checkpoint | — | verify [records/000081.json](../records/000081.json) |
+| 2026-12-08T05:41:07.396Z | dispatch | D039 / W-reviewer | resume / kordrun:code-reviewer / runtime ac345056d4cfbc572 [records/000082.json](../records/000082.json) · [agents/039-reviewer-s4-prompt.md](../agents/039-reviewer-s4-prompt.md) |
+| 2026-12-08T05:44:26.486Z | result | D039 | completed [records/000083.json](../records/000083.json) · [agents/039-reviewer-s4-result.md](../agents/039-reviewer-s4-result.md) |
+| 2026-12-08T06:08:33.377Z | dispatch | D040 / W-docs | resume / kordrun:docs-updater / runtime a38c85bac72a702b0 [records/000084.json](../records/000084.json) · [agents/040-docs-post-acceptance-prompt.md](../agents/040-docs-post-acceptance-prompt.md) |
+| 2026-12-08T06:09:39.975Z | result | D040 | completed [records/000085.json](../records/000085.json) · [agents/040-docs-post-acceptance-result.md](../agents/040-docs-post-acceptance-result.md) |
+| 2026-12-08T06:09:53.390Z | dispatch | D041 / W-reviewer | resume / kordrun:code-reviewer / runtime ac345056d4cfbc572 [records/000086.json](../records/000086.json) · [agents/041-reviewer-s4-gate-docs-prompt.md](../agents/041-reviewer-s4-gate-docs-prompt.md) |
+| 2026-12-08T06:11:46.125Z | result | D041 | completed [records/000087.json](../records/000087.json) · [agents/041-reviewer-s4-gate-docs-result.md](../agents/041-reviewer-s4-gate-docs-result.md) |
+| 2026-12-08T06:11:47.053Z | dispatch | D042 / W-docs | resume / kordrun:docs-updater / runtime a38c85bac72a702b0 [records/000088.json](../records/000088.json) · [agents/042-docs-review-fixes-prompt.md](../agents/042-docs-review-fixes-prompt.md) |
+| 2026-12-08T06:12:24.664Z | result | D042 | completed [records/000089.json](../records/000089.json) · [agents/042-docs-review-fixes-result.md](../agents/042-docs-review-fixes-result.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

@@ -149,8 +149,9 @@ restore fails the marker is kept and the CLI exits 6 (restore failed); `kordrun 
 installed the plugin but the collector part failed, it exits 4 with outcome `installed` (run `kordrun init`
 again); it exits 1 only when nothing changed. A first `init` whose collector install throws has no previous
 collector to restore: it exits 6 with outcome `restore-failed`, collector state `install-failed` and
-`kordrun recover` in `next`. If `install.previous.json` is a folder or a link (`marker-not-file`), every changing
-command refuses with exit 1 and nothing changes; `status` warns, `doctor` counts it as a problem, and `next`
+`kordrun recover` in `next`. If `install.previous.json` is a folder or a link (`marker-not-file`), `init`, `update`,
+`rollback`, `recover` and `check` refuse with exit 1 and nothing changes (`remove` and the other changing commands
+only when they first recover a pending record); `status` warns, `doctor` counts it as a problem, and `next`
 gives the manual step. A crash mid-switch is reconciled by `kordrun recover` from the
 marker. Restores wait up to 30 seconds. Data and registrations are never touched, and `kordrun remove` keeps the
 data directory. An install directory inside the Kordrun home is allowed (the default layout). It is refused
@@ -160,8 +161,13 @@ data directory. An install directory inside the Kordrun home is allowed (the def
 
 A plugin-only installation (`--no-collector`) has no collector data directory, so `check`, `init`, `update`,
 `rollback` and `doctor` check the audit store that the plugin runtime uses (`--data-dir` for `check` and `init`,
-otherwise `KORDRUN_AUDIT_HOME`, the machine-local file or the default) and refuse an unsupported layout
-(`incompatible-audit-layout`) or an unresolvable store (`audit-store-unresolved`) with exit 1.
+otherwise `KORDRUN_AUDIT_HOME`, then `DAYFLOW_AUDIT_HOME`, the machine-local file or the default) and refuse an
+unsupported layout (`incompatible-audit-layout`) or an unresolvable store (`audit-store-unresolved`) with exit 1.
+With a pending record, such a store problem also blocks `recover` and `remove` (exit 1, nothing changed) until it
+is fixed: an incompatible layout needs a CLI release that supports that layout, and a resolution error needs the
+environment variables or the machine-local file corrected. `--data-dir` on `check` or `init --no-collector` checks
+that store, but later commands and the plugin runtime resolve the store from the environment, so pass the same
+store both ways.
 
 At supervisor start the files in `app/` are hashed and compared with the version in `install.json`. A difference
 or a missing file makes it refuse to start and log `version-mismatch`; `kordrun status` and `doctor` report
@@ -170,8 +176,8 @@ shorter path.
 
 Limits: the switch stops the collector, so events sent during the stop and restart window may be lost; a
 legacy-named task (`Dayflow\TokenCollector`, `DayflowTokenCollector`) is refused, not replaced; Linux has no managed
-service (step 9); an update on a real account and on a running service has not been run live (roadmap step 7
-checklist).
+service (step 9); an update on a real account (the owner's live collector) has not been run (an isolated running
+service was updated live, roadmap step 7 checklist row 14).
 
 ### Limits
 

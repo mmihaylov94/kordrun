@@ -250,16 +250,22 @@ failed (run `kordrun recover`), which also covers a first `init` whose collector
 Messages replace absolute paths with `<path>`; only a `next` line may print a path.
 
 **A collector switch record that is not a file.** If `install.previous.json` in the collector install folder is a
-folder or a link, every command that changes the installation refuses (`marker-not-file`, exit 1) and nothing
-changes. `status` warns, `doctor` counts it as a problem, and `next` prints the manual step: remove it by hand
+folder or a link, `init`, `update`, `rollback`, `recover` and `check` refuse (`marker-not-file`, exit 1) and
+nothing changes. `remove` and the other changing commands refuse the same way only when they first have to recover
+a pending record. `status` warns, `doctor` counts it as a problem, and `next` prints the manual step: remove it by hand
 once you have checked it, then run the command again.
 
 **Audit store of a plugin-only installation.** With `--no-collector` there is no collector data directory, so
 `check`, `init`, `update`, `rollback` and `doctor` check the audit store the plugin runtime uses: `--data-dir`
-(`check` and `init` only), otherwise `KORDRUN_AUDIT_HOME`, the machine-local file or the default. An unsupported
+(`check` and `init` only), otherwise `KORDRUN_AUDIT_HOME`, then `DAYFLOW_AUDIT_HOME`, the machine-local file or the
+default. `--data-dir` on `check` or `init --no-collector` checks that store, but later commands and the plugin
+runtime resolve the store from the environment, so pass the same store both ways. An unsupported
 layout is refused as `incompatible-audit-layout`, and a store that cannot be resolved (for example
 `KORDRUN_AUDIT_HOME` and `DAYFLOW_AUDIT_HOME` naming different stores) as `audit-store-unresolved`; both exit 1
-with nothing changed (`doctor` reports them as problems). Under the trial guard with nothing set there is no
+with nothing changed (`doctor` reports them as problems). With a pending record, such a store problem also blocks
+`recover` and `remove` (exit 1, nothing changed) until it is fixed: an incompatible layout needs a CLI
+release that supports that layout, and a resolution error needs the environment variables or the machine-local file
+corrected. Under the trial guard with nothing set there is no
 store to check.
 
 **Isolated trial.** Use this instead of a real account. While `KORDRUN_REQUIRE_OVERRIDES=1` the CLI refuses

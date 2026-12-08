@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 87,
+  "recorded_at": "2026-12-08T06:11:46.125Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D041",
+    "outcome": "completed",
+    "result_path": "agents/041-reviewer-s4-gate-docs-result.md",
+    "runtime_id": "ac345056d4cfbc572"
+  },
+  "evidence": {
+    "path": "agents/041-reviewer-s4-gate-docs-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "07b7d3853df564982d784663a501ae723c58ea62cfe0b8164aec3d241e053bf5"
+  }
+}
