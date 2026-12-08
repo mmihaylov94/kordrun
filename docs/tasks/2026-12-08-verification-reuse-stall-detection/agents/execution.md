@@ -73,5 +73,7 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-08T22:44:32.841Z | dispatch | D031 / W-reviewer | resume / kordrun:code-reviewer / runtime aad0f0d43146e9c98 [records/000066.json](../records/000066.json) · [agents/031-reviewer-gate-prompt.md](../agents/031-reviewer-gate-prompt.md) |
 | 2026-12-08T22:45:42.541Z | result | D031 | completed [records/000067.json](../records/000067.json) · [agents/031-reviewer-gate-result.md](../agents/031-reviewer-gate-result.md) |
 | 2026-12-08T22:47:56.384Z | outcome | — | task / completed [records/000068.json](../records/000068.json) · [outcomes/001.md](../outcomes/001.md) |
+| 2026-12-08T23:01:38.040Z | delivery | — | published [records/000069.json](../records/000069.json) · [evidence/011-delivery.md](../evidence/011-delivery.md) |
+| 2026-12-08T23:01:38.484Z | delivery | — | ready [records/000070.json](../records/000070.json) · [evidence/011-delivery.md](../evidence/011-delivery.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

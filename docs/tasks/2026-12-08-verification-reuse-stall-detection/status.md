@@ -1,23 +1,26 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-08T22:47:56.384Z.
+Recorded through: 2026-12-08T23:01:38.484Z.
 
-Stage: repair-2
+Stage: Delivery observed: ready
 
-Next: Dispatch D026 (A), D027 (tests), D028 (docs).
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
 
-S2 npm run check exit 1 (AC-13 intermittent, standalone 17/17; C13 pre-existing per step 8 FU-2). Re-review closed all 12 original findings; new N1 (device null skips shared-path rules) and N2 (docs). Repair round 2 of 2 under decision C12.
+Evidence: [evidence/011-delivery.md](evidence/011-delivery.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/15
+Observed head: 21e92eebef26d06822b603030f88e0e853588584
 
 Recorded open items:
-- Impl A: C12 null-as-none and baseline_review
-- Tests: C12 cases and fixture updates
-- Docs: N2 and C12
-- S3 single check run
-- Reviewer gate with actual results
-- Dayflow comparison evidence, outcome, delivery
+- Owner review of PR #15 (not merged)
+- Hosted CI on the audit closure commit (reported in the PR)
+- No live Dayflow run (Dayflow still on config v1) and no real emulator; device rules checked on recorded shapes
+- runtime progress --record not exercised live
+- AC-13 kordrun-recovery fails in local full runs only (C13a); investigate
+- Pin the empty baseline_review assertion to device.shape (review nit)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

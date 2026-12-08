@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-08T22:47:56.963Z. Report: 61d6f736-1429-4c1b-bef5-ca38da0de86a. **Provisional.**
+Generated: 2026-12-08T23:01:39.083Z. Report: 7e33a722-9fb1-4019-aacb-fff795a6f707. **Provisional.**
 
-Observed API requests: 849. Total tokens with all fields present: 154571004.
+Observed API requests: 866. Total tokens with all fields present: 157623188.
 
-Observed event span: 11860469 ms. API-request time: 8789770 ms. These are not summed agent/task wall time.
+Observed event span: 12688935 ms. API-request time: 8916005 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -17,7 +17,7 @@ Observed event span: 11860469 ms. API-request time: 8789770 ms. These are not su
 | docs/tasks/2026-12-08-verification-reuse-stall-detection / agent | claude-sonnet-5-5 | medium | unavailable | 17 | 34 | 9890 | 389591 | 40541 | lifecycle_missing | agent:custom |
 | docs/tasks/2026-12-08-verification-reuse-stall-detection / agent | claude-opus-5-5 | high | unavailable | 75 | 152 | 100551 | 13011360 | 444015 | lifecycle_missing | agent:custom |
 | docs/tasks/2026-12-08-verification-reuse-stall-detection / compaction | claude-opus-5-5 | high | unavailable | 1 | 2598 | 7619 | 362768 | 152 | request_observations | compact |
-| docs/tasks/2026-12-08-verification-reuse-stall-detection / coordinator | claude-opus-5-5 | high | unavailable | 163 | 406 | 195134 | 30215734 | 458282 | request_observations | sdk |
+| docs/tasks/2026-12-08-verification-reuse-stall-detection / coordinator | claude-opus-5-5 | high | unavailable | 180 | 442 | 205889 | 33227678 | 487731 | request_observations | sdk |
 | docs/tasks/2026-12-08-verification-reuse-stall-detection / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 4203 | 55 | 0 | 0 | request_observations | generate_session_title |
 
 Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.
