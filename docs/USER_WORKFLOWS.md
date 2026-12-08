@@ -323,6 +323,132 @@ background service yet (step 9): `init` and `check` without `--no-collector` and
 `project`, `report`, `status`, `doctor` and the lifecycle commands work. An update stops the collector briefly,
 and events sent during that window may be lost.
 
+### Permission profile
+
+`kordrun permissions` manages one owner-reviewed set of Claude permission rules in the **user-level** Claude
+settings file (`$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`). It is a fixed list shipped
+with the release (`tools/cli/permission-profile.v1.json`). It is not derived from `kordrun.config.json`
+`commands`; configuration still grants nothing. Only `kordrun permissions apply` and `remove` write.
+`init`, `update` and `rollback` never touch Claude permissions. Live results: see the roadmap step 8 checklist.
+
+**What it contains.** The profile follows the owner's model, not a narrow allowlist:
+
+- `allow`: the built-in tools run without approval, including a bare `Bash` and `PowerShell` (and `Read`, `Edit`,
+  `Write`, `NotebookEdit`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `Skill`, `Agent`, `SendMessage`, `ToolSearch`,
+  `TaskStop`, `Monitor`, the MCP resource tools, `mcp__claude-in-chrome` and `mcp__claude-vscode__getDiagnostics`).
+  This is a deliberate owner decision. It is broader than "avoid broad shell approvals", and publishing is not
+  generally outside automatic approval: `git push` runs without a prompt (observed live), and so does
+  `gh pr create` under the bare `Bash` allow (not exercised live).
+- `deny` (`git reset --hard` and `git clean -f` are denied by owner decision U-2): `ssh`, `scp`, `sftp`, `rsync`;
+  `git reset --hard`, `git clean -f`, force or destructive `git push`
+  forms, `git reflog expire|delete`, `git filter-branch|filter-repo`, `git gc --prune=now`; `rm -rf` of the root, a
+  drive, the home folder or `.`/`..`, and the PowerShell equivalents; disk formatting and wiping
+  (`mkfs`, `dd of=`, `shred`, `format`, `diskpart`, `cipher /w`, `Format-Volume` and similar); `npm publish`,
+  `npm unpublish`, `gh repo delete`.
+- `ask`: recursive deletes (`rm -r`, `Remove-Item -Recurse`, `rmdir /s`); commands that discard work
+  (`git checkout --`, `git restore`, `git stash drop|clear`, `git branch -D`, forced `switch`/`worktree remove`);
+  `gh release delete`, `gh issue delete`, `gh api -X DELETE`; registry deletion (`reg delete`, `Remove-ItemProperty`).
+
+`kordrun permissions preview` shows every rule. Rules are text patterns (see the limits below).
+
+**Commands.**
+
+```sh
+kordrun permissions status                         # read-only: target, owned rules, drift, managed policy, notes
+kordrun permissions preview                        # exact plan; prints a plan hash and the next command
+kordrun permissions apply --plan-hash <hash>       # writes only if nothing changed since the preview
+kordrun permissions preview --remove               # plan for removing what Kordrun added
+kordrun permissions remove [--plan-hash <hash>]    # the hash is optional for remove
+kordrun permissions preview --settings <file>      # a different settings file (also for apply, remove, status)
+```
+
+```powershell
+$env:CLAUDE_CONFIG_DIR = "C:\path\to\claude-config"   # the directory your Claude uses; unset means ~/.claude
+```
+
+`--config-home D` and `--home D` locate the installation. Without `--settings`, the target must be the file Claude
+reads in this environment, or the command refuses (`config-home-mismatch`). With `--settings`, a file Claude does
+not read by default is accepted with the warning `settings-not-default`: Claude uses it only when started with that
+file. `preview` and `apply` need an installation (exit 3 otherwise); `status`, `remove` and `preview --remove`
+need only the Kordrun home. `--json` lists everything. In text output, more than 10 rules that are already present
+collapse into one count line.
+
+**What apply and remove keep.** Only `permissions.allow`, `permissions.deny` and `permissions.ask` change. Every
+other key, its order and every foreign rule stay. A rule that is already in the file before `apply` is recorded as
+not owned and `remove` never deletes it. A rule you edit, move or delete after `apply` is reported as drifted
+(`!` in the text output) and left alone, and a duplicated owned rule is reported and kept. Running `apply` again
+adds back an owned rule you deleted after the earlier apply (`preview` shows it first); to keep it out, remove the
+profile instead. A rule that conflicts with a rule in another list is reported, never changed. If a plan would
+re-render the file, `preview` shows `reformat: true` (2-space indentation; a BOM and CRLF line ends are kept). A
+file or empty list that `apply` created is deleted by `remove` when it is empty again. **Limit:** ownership is
+recorded by list and exact rule text, so a rule you add later with exactly the same text in the same list as an
+owned rule cannot be told apart from it. `remove` deletes it when it appears once. Ownership records are in
+`<kordrun-home>/permissions/` and never in a repository.
+
+**Repeatable.** `apply` on an already-applied file reports `unchanged`. After a release with a changed profile,
+`status` shows `profile outdated`; run `preview` and `apply` again to add new rules and remove owned rules that
+left the profile. `kordrun remove` keeps `<kordrun-home>/permissions/`, warns `permissions-records-kept` and
+prints one `kordrun permissions remove --settings <target>` line per record. Run them before `npm uninstall -g
+kordrun`; the rules stay in the Claude settings otherwise.
+
+**Troubleshooting by reason code.** A refusal exits 1 (`plan-hash-required` is a usage error, exit 2). A refusal
+changes nothing, except `record-not-finalized` (the settings file may already be updated) and a
+`permissions-write-failed` whose message says the record may still be pending.
+
+| Reason | Meaning and next step |
+| --- | --- |
+| `plan-hash-required` | `apply` needs `--plan-hash` from `preview`. |
+| `plan-stale` | The settings file, record, profile or managed policy changed after the preview. Run `preview` again. |
+| `settings-changed` | The settings file changed during the write; nothing was written. Preview again. |
+| `record-not-finalized` | The settings file was updated (or needed no change), but the ownership record could not be finalized. Run `preview` and the command again to finish it. |
+| `settings-invalid` | The settings file is not valid JSON, has comments or duplicate keys, a non-array rule list, is a link, or is over 1 MiB. It also covers a number Kordrun cannot rewrite exactly when it must re-render the file (detail `number-not-preserved`): edit the number or reformat the file, then preview. |
+| `settings-dir-missing` | The folder of the settings file does not exist. Start Claude once with this configuration, or pass `--settings`. |
+| `config-home-mismatch` | The resolved file is not the one Claude reads here. Set `CLAUDE_CONFIG_DIR` or pass `--settings`. |
+| `kordrun-locked` | Another kordrun command holds the home lock; run it again when that command has finished. |
+| `config-home-relative` | `CLAUDE_CONFIG_DIR` is relative; set an absolute path, or pass `--settings`. |
+| `settings-not-default` | Warning only: `--settings` names a file Claude reads only when launched with it. It also appears when `--settings` is used with a relative `CLAUDE_CONFIG_DIR`. |
+| `record-invalid` | The ownership record is unreadable or invalid. Inspect `<kordrun-home>/permissions`. |
+| `record-mismatch` | The record at this location belongs to another settings file. `status` shows its target. |
+| `permissions-write-failed` | A file system error during `apply` or `remove`; nothing in the settings file changed. If the message says the record may still be pending, run `kordrun permissions status`, then preview again. |
+| `permissions-io-failed` | A file system error while reading; only the error code is shown. Check access to the Claude settings folder and the Kordrun home. |
+| `managed-rules-only` | Managed settings set `allowManagedPermissionRulesOnly`, so Claude ignores user-level rules. `apply` refuses. |
+| `managed-unreadable` | A managed source could not be read: a managed file or registry value is not valid JSON or not a JSON object, a file is unreadable or over 1 MiB, or the Windows registry check failed (duplicate keys are read, the last wins). `apply` refuses; ask the administrator. |
+| `permissions-records-elsewhere` | Warning: records exist for other settings files. Run `status --settings <target>` for each. |
+| `permissions-record-misplaced` | Warning: a valid record whose file name does not match its target. It is never adopted or deleted; inspect `<kordrun-home>/permissions`. |
+| `permissions-records-kept` | Warning from `kordrun remove`; see above. |
+| `permissions-dir-kept` | Warning from `kordrun remove`: `<kordrun-home>/permissions` still holds files. |
+
+**When Claude can still ask or refuse.** Packaged rules cannot guarantee that Claude never asks for approval. The
+statements below are documented by Anthropic. Items marked *(live)* were also observed in the step 8 runs (Windows 11
+and WSL2, `claude -p` only; no interactive prompt was observed). "Bare Bash allow" means the profile's `Bash` rule.
+
+- `ask` rules *(live: a matching ask rule was refused under `-p`)*: deny is checked first, then ask, then allow, so a
+  matching ask rule prompts even under a bare `Bash` allow; the profile's own ask rules rely on this
+  (https://code.claude.com/docs/en/permissions).
+- `deny` rules *(live)* block in every mode, and a deny at any level cannot be overridden by an allow at another
+  (https://code.claude.com/docs/en/permissions, https://code.claude.com/docs/en/permission-modes).
+- Protected paths (`.git`, `.claude`, `.vscode`, `.idea`, shell and git config files and similar) are prompted in
+  `default` and `acceptEdits` mode and denied in `dontAsk` (permission-modes). The docs do not say that a bare
+  `Bash` or `Edit` allow covers them.
+- Managed policy outranks user settings. `allowManagedPermissionRulesOnly` makes user rules be ignored
+  (https://code.claude.com/docs/en/managed-settings). Kordrun reads managed files and, on Windows, the registry
+  sources. Server-managed settings are invisible to it.
+- Stricter project, local or launch settings (`--disallowedTools`, `--settings`, `--permission-mode`) apply above
+  or beside the user file (https://code.claude.com/docs/en/settings). Kordrun cannot see launch flags.
+- `claude -p` *(live)* denies anything that would prompt (https://code.claude.com/docs/en/headless). In non-interactive
+  runs an `ask` rule cannot prompt, so the action is refused like a deny.
+- Commands over 10,000 characters always prompt, and unparseable commands and unquoted globs on write-capable
+  flags can prompt (permissions). The docs do not say whether a bare `Bash` allow removes these prompts.
+- `find` with `-exec`, `-delete`, `-rm` or `-fprint`, and `watch`, `setsid`, `ionice` and `flock`, prompt under a
+  prefix rule (permissions). The docs do not say whether a bare `Bash` allow removes these prompts.
+- Output redirection targets are checked against Edit rules and protected paths (permissions). The docs do not
+  say how this interacts with a bare `Bash` allow.
+
+**Text-pattern limit.** Bash and PowerShell rules match command text, not the program. Variants such as
+`bash -c 'rm -rf ...'`, `/bin/rm`, or `powershell -Command ...` run through Bash are not matched by the deny and
+ask patterns (permissions, "What a Bash rule doesn't match"). *(live: a wrapped `git clean -f` ran)* Use sandboxing
+for enforcement that does not depend on the command text.
+
 ## Run and resume
 
 Paste the command and the full request together as **one message**, in the CLI or VS Code:

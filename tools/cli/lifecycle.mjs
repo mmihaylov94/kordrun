@@ -19,6 +19,7 @@ import {
 } from '../workflow/collector.mjs';
 import { LEGACY_TASK_NAMES, TEST_PREFIX, candidateTaskNames } from '../workflow/collector-windows.mjs';
 import { pathKey } from '../workflow/audit-store.mjs';
+import { cleanStaleTemporaries, listRecords, shellArg } from './permissions-settings.mjs';
 import { STORE_ERROR_CODES, insideRealDefault, pathWithin, resolveAuditDataDir, resolveMachineDir } from '../workflow/machine-local.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, NOT_INSTALLED: 3, UNHEALTHY: 4, RESTORED: 5, RESTORE_FAILED: 6, UNSUPPORTED: 7 });
@@ -69,9 +70,12 @@ export function refuse(result, errorOrRefusals, exit = EXIT.REFUSED) {
   return finish(result, exit, 'refused');
 }
 
-/** The exit code a refusal reason maps to (R1 section 3): usage 2, not installed 3, unsupported platform 7, else 1. */
+/**
+ * The exit code a refusal reason maps to (R1 section 3): usage 2 (also plan-hash-required, step 8), not installed 3,
+ * unsupported platform 7, else 1 (every other permissions reason).
+ */
 export function exitForReason(reason) {
-  return reason === 'usage' ? EXIT.USAGE : reason === 'not-installed' ? EXIT.NOT_INSTALLED : reason === 'collector-unsupported-platform' ? EXIT.UNSUPPORTED : EXIT.REFUSED;
+  return reason === 'usage' || reason === 'plan-hash-required' ? EXIT.USAGE : reason === 'not-installed' ? EXIT.NOT_INSTALLED : reason === 'collector-unsupported-platform' ? EXIT.UNSUPPORTED : EXIT.REFUSED;
 }
 
 /** A promise rejection handler that turns refusals (a list, a KordrunError or a plugin error) into the result. */
@@ -91,13 +95,14 @@ const versionShown = value => (typeof value === 'string' && /^[0-9A-Za-z.+-]{1,8
 // --------------------------------------------------------------------------------------------------
 // Locations and the test guard (R1 section 3, R2 D8)
 // --------------------------------------------------------------------------------------------------
-function userHome(env) {
+/** The user home: USERPROFILE (win32) or HOME when absolute, else os.homedir(). */
+export function userHome(env) {
   const value = process.platform === 'win32' ? env.USERPROFILE : env.HOME;
   return set(value) && isAbsolute(value) ? value : homedir();
 }
 
 /** Under the guard, `path` may be neither a real default root nor inside one (guard-default-location). */
-function guardPath(ctx, path, what) {
+export function guardPath(ctx, path, what) {
   if (!ctx.guard || !set(path)) return path;
   if (insideRealDefault(path, { env: ctx.env, platform: process.platform, home: userHome(ctx.env) })) {
     fail('guard-default-location', `Refusing the ${what}: it is a real default location or inside one ${GUARD_TEXT}. Pass a temporary location.`, 'guard');
@@ -115,7 +120,8 @@ export function homeOf(ctx) {
   return home;
 }
 
-function configHomeOf(ctx, state) {
+/** The Claude configuration directory ({ dir, source }): --config-home, installation.json, CLAUDE_CONFIG_DIR, the default. */
+export function configHomeOf(ctx, state) {
   let dir, source;
   if (ctx.flags['config-home'] !== undefined) {
     if (!set(ctx.flags['config-home'])) fail('usage', '--config-home must name a folder.');
@@ -215,7 +221,8 @@ function guardState(ctx, state) {
   }
 }
 
-function settingsOf(ctx, configHome) {
+/** The Claude settings file: --settings (resolved against cwd) or <configHome>/settings.json, checked against the guard. */
+export function settingsOf(ctx, configHome) {
   const path = ctx.flags.settings !== undefined ? resolve(ctx.cwd, ctx.flags.settings) : join(configHome, 'settings.json');
   return guardPath(ctx, path, 'Claude settings path');
 }
@@ -593,8 +600,8 @@ const refuseMarker = (ctx, installDir) => {
   if (refusal) throw Object.assign(new Error('refused'), { refusals: [refusal], next: [MARKER_NOT_FILE_STEP] });
 };
 
-/** The Kordrun home's own entries, which a collector install directory may neither be nor contain (review B1). */
-const homeEntries = home => [join(home, STATE_FILE), join(home, LOCK_FILE), join(home, 'releases')];
+/** The Kordrun home's own entries, which a collector install directory may neither be nor contain (review B1; step 8 adds permissions/). */
+const homeEntries = home => [join(home, STATE_FILE), join(home, LOCK_FILE), join(home, 'releases'), join(home, 'permissions')];
 
 /**
  * Review MA2, amended by B1 (decision 007): `remove` deletes the collector install directory recursively, so it may not
@@ -613,7 +620,7 @@ function overlapRefusals(ctx, home, configHome, installDir, dataDir) {
     + '; kordrun remove deletes the install directory, so choose a separate --install-dir. Nothing changed.' });
   if (set(home)) {
     if (within(home, installDir)) add('the Kordrun home', 'is or contains');
-    else if (homeEntries(home).some(entry => within(entry, installDir)) || within(installDir, join(home, 'releases'))) add('an entry of the Kordrun home (installation.json, kordrun.lock or releases)', 'is, contains or lies inside');
+    else if (homeEntries(home).some(entry => within(entry, installDir)) || within(installDir, join(home, 'releases')) || within(installDir, join(home, 'permissions'))) add('an entry of the Kordrun home (installation.json, kordrun.lock, releases or permissions)', 'is, contains or lies inside');
   }
   for (const [path, label] of [[dataDir, 'the audit data directory'], [configHome, 'the Claude configuration directory']]) {
     if (within(installDir, path) || within(path, installDir)) add(label, 'overlaps (equal, inside or containing)');
@@ -1057,6 +1064,38 @@ export async function remove(ctx, deps) {
   return outcome;
 }
 
+/**
+ * Step 8 (plan 003 M4): `remove` keeps <home>/permissions/ (so the home is kept too), warns permissions-records-kept and puts
+ * one `kordrun permissions remove --settings <target>` line per record before the npm uninstall line.
+ */
+function permissionsRecordsKept(ctx, home, result) {
+  let records = [];
+  try { records = listRecords(home); } catch { records = [{ target: null }]; }
+  if (!records.length) {
+    // D013 (3): an empty permissions/ is removed so that the empty-home check deletes the home as before step 8. D016 (2):
+    // temporary files a hard kill left there (older than 10 minutes) are cleaned first; if the folder still cannot be
+    // removed, say so (no path in the message).
+    const dir = join(home, 'permissions');
+    if (!existsSync(dir)) return;
+    cleanStaleTemporaries(dir);
+    try { rmdirSync(dir); } catch {
+      if (existsSync(dir)) {
+        warn(result, 'permissions-dir-kept', 'The permissions folder in the Kordrun home holds other files (for example a recent temporary file), so it and the home were kept.');
+        if (!result.next.includes('inspect <kordrun-home>/permissions')) result.next.push('inspect <kordrun-home>/permissions');
+      }
+    }
+    return;
+  }
+  warn(result, 'permissions-records-kept', records.length + ' Kordrun permissions ' + (records.length === 1 ? 'record was' : 'records were')
+    + ' kept in <kordrun-home>/permissions; the profile rules stay in the Claude settings until kordrun permissions remove runs for each settings file (before npm uninstall).');
+  const home_ = ctx.flags.home !== undefined ? ' --home ' + shellArg(home) : '';
+  for (const item of records) {
+    // D013 (6d): an invalid record (no trustworthy target) gets the status line, never a path from the record.
+    const line = typeof item.target === 'string' ? 'kordrun permissions remove --settings ' + shellArg(item.target) + home_ : 'kordrun permissions status' + home_;
+    if (!result.next.includes(line)) result.next.push(line);
+  }
+}
+
 /** The forward steps of remove (also used to resume an interrupted remove). Never deletes the data directory. */
 async function removeForward(ctx, deps, home, state, result) {
   const step = stepper(home, state, deps);
@@ -1109,6 +1148,7 @@ async function removeForward(ctx, deps, home, state, result) {
   deleteState(home);
   result.changed.push('state');
   result.active = null;
+  permissionsRecordsKept(ctx, home, result);
   result.next.push('npm uninstall -g kordrun');
   if (state.collector) warn(result, 'data-kept', 'The audit data directory, its events and project registrations were kept.');
   return finish(result, EXIT.OK, 'removed');

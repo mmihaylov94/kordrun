@@ -1,7 +1,8 @@
 // The packaged `kordrun` command (step 7). main(argv, deps) parses the command line, resolves the release this CLI belongs
 // to (kordrun-release.json in the package root; a checkout or pack:local archive has none and reports released: false),
 // dispatches to tools/cli/lifecycle.mjs and prints exactly one result: a JSON object with --json, else short text.
-// deps: { pkgRoot, env, platform, scheduler, probe, exec, now, out, err, waitMs, restoreWaitMs, checkpoint, cwd, nodeVersion }; every
+// deps: { pkgRoot, env, platform, scheduler, probe, exec, now, out, err, waitMs, restoreWaitMs, checkpoint, cwd, nodeVersion, managedRoot,
+// permissionsHooks }; every
 // dependency is injectable so fixtures run without real services. The exit code is the result's `exit`.
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +11,7 @@ import { parseArgs } from 'node:util';
 import { KordrunError } from './errors.mjs';
 import { readManifest } from './release.mjs';
 import * as lifecycle from './lifecycle.mjs';
+import { permissions } from './permissions.mjs';
 import { TEST_PREFIX, createScheduler } from '../workflow/collector-windows.mjs';
 import { probeHealth } from '../workflow/collector.mjs';
 import { requireOverridesGuard } from '../workflow/machine-local.mjs';
@@ -23,7 +25,7 @@ const OPTIONS = {
   home: { type: 'string' }, 'config-home': { type: 'string' }, 'install-dir': { type: 'string' }, 'data-dir': { type: 'string' },
   port: { type: 'string' }, 'task-name': { type: 'string' }, 'no-collector': { type: 'boolean' }, telemetry: { type: 'boolean' },
   settings: { type: 'string' }, 'wait-seconds': { type: 'string' }, tarball: { type: 'string' }, sha256: { type: 'string' },
-  'release-hash': { type: 'string' }, to: { type: 'string' },
+  'release-hash': { type: 'string' }, to: { type: 'string' }, 'plan-hash': { type: 'string' }, remove: { type: 'boolean' },
 };
 
 // Which flags each command accepts (anything else is a usage error).
@@ -34,12 +36,13 @@ const ACCEPTS = {
   init: ['home', 'config-home', 'install-dir', 'data-dir', 'port', 'task-name', 'no-collector', 'telemetry', 'settings', 'wait-seconds', 'tarball'],
   update: ['home', 'wait-seconds', 'tarball'], rollback: ['home', 'to', 'wait-seconds'], remove: ['home', 'wait-seconds'],
   service: ['home', 'wait-seconds'], project: ['home', 'data-dir'], report: ['home'], telemetry: ['home', 'settings'],
+  permissions: ['home', 'config-home', 'settings', 'plan-hash', 'remove'],
 };
 
 const HANDLERS = {
   version: lifecycle.version, verify: lifecycle.verify, check: lifecycle.check, doctor: lifecycle.doctor, status: lifecycle.status,
   init: lifecycle.init, update: lifecycle.update, rollback: lifecycle.rollback, remove: lifecycle.remove, recover: lifecycle.recover,
-  service: lifecycle.service, project: lifecycle.project, report: lifecycle.report, telemetry: lifecycle.telemetry,
+  service: lifecycle.service, project: lifecycle.project, report: lifecycle.report, telemetry: lifecycle.telemetry, permissions,
 };
 
 const USAGE = [
@@ -59,6 +62,9 @@ const USAGE = [
   '  project register [path] | unregister [path] | list [--data-dir D]',
   '  report <task-dir>                         audit report of a task in the current repository',
   '  telemetry setup|revert|status [--settings F]',
+  '  permissions preview [--remove] | apply --plan-hash H | status | remove [--plan-hash H]',
+  '       [--settings F] [--config-home D] [--home D] [--json]   the owner-reviewed permission profile in the user-level Claude settings',
+  '       (preview shows the exact rules and a plan hash; only apply and remove write)',
   'Exit: 0 ok, 1 refused (nothing changed), 2 usage, 3 not installed, 4 unhealthy, 5 failed and restored, 6 restore failed, 7 unsupported platform.',
 ];
 
@@ -117,9 +123,36 @@ function printText(result, out, err) {
   }
   if ((result.command === 'report' || result.command === 'project') && Array.isArray(result.details?.output)) for (const item of result.details.output) out('  ' + item);
   if (result.command === 'help' && Array.isArray(result.details?.usage)) for (const item of result.details.usage) out(item);
+  if (result.command === 'permissions' && result.details?.permissions) printPermissions(result.details.permissions, out);
   for (const refusal of result.refusals) err(`  refused (${refusal.component}/${refusal.reason}): ${refusal.message}`);
   for (const warning of result.warnings) out(`  warning (${warning.reason}): ${warning.message}`);
   for (const next of result.next) out(`  next: ${next}`);
+}
+
+const PRESENT_LISTED = 10;
+
+/** Text lines of `kordrun permissions` (Kordrun rule strings and the target path only; never foreign settings values). */
+function printPermissions(p, out) {
+  out(`  target: ${p.target}`);
+  if (p.settings) out(`  file: ${p.file_created ? 'created' : p.file_deleted ? 'deleted' : p.settings === 'absent' ? 'absent' : 'existing'}  reformat: ${p.reformat ? 'true' : 'false'}`);
+  for (const item of p.add ?? []) out(`  + ${item.list} ${item.rule}`);
+  // D009: more than PRESENT_LISTED present rules collapse into one count line (153 on a machine that already holds the
+  // profile); a few are listed one per line. --json always lists them.
+  const present = p.present ?? [];
+  if (present.length <= PRESENT_LISTED) {
+    for (const item of present) out(`  = ${item.list} ${item.rule} (already present, ${item.owned ? 'owned' : 'not owned'})`);
+  } else {
+    const owned = present.filter(item => item.owned).length;
+    out(`  = ${present.length} ${present.length === 1 ? 'rule' : 'rules'} already present (${owned} owned, ${present.length - owned} not owned; --json lists them)`);
+  }
+  for (const item of p.remove ?? []) out(`  - ${item.list} ${item.rule} (owned${p.operation === 'remove' ? '' : ', no longer in profile'})`);
+  for (const item of p.drifted ?? []) out(`  ! ${item.list} ${item.rule} (owned, ${item.state}; left as it is)`);
+  for (const item of p.conflicts ?? []) out(`  conflict: ${item.list} ${item.rule} vs ${item.found_in} ${item.found_rule}`);
+  if (p.managed) out(`  managed: ${p.managed.status}${p.managed.rules_only ? ' (rules only)' : ''}`);
+  for (const note of p.notes ?? []) out(`  note: ${note}`);
+  if (p.record) out(`  record: ${p.record.state}${p.record.pending ? ' (pending)' : ''}${p.record.profile_outdated ? ' (profile outdated)' : ''}`);
+  for (const item of p.other_records ?? []) out(`  other record: ${item.target ?? '<invalid record>'} (${item.state})`);
+  if (p.plan_hash) out(`  plan-hash: ${p.plan_hash}`);
 }
 
 /** Runs one kordrun command and returns its exit code (deps as described above). */
@@ -158,7 +191,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   if (!HANDLERS[command]) return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: 'Unknown command ' + redact(command) + '. Run kordrun --help.' }], EXIT.USAGE));
   const extra = Object.keys(values).filter(name => name !== 'json' && name !== 'help' && !ACCEPTS[command].includes(name));
   if (extra.length) return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: `kordrun ${command} does not accept --${extra.join(', --')}.` }], EXIT.USAGE));
-  if (!['check', 'service', 'project', 'report', 'telemetry'].includes(command) && args.length) {
+  if (!['check', 'service', 'project', 'report', 'telemetry', 'permissions'].includes(command) && args.length) {
     return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: `kordrun ${command} takes no positional arguments.` }], EXIT.USAGE));
   }
 
@@ -167,7 +200,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   let result;
   try {
     // A manifest that exists but is invalid stops every command that relies on it; version and status still report.
-    if (manifestError && !['version', 'status', 'doctor', 'check', 'project', 'report', 'service'].includes(command)) throw manifestError;
+    // m6: kordrun permissions status and remove still work (remove must stay possible); preview and apply stop.
+    // D013 (6b): preview --remove is exempt exactly as remove is.
+    const manifestExempt = ['version', 'status', 'doctor', 'check', 'project', 'report', 'service'].includes(command)
+      || (command === 'permissions' && (['status', 'remove'].includes(args[0]) || (args[0] === 'preview' && values.remove === true)));
+    if (manifestError && !manifestExempt) throw manifestError;
     const nowMs = typeof deps.now === 'function' ? deps.now : () => (deps.now ?? Date.now());
     const ctx = {
       command, args, flags: values, pkgRoot, env, cwd: deps.cwd ?? process.cwd(), platform: deps.platform ?? process.platform, guard,
@@ -176,7 +213,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     };
     const run = {
       scheduler: deps.scheduler ?? createScheduler({ exec, ...(guard ? { requirePrefix: TEST_PREFIX } : {}) }),
-      probe: deps.probe ?? probeHealth, exec, checkpoint: deps.checkpoint,
+      probe: deps.probe ?? probeHealth, exec, checkpoint: deps.checkpoint, managedRoot: deps.managedRoot, permissionsHooks: deps.permissionsHooks,
     };
     result = await HANDLERS[command](ctx, run);
     if (manifestError && result) result.warnings.push({ reason: manifestError.reason ?? 'release-manifest-invalid', message: manifestError.message });

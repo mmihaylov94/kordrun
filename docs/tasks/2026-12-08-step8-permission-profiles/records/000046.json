@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 46,
+  "recorded_at": "2026-12-08T18:07:43.758Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D022",
+    "outcome": "completed",
+    "result_path": "agents/022-docs-review-fixes-result.md",
+    "runtime_id": "a38bd01cb553969be"
+  },
+  "evidence": {
+    "path": "agents/022-docs-review-fixes-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "a76a3087a1a06ae404243f3f799eb3c4aa66e25db23091aab4b67785e577b666"
+  }
+}

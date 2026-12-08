@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "profile_version": "1",
+  "source": "owner user-level model, task 2026-12-08-step8-permission-profiles evidence/001",
+  "groups": [
+    {
+      "id": "tools",
+      "list": "allow",
+      "reason": "Owner decision U-1: the built-in tools and the listed MCP tools run without approval; deny and ask rules below still apply first.",
+      "rules": [
+        "Bash",
+        "PowerShell",
+        "Read",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Glob",
+        "Grep",
+        "WebFetch",
+        "WebSearch",
+        "Skill",
+        "mcp__claude-in-chrome",
+        "Agent",
+        "SendMessage",
+        "ToolSearch",
+        "TaskStop",
+        "Monitor",
+        "ListMcpResourcesTool",
+        "ReadMcpResourceTool",
+        "ReadMcpResourceDirTool",
+        "mcp__claude-vscode__getDiagnostics"
+      ]
+    },
+    {
+      "id": "remote-shell",
+      "list": "deny",
+      "reason": "Remote shells and remote copies leave the machine; never run them automatically.",
+      "rules": [
+        "Bash(ssh)",
+        "Bash(ssh *)",
+        "PowerShell(ssh)",
+        "PowerShell(ssh *)",
+        "Bash(scp)",
+        "Bash(scp *)",
+        "PowerShell(scp)",
+        "PowerShell(scp *)",
+        "Bash(sftp)",
+        "Bash(sftp *)",
+        "PowerShell(sftp)",
+        "PowerShell(sftp *)",
+        "Bash(rsync)",
+        "Bash(rsync *)",
+        "PowerShell(rsync)",
+        "PowerShell(rsync *)"
+      ]
+    },
+    {
+      "id": "git-history-destruction",
+      "list": "deny",
+      "reason": "Hard resets, forced cleans, force or destructive pushes, reflog and history rewrites and gc pruning destroy work that cannot be recovered (owner decision U-2).",
+      "rules": [
+        "Bash(git reset --hard*)",
+        "Bash(git * reset --hard*)",
+        "PowerShell(git reset --hard*)",
+        "PowerShell(git * reset --hard*)",
+        "Bash(git clean -*f*)",
+        "Bash(git * clean -*f*)",
+        "PowerShell(git clean -*f*)",
+        "PowerShell(git * clean -*f*)",
+        "Bash(git push -f*)",
+        "Bash(git push * -f*)",
+        "Bash(git push *--force*)",
+        "Bash(git push * +*)",
+        "Bash(git push *--delete*)",
+        "Bash(git push * -d *)",
+        "Bash(git push * :*)",
+        "Bash(git push *--mirror*)",
+        "Bash(git push *--prune*)",
+        "Bash(git * push *--force*)",
+        "Bash(git * push * -f*)",
+        "PowerShell(git push -f*)",
+        "PowerShell(git push * -f*)",
+        "PowerShell(git push *--force*)",
+        "PowerShell(git push * +*)",
+        "PowerShell(git push *--delete*)",
+        "PowerShell(git push * -d *)",
+        "PowerShell(git push * :*)",
+        "PowerShell(git push *--mirror*)",
+        "PowerShell(git push *--prune*)",
+        "PowerShell(git * push *--force*)",
+        "PowerShell(git * push * -f*)",
+        "Bash(git reflog expire*)",
+        "Bash(git reflog delete*)",
+        "Bash(git filter-branch*)",
+        "Bash(git filter-repo*)",
+        "Bash(git gc --prune=now*)",
+        "PowerShell(git reflog expire*)",
+        "PowerShell(git reflog delete*)",
+        "PowerShell(git filter-branch*)",
+        "PowerShell(git filter-repo*)",
+        "PowerShell(git gc --prune=now*)"
+      ]
+    },
+    {
+      "id": "root-home-rm",
+      "list": "deny",
+      "reason": "Recursive deletion of the file system root, a drive, the home folder or the current or parent folder.",
+      "rules": [
+        "Bash(rm -rf /)",
+        "Bash(rm -rf / *)",
+        "Bash(rm -rf ~)",
+        "Bash(rm -rf ~/)",
+        "Bash(rm -rf ~ *)",
+        "Bash(rm -rf $HOME*)",
+        "Bash(rm -rf /c)",
+        "Bash(rm -rf /c/)",
+        "Bash(rm -rf C:)",
+        "Bash(rm -rf C:/)",
+        "Bash(rm -rf .)",
+        "Bash(rm -rf ..)",
+        "Bash(rm -rf --no-preserve-root*)",
+        "PowerShell(Remove-Item C:\\ *)",
+        "PowerShell(Remove-Item C:/ *)",
+        "PowerShell(Remove-Item ~ *)",
+        "PowerShell(Remove-Item $HOME *)",
+        "PowerShell(Remove-Item $env:USERPROFILE *)"
+      ]
+    },
+    {
+      "id": "disk",
+      "list": "deny",
+      "reason": "Formatting, wiping and partitioning disks.",
+      "rules": [
+        "Bash(mkfs*)",
+        "Bash(dd *of=*)",
+        "Bash(shred *)",
+        "Bash(format *)",
+        "Bash(diskpart*)",
+        "Bash(cipher /w*)",
+        "PowerShell(format *)",
+        "PowerShell(diskpart*)",
+        "PowerShell(cipher /w*)",
+        "PowerShell(Format-Volume*)",
+        "PowerShell(Clear-Disk*)",
+        "PowerShell(Initialize-Disk*)",
+        "PowerShell(Remove-Partition*)"
+      ]
+    },
+    {
+      "id": "publication",
+      "list": "deny",
+      "reason": "Package publication and repository deletion stay outside automatic approval.",
+      "rules": [
+        "Bash(npm publish*)",
+        "PowerShell(npm publish*)",
+        "Bash(npm unpublish*)",
+        "PowerShell(npm unpublish*)",
+        "Bash(gh repo delete*)",
+        "PowerShell(gh repo delete*)"
+      ]
+    },
+    {
+      "id": "recursive-delete",
+      "list": "ask",
+      "reason": "Recursive deletion asks first.",
+      "rules": [
+        "Bash(rm -r*)",
+        "Bash(rm -fr*)",
+        "Bash(rm -R*)",
+        "Bash(rm * -r*)",
+        "Bash(rmdir /s*)",
+        "PowerShell(Remove-Item *-Recurse*)",
+        "PowerShell(rm *-r*)",
+        "PowerShell(rmdir /s*)"
+      ]
+    },
+    {
+      "id": "git-discard",
+      "list": "ask",
+      "reason": "Commands that discard uncommitted changes, stashes, branches or worktrees ask first.",
+      "rules": [
+        "Bash(git checkout -- *)",
+        "Bash(git checkout .)",
+        "Bash(git checkout -f*)",
+        "Bash(git restore *)",
+        "Bash(git switch -f*)",
+        "Bash(git switch --discard-changes*)",
+        "Bash(git stash drop*)",
+        "Bash(git stash clear*)",
+        "Bash(git branch -D *)",
+        "Bash(git worktree remove --force*)",
+        "PowerShell(git checkout -- *)",
+        "PowerShell(git checkout .)",
+        "PowerShell(git checkout -f*)",
+        "PowerShell(git restore *)",
+        "PowerShell(git switch -f*)",
+        "PowerShell(git switch --discard-changes*)",
+        "PowerShell(git stash drop*)",
+        "PowerShell(git stash clear*)",
+        "PowerShell(git branch -D *)",
+        "PowerShell(git worktree remove --force*)"
+      ]
+    },
+    {
+      "id": "gh-deletion",
+      "list": "ask",
+      "reason": "Deleting GitHub releases, issues or other resources through the API asks first.",
+      "rules": [
+        "Bash(gh release delete*)",
+        "Bash(gh issue delete*)",
+        "Bash(gh api *-X DELETE*)",
+        "Bash(gh api *--method DELETE*)",
+        "PowerShell(gh release delete*)",
+        "PowerShell(gh issue delete*)",
+        "PowerShell(gh api *-X DELETE*)",
+        "PowerShell(gh api *--method DELETE*)"
+      ]
+    },
+    {
+      "id": "registry-deletion",
+      "list": "ask",
+      "reason": "Deleting Windows registry keys or values asks first.",
+      "rules": [
+        "Bash(reg delete*)",
+        "PowerShell(reg delete*)",
+        "PowerShell(Remove-ItemProperty*)"
+      ]
+    }
+  ]
+}

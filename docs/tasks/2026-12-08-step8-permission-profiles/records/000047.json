@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 47,
+  "recorded_at": "2026-12-08T18:07:47.024Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D023",
+    "worker_id": "W-docs",
+    "mode": "resume",
+    "role": "kordrun:docs-updater",
+    "runtime_id": "a38bd01cb553969be",
+    "profile": null,
+    "phase": "docs",
+    "group": "G17",
+    "dependencies": [
+      "D022"
+    ],
+    "ownership": [
+      "docs/USER_WORKFLOWS.md"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/023-docs-locked-row-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/023-docs-locked-row-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "311265d03ea9a10da9f95e70472388c5de3f25239c4575a4165311743bd46814"
+  }
+}
