@@ -261,10 +261,6 @@ export function realDefaultRoots({ env = process.env, platform = process.platfor
   return [...roots];
 }
 
-/**
- * True when `path` equals one of realDefaultRoots(options) or lies inside one (filesystem comparison form, so a
- * differently cased or trailing-separator spelling on Windows still matches). Options as realDefaultRoots.
- */
 /** True when `path` equals `parent` or lies inside it (machinePathKey form; links resolved where possible). */
 export function pathWithin(path, parent, platform = process.platform) {
   if (!set(path) || !set(parent)) return false;
@@ -274,6 +270,10 @@ export function pathWithin(path, parent, platform = process.platform) {
   return target === base || target.startsWith(base.endsWith(separator) ? base : base + separator);
 }
 
+/**
+ * True when `path` equals one of realDefaultRoots(options) or lies inside one (filesystem comparison form, so a
+ * differently cased or trailing-separator spelling on Windows still matches). Options as realDefaultRoots.
+ */
 export function insideRealDefault(path, options = {}) {
   if (!set(path)) return false;
   const platform = options.platform ?? process.platform;

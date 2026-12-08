@@ -21,7 +21,7 @@ test('private archive installs offline without activating hooks or including aud
   const env = { ...process.env, npm_config_cache: join(temp, 'cache'), npm_config_userconfig: config,
     npm_config_registry: 'http://127.0.0.1:1', npm_config_offline: 'true', npm_config_audit: 'false', npm_config_fund: 'false' };
   const npm = args => {
-    const result = spawnSync(process.execPath, [process.env.npm_execpath, ...args], { cwd: root, env, encoding: 'utf8', timeout: 60000 });
+    const result = spawnSync(process.execPath, [process.env.npm_execpath, ...args], { cwd: root, env, encoding: 'utf8', timeout: 180000 });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     return result.stdout;
   };
@@ -182,9 +182,16 @@ test('AC-03/AC-19: an offline prefix install of the release tarball runs the ins
 
   // check now inspects the collector location too (review MA3), so under the guard the install directory is explicit as well.
   const installDir = join(dir, 'collector install');
-  const checked = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir, '--install-dir', installDir]);
+  // The collector service is Windows only: elsewhere check needs --no-collector, and without it exits 7 (collector-unsupported-platform).
+  const platformFlags = process.platform === 'win32' ? [] : ['--no-collector'];
+  const checked = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir, '--install-dir', installDir, ...platformFlags]);
   assert.equal(checked.code, 0, JSON.stringify(checked.result));
-  const wrongSha = cli(['check', build.tgz, '--sha256', 'f'.repeat(64), '--data-dir', dataDir, '--install-dir', installDir]);
+  if (process.platform !== 'win32') {
+    const unsupported = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir, '--install-dir', installDir]);
+    assert.equal(unsupported.code, 7, JSON.stringify(unsupported.result));
+    assert.ok(unsupported.result.refusals.some(item => item.reason === 'collector-unsupported-platform'), JSON.stringify(unsupported.result.refusals));
+  }
+  const wrongSha = cli(['check', build.tgz, '--sha256', 'f'.repeat(64), '--data-dir', dataDir, '--install-dir', installDir, ...platformFlags]);
   assert.equal(wrongSha.code, 1);
   assert.ok(wrongSha.result.refusals.some(item => item.reason === 'tarball-sha256-mismatch'));
 

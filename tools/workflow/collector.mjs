@@ -799,17 +799,31 @@ async function restoreFromMarker(installDir, record, deps) {
     scheduler.run(previous.task_name);
     const health = await waitHealthy(previous, probe, restoreWaitMs, { requireService });
     if (!health) return failure('restore-unhealthy', `The restored collector ${previous.version} did not report healthy within ${Math.round(restoreWaitMs / 1000)} s.`);
-    // 9. Clean up.
-    removeTree(failed);
-    rmSync(marker, { force: true });
+    // 9. Clean up (review n1: the previous collector is healthy, so a failed cleanup only warns).
+    try { removeTree(failed); } catch (error) { warn('The previous collector runs again, but app.failed could not be removed (' + messageOf(error) + '); it is harmless and is replaced by the next switch.'); }
+    try { rmSync(marker, { force: true }); } catch (error) {
+      warn('The previous collector runs again, but ' + SWITCH_MARKER + ' could not be removed (' + messageOf(error) + '); delete it by hand before the next install or recover.');
+    }
     return { healthy: true, version: previous.version, instance_id: health.instance_id ?? null, started_at: health.started_at ?? null };
   } catch (error) {
     return failure('restore-error', 'The restore stopped: ' + messageOf(error) + '.');
   }
 }
 
+/** The manual step for a switch marker path that is not a regular file (review n1, D029). */
+export const MARKER_NOT_FILE_STEP = 'Inspect ' + SWITCH_MARKER + ' in the collector install directory (it is a folder or a link), remove it by hand, check that app/ and install.json name the same version, then run the command again.';
+
+/** True when `<installDir>/install.previous.json` exists but is not a regular file (a folder or a link). Read-only. */
+export function switchMarkerNotFile(installDir) {
+  try { return !lstatSync(join(resolve(installDir), SWITCH_MARKER)).isFile(); } catch { return false; }
+}
+
 /** The switch marker of `installDir`: null when absent, { invalid: true } when unusable, else the record. */
 function readSwitchMarker(installDir) {
+  // Review n1: a marker path that is not a regular file (a folder, a link) is reported, never read or restored from.
+  let stat = null;
+  try { stat = lstatSync(join(installDir, SWITCH_MARKER)); } catch { /* absent or unreadable: readSmallJson decides */ }
+  if (stat && !stat.isFile()) return { invalid: true, notFile: true };
   const record = readSmallJson(join(installDir, SWITCH_MARKER), 256 * 1024);
   if (record === null) return null;
   if (record.invalid || record.kind !== 'kordrun-collector-switch' || record.schema_version !== 1 || !record.previous ||
@@ -821,7 +835,8 @@ function readSwitchMarker(installDir) {
  * Restores an interrupted collector switch (a crash between the marker write and the cleanup) from
  * `<installDir>/install.previous.json`, with the R2 D2 restore order. deps: { scheduler, probe, exec, platform, now, warn,
  * restoreWaitMs (default RESTORE_WAIT_MS), stopWaitMs }. Returns { code, outcome: 'none'|'restored'|'restore-failed', version, healthy, instance_id,
- * started_at, reason?, message? }; 'none' when there is no marker. A failed restore keeps the marker.
+ * started_at, reason?, message? }; 'none' when there is no marker. A failed restore keeps the marker. A marker path that is not a
+ * regular file is refused before any change: code 1, outcome 'refused', reason marker-not-file.
  */
 export async function restoreInterruptedSwitch(installDir, deps = {}) {
   const resolved = {
@@ -833,6 +848,10 @@ export async function restoreInterruptedSwitch(installDir, deps = {}) {
   const record = readSwitchMarker(dir);
   const base = { code: EXIT.OK, outcome: 'none', version: null, healthy: false, instance_id: null, started_at: null, reason: null, message: null };
   if (record === null) return base;
+  if (record.notFile) {
+    // Refused before any change, with the manual step (review n1, D029: exit 1, not a failed restore).
+    return { ...base, code: EXIT.ERROR, outcome: 'refused', reason: 'marker-not-file', message: SWITCH_MARKER + ' in the collector install directory is not a regular file (a folder or a link), so it cannot be a switch record; nothing was changed. ' + MARKER_NOT_FILE_STEP };
+  }
   if (record.invalid) {
     return { ...base, code: 6, outcome: 'restore-failed', reason: 'marker-invalid', message: SWITCH_MARKER + ' is not a valid switch record; restore the previous install manually.' };
   }
@@ -858,6 +877,11 @@ export async function ensureCollectorRunning(installDir, deps = {}) {
     scheduler.enable(config.task_name);
     scheduler.run(config.task_name);
     health = await waitHealthy(config, probe, waitMs, { requireService });
+  } else if (health) {
+    // Review n2: a collector that answers while its own task is disabled (a switch or stop interrupted after the disable)
+    // would not start again after a reboot: enable the task, without running it a second time.
+    const info = scheduler.query(config.task_name);
+    if (info.exists && info.enabled === false && mentions(info.actionCommand, resolve(installDir))) scheduler.enable(config.task_name);
   }
   return { installed: true, healthy: Boolean(health), version: config.version, instance_id: health?.instance_id ?? null, started_at: health?.started_at ?? null };
 }
@@ -921,6 +945,7 @@ export async function installCollector(opts, deps = {}) {
   // An interrupted earlier switch is restored before anything else changes.
   if (existsSync(join(installDir, SWITCH_MARKER))) {
     const restored = await restoreInterruptedSwitch(installDir, { scheduler, probe, exec, platform, now, warn, restoreWaitMs, stopWaitMs });
+    if (restored.outcome === 'refused') return refuse(restored.reason, restored.message); // marker-not-file: nothing changed, code 1
     if (restored.outcome !== 'restored') {
       const message = 'An interrupted collector switch could not be restored (' + (restored.message ?? restored.reason) + '); nothing else was changed. ' +
         'Manual recovery: stop the task, put app.old back as app, copy ' + SWITCH_MARKER + ' "previous" into install.json, then start.';
@@ -1119,7 +1144,9 @@ export async function status(opts, deps = {}) {
           ? 'Installed collector files are missing from app/; the collector refuses to start (version-mismatch). Reinstall it.'
           : 'The installed app/ files were changed since install (version ' + report.app_version + ' instead of ' + config.version + '); the collector refuses to start (version-mismatch). Reinstall it.');
       }
-      report.interrupted_switch = existsSync(join(opts.installDir, SWITCH_MARKER));
+      report.marker_not_file = switchMarkerNotFile(opts.installDir);
+      report.interrupted_switch = existsSync(join(opts.installDir, SWITCH_MARKER)) && !report.marker_not_file;
+      if (report.marker_not_file) report.notes.push(SWITCH_MARKER + ' is not a regular file (a folder or a link). ' + MARKER_NOT_FILE_STEP);
       if (report.interrupted_switch) report.notes.push('An interrupted collector switch was found (' + SWITCH_MARKER + '); run kordrun recover or reinstall.');
     }
     const mismatch = hookMismatch(config.data_dir, deps.env ?? process.env);
@@ -1414,9 +1441,13 @@ const APP_COPIES = new Set(['app', 'app.new', 'app.old', 'app.failed']);
  * a `protect` path such as the Kordrun home or the Claude directory, or a folder that holds one of PROTECTED_MARKERS,
  * searched to a bounded depth outside the app copies); null otherwise.
  */
-function installOverlap(installDir, { dataDir = null, protect = [] } = {}) {
-  if (dataDir && pathWithin(dataDir, installDir)) return 'the audit data directory';
-  for (const path of protect) if (path && pathWithin(path, installDir)) return 'a protected Kordrun or Claude location';
+function installOverlap(installDir, { dataDir = null, protect = [], around = [] } = {}) {
+  // Review B1: the data directory and the `around` paths (the Claude directory) are checked in both directions; a
+  // `protect` path (the Kordrun home and its own entries) only when the install directory equals or contains it, so an
+  // install directory inside the home (the default Windows layout) stays removable.
+  if (dataDir && (pathWithin(dataDir, installDir) || pathWithin(installDir, dataDir))) return 'the audit data directory';
+  for (const path of around) if (path && (pathWithin(path, installDir) || pathWithin(installDir, path))) return 'a protected Claude location';
+  for (const path of protect) if (path && pathWithin(path, installDir)) return 'a protected Kordrun location';
   let budget = 2000;
   const walk = (dir, depth) => {
     let entries;
@@ -1441,7 +1472,8 @@ function installOverlap(installDir, { dataDir = null, protect = [] } = {}) {
  * install directory, stops the installed instance (verified), removes those tasks, reverts only the telemetry keys the
  * setup record says Kordrun wrote, and removes the install directory when it looks like a collector install.
  * opts: { installDir, installed (install.json record or null), candidates (task names to consider), dataDir|null,
- * protect? (paths that must survive, e.g. the Kordrun home and the Claude directory) }.
+ * protect? (paths that must survive and may not lie inside the install directory: the Kordrun home and its entries),
+ * around? (paths checked in both directions, e.g. the Claude directory; the data directory always is) }.
  * deps: { scheduler (win32), platform, probe, exec, out, err, stopWaitMs }.
  * Returns { code, reason, message, removed_tasks, telemetry_reverted (removed key names, or null without a record),
  * install_removed }. A failed stop returns code 1 with reason collector-stop-failed: tasks disabled, nothing removed.
@@ -1456,7 +1488,7 @@ export async function uninstallCollector(opts, deps = {}) {
   // Review MA2: never a recursive delete that would take data, a Kordrun home or a Claude directory with it. Checked
   // before anything changes, so the refusal leaves tasks, telemetry and files as they are.
   const overlap = existsSync(installDir) && (existsSync(join(installDir, 'install.json')) || existsSync(join(installDir, 'app')))
-    ? installOverlap(installDir, { dataDir: opts.dataDir ?? config?.data_dir ?? null, protect: opts.protect ?? [] }) : null;
+    ? installOverlap(installDir, { dataDir: opts.dataDir ?? config?.data_dir ?? null, protect: opts.protect ?? [], around: opts.around ?? [] }) : null;
   if (overlap) {
     const message = 'The collector install directory was not removed because ' + overlap + ' lies inside it; nothing was changed. Remove the collector task and files (app/, install.json) yourself.';
     err(message);

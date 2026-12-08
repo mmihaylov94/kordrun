@@ -693,13 +693,16 @@ export function createExecStub({ dir, installDir, onKill } = {}) {
  * HOME and USERPROFILE are redirected, a free port and a DayflowTest- task base name. `t.after` stops every process and
  * removes the directory.
  */
-export async function createWorld(t, { port } = {}) {
+/** `layout: 'default'` is the default Windows shape: install directory `<home>/collector` and data directory `<home>/agent-audit`, both inside the home
+ * (the scheduler, the environment and the init arguments are all bound to those paths). */
+export async function createWorld(t, { port, layout } = {}) {
   const dir = mkdtempSync(join(REAL_TMP, 'kordrun-s7-world-'));
   const world = {
     dir, home: join(dir, 'kordrun-home'), configHome: join(dir, 'claude-config'), installDir: join(dir, 'collector-install'), dataDir: join(dir, 'audit-data'),
     profile: join(dir, 'profile'), local: join(dir, 'profile', 'local'), roaming: join(dir, 'profile', 'roaming'), stateDir: join(dir, 'fixture-state'),
     port: port ?? await freePort(), taskBase: TEST_PREFIX + randomUUID().slice(0, 8), children: 0,
   };
+  if (layout === 'default') { world.installDir = join(world.home, 'collector'); world.dataDir = join(world.home, 'agent-audit'); }
   world.settings = join(world.configHome, 'settings.json');
   for (const path of [world.local, world.roaming, world.stateDir]) mkdirSync(path, { recursive: true });
   writeFileSync(join(world.profile, '.gitconfig'), '[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[init]\n\tdefaultBranch = main\n');

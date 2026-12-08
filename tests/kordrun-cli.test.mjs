@@ -414,7 +414,7 @@ test('AC-14: rollback T2 to T1 restores the plugin and the collector, keeps T2 f
   assert.equal(readJson(join(pluginDir(world), 'kordrun-install.json')).source_hash, t1Manifest.plugin.source_hash);
   assert.equal(world.installJson().version, t1Manifest.collector.version);
   await waitFor(async () => (await world.health())?.collector_version === t1Manifest.collector.version, { what: 'the T1 collector' });
-  const command = back.result.next.find(line => /^npm install -g --offline /.test(line));
+  const command = back.result.next.find(line => /^npm install -g --offline --ignore-scripts "/.test(line));
   assert.ok(command, JSON.stringify(back.result.next));
   assert.ok(command.includes(join(world.home, 'releases', t1Manifest.version)), command);
   assert.equal(world.stateFile().current, t1Manifest.version);

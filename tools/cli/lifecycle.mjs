@@ -11,11 +11,11 @@ import { KordrunError, fromPluginError } from './errors.mjs';
 import { COMPAT, checkCompatibility } from './compat.mjs';
 import { deleteRelease, listReleases, readRelease, stageRelease, verifyPackage } from './release.mjs';
 import { checkTarball } from './tar.mjs';
-import { LOCK_LABEL, deleteState, emptyState, readHomeLock, readState, resolveHome, withHomeLock, writeState } from './state.mjs';
+import { LOCK_FILE, LOCK_LABEL, STATE_FILE, deleteState, emptyState, readHomeLock, readState, resolveHome, withHomeLock, writeState } from './state.mjs';
 import { installPlugin, removePlugin, replacePlugin, restorePlugin, verifyPlugin } from '../../scripts/plugin-package.mjs';
 import {
   SWITCH_MARKER, dataDirId, ensureCollectorRunning, hookDataDir, installCollector, main as collectorMain, mentionsPath, probeHealth,
-  readInstall, restoreInterruptedSwitch, restoreWaitOf, status as collectorStatus, uninstallCollector,
+  MARKER_NOT_FILE_STEP, readInstall, restoreInterruptedSwitch, restoreWaitOf, switchMarkerNotFile, status as collectorStatus, uninstallCollector,
 } from '../workflow/collector.mjs';
 import { LEGACY_TASK_NAMES, TEST_PREFIX, candidateTaskNames } from '../workflow/collector-windows.mjs';
 import { pathKey } from '../workflow/audit-store.mjs';
@@ -77,6 +77,7 @@ export function exitForReason(reason) {
 /** A promise rejection handler that turns refusals (a list, a KordrunError or a plugin error) into the result. */
 function settle(result) {
   return error => {
+    if (Array.isArray(error?.next)) for (const step of error.next) if (!result.next.includes(step)) result.next.push(step);
     if (Array.isArray(error?.refusals)) return refuse(result, error.refusals);
     const refusal = refusalOf(error);
     if (refusal) return refuse(result, [refusal], exitForReason(refusal.reason));
@@ -379,7 +380,10 @@ function prune(home, state, result) {
   }
 }
 
-/** `npm install -g --offline [--prefix <cli prefix>] "<tgz>"` for the CLI rollback (R2 D4). */
+/**
+ * `npm install -g --offline --ignore-scripts [--prefix <cli prefix>] "<tgz>"` for the CLI rollback (R2 D4). Decision 007 D3:
+ * --ignore-scripts, because a tampered tarball's lifecycle scripts would run before kordrun can verify it.
+ */
 function cliInstallCommand(ctx, tarball) {
   const pkg = resolve(ctx.pkgRoot);
   const parent = dirname(pkg);
@@ -390,7 +394,7 @@ function cliInstallCommand(ctx, tarball) {
   }
   const global = ctx.env.npm_config_prefix;
   const show = prefix && !(set(global) && sameDir(global, prefix));
-  return 'npm install -g --offline ' + (show ? '--prefix "' + prefix + '" ' : '') + '"' + tarball + '"';
+  return 'npm install -g --offline --ignore-scripts ' + (show ? '--prefix "' + prefix + '" ' : '') + '"' + tarball + '"';
 }
 
 function cliRollbackNext(ctx, home, state, version, result) {
@@ -480,6 +484,7 @@ function recoveryPreflight(ctx, home, result) {
     guardTask(ctx, names);
   }
   result.active = activeOf(state);
+  refuseMarker(ctx, state.collector?.install_dir);
   const refusals = compatRefusals(ctx, ctx.manifest.compat, state, state.collector?.data_dir ?? null, state.collector?.install_dir ?? null);
   if (refusals.length) throw Object.assign(new Error('refused'), { refusals });
   return state;
@@ -546,16 +551,42 @@ function initPlan(ctx, home) {
 }
 
 /**
- * Review MA2: the collector install directory may neither equal, contain nor lie inside the Kordrun home, the audit
- * data directory or the Claude directory (`remove` deletes it recursively). A data directory inside the home stays allowed.
+ * D029: a switch marker path that is not a regular file is refused in every read-only preflight (exit 1, nothing changed,
+ * the manual step as `next`). Returns the refusal or null.
+ */
+function markerRefusal(ctx, installDir) {
+  if (!set(installDir) || ctx.platform !== 'win32' || !switchMarkerNotFile(installDir)) return null;
+  return { component: 'collector', reason: 'marker-not-file', message: 'install.previous.json in the collector install directory is not a regular file (a folder or a link), so no switch can be recorded or restored; nothing changed.' };
+}
+const refuseMarker = (ctx, installDir) => {
+  const refusal = markerRefusal(ctx, installDir);
+  if (refusal) throw Object.assign(new Error('refused'), { refusals: [refusal], next: [MARKER_NOT_FILE_STEP] });
+};
+
+/** The Kordrun home's own entries, which a collector install directory may neither be nor contain (review B1). */
+const homeEntries = home => [join(home, STATE_FILE), join(home, LOCK_FILE), join(home, 'releases')];
+
+/**
+ * Review MA2, amended by B1 (decision 007): `remove` deletes the collector install directory recursively, so it may not
+ * take a protected location with it.
+ * - Kordrun home: the install directory may not equal or contain the home, nor equal or contain the home's own entries
+ *   (installation.json, kordrun.lock, releases/; inside releases/ is refused too, the release store is pruned). An install
+ *   directory inside the home is allowed: the default Windows layout is <home>\collector.
+ * - Audit data directory and Claude directory: refused in both directions (equal, inside or containing).
+ * A data directory inside the home stays allowed.
  */
 function overlapRefusals(ctx, home, configHome, installDir, dataDir) {
   const refusals = [];
-  for (const [path, label] of [[home, 'the Kordrun home'], [dataDir, 'the audit data directory'], [configHome, 'the Claude configuration directory']]) {
-    if (set(path) && set(installDir) && (pathWithin(installDir, path, process.platform) || pathWithin(path, installDir, process.platform))) {
-      refusals.push({ component: 'collector', reason: 'collector-location-overlap', message: 'The collector install directory overlaps ' + label
-        + ' (equal, inside or containing it); kordrun remove deletes the install directory, so choose a separate --install-dir. Nothing changed.' });
-    }
+  if (!set(installDir)) return refusals;
+  const within = (a, b) => set(a) && set(b) && pathWithin(a, b, process.platform);
+  const add = (label, how) => refusals.push({ component: 'collector', reason: 'collector-location-overlap', message: 'The collector install directory ' + how + ' ' + label
+    + '; kordrun remove deletes the install directory, so choose a separate --install-dir. Nothing changed.' });
+  if (set(home)) {
+    if (within(home, installDir)) add('the Kordrun home', 'is or contains');
+    else if (homeEntries(home).some(entry => within(entry, installDir)) || within(installDir, join(home, 'releases'))) add('an entry of the Kordrun home (installation.json, kordrun.lock or releases)', 'is, contains or lies inside');
+  }
+  for (const [path, label] of [[dataDir, 'the audit data directory'], [configHome, 'the Claude configuration directory']]) {
+    if (within(installDir, path) || within(path, installDir)) add(label, 'overlaps (equal, inside or containing)');
   }
   return refusals;
 }
@@ -574,6 +605,7 @@ async function initPreflight(ctx, deps, home, result) {
   verifyPackage(ctx.pkgRoot, { rebuildPlugin: false });
   checkOwnTarball(ctx);
   const plan = initPlan(ctx, home);
+  refuseMarker(ctx, plan.loc?.installDir);
   const refusals = compatRefusals(ctx, ctx.manifest.compat, plan.state, plan.loc?.dataDir ?? null, plan.loc?.installDir ?? null);
   if (plan.loc) refusals.push(...overlapRefusals(ctx, home, plan.configHome.dir, plan.loc.installDir, plan.loc.dataDir));
   const plugin = inspectPlugin(plan.configHome.dir);
@@ -650,8 +682,10 @@ async function initForward(ctx, deps, home, state, release, settingsPath, result
       const message = 'The collector install failed (' + errorText(error) + ')' + (back.healthy ? '; the previous collector ' + versionShown(prevCollector) + ' runs again.' : '.');
       if (!back.healthy) {
         writeState(home, state);
-        result.components.collector = { ...collectorComponent(state, 'restore-failed', prevCollector), healthy: false };
-        result.refusals.push({ component: 'collector', reason: 'collector-install-failed', message: message + ' The interruption is kept; run kordrun recover.' });
+        // Review n3: a first install (no previous collector) is labelled an install failure, never a failed restore;
+        // the exit code stays 6 with the pending record kept for kordrun recover.
+        result.components.collector = { ...collectorComponent(state, prevCollector ? 'restore-failed' : 'install-failed', prevCollector), healthy: false };
+        result.refusals.push({ component: 'collector', reason: 'collector-install-failed', message: message + (prevCollector ? ' The previous collector is not verified running.' : ' No collector was running before.') + ' The interruption is kept; run kordrun recover.' });
         result.next.push('kordrun recover');
         result.recovered = null;
         return finish(result, EXIT.RESTORE_FAILED, 'restore-failed');
@@ -752,6 +786,7 @@ function installedState(home) {
 function switchPreflight(ctx, deps, home, targetManifest) {
   const state = installedState(home);
   guardState(ctx, state);
+  refuseMarker(ctx, state.collector?.install_dir);
   const refusals = compatRefusals(ctx, targetManifest.compat, state, state.collector?.data_dir ?? null, state.collector?.install_dir ?? null);
   const plugin = inspectPlugin(state.config_home);
   const recorded = state.releases[state.current]?.plugin_source_hash ?? null;
@@ -999,7 +1034,7 @@ async function removeForward(ctx, deps, home, state, result) {
     if (ctx.platform === 'win32' || existsSync(state.collector.install_dir)) {
       const removed = await uninstallCollector({
         installDir: state.collector.install_dir, installed: readInstall(state.collector.install_dir), candidates: state.collector.task_candidates, dataDir: state.collector.data_dir,
-        protect: [home, state.config_home],
+        protect: [home, ...homeEntries(home)], around: [state.config_home],
       }, { platform: ctx.platform, probe: deps.probe, exec: deps.exec, scheduler: deps.scheduler, out: sink, err: sink, stopWaitMs: ctx.stopWaitMs });
       if (removed.reason === 'collector-location-overlap') {
         // Nothing was changed by uninstallCollector and the plugin comes after the collector: drop the interruption.
@@ -1171,6 +1206,7 @@ export async function recover(ctx, deps) {
       const state = installedStateOrPending(home);
       guardState(ctx, state);
       result.active = activeOf(state);
+      refuseMarker(ctx, state.collector?.install_dir);
     },
     act: async state => {
       leftoverWarnings(result, state?.config_home);
@@ -1263,6 +1299,8 @@ export async function check(ctx, deps) {
   if (state?.current) {
     // As update: the recorded locations, the candidate's compatibility, the recorded plugin and the managed collector.
     guardState(ctx, state);
+    const marker = markerRefusal(ctx, state.collector?.install_dir);
+    if (marker) { refusals.push(marker); result.next.push(MARKER_NOT_FILE_STEP); }
     if (state.pending) warn(result, 'pending-recovery', 'An interrupted ' + state.pending.action + ' is pending; update and the other changing commands recover it first.');
     if (state.current !== candidate.version && compareVersions(stripRelease(candidate.version), stripRelease(state.current)) < 0) {
       refusals.push({ component: 'state', reason: 'use-rollback', message: 'Release ' + versionShown(candidate.version) + ' is older than the active release ' + versionShown(state.current) + '; its update would be refused (use kordrun rollback).' });
@@ -1296,6 +1334,8 @@ export async function check(ctx, deps) {
           const flags = { ...ctx.flags, ...(skip.tasks ? { 'task-name': TEST_PREFIX + 'check' } : {}), ...(skip.port ? { port: String(65535) } : {}) };
           const loc = collectorLocations({ ...ctx, flags }, state);
           if (skip.tasks || skip.port) warn(result, 'check-partial', 'The ' + [skip.tasks && 'task name', skip.port && 'port'].filter(Boolean).join(' and ') + ' check was skipped under the test guard; pass --task-name and --port to include it.');
+          const marker = markerRefusal(ctx, loc.installDir);
+          if (marker) { refusals.push(marker); result.next.push(MARKER_NOT_FILE_STEP); }
           refusals.push(...compatRefusals(ctx, candidate.compat, state, loc.dataDir, loc.installDir));
           if (home) refusals.push(...overlapRefusals(ctx, home, configHome.dir, loc.installDir, loc.dataDir));
           refusals.push(...await collectorPreflight(ctx, deps, loc, state, skip));
@@ -1365,6 +1405,10 @@ export async function status(ctx, deps) {
       };
       if (report.app_changed) warn(result, 'content-changed', 'The installed collector app/ files changed since install; the collector refuses to start.');
       if (report.interrupted_switch) warn(result, 'interrupted-switch', 'An interrupted collector switch was found; run kordrun recover.');
+      if (report.marker_not_file) {
+        warn(result, 'marker-not-file', 'install.previous.json in the collector install directory is not a regular file (a folder or a link); changing commands refuse until it is removed by hand.');
+        if (!result.next.includes(MARKER_NOT_FILE_STEP)) result.next.push(MARKER_NOT_FILE_STEP);
+      }
       if (!report.healthy) exit = EXIT.UNHEALTHY;
     }
   }
@@ -1385,7 +1429,7 @@ export async function doctor(ctx, deps) {
   }
   const lock = readHomeLock(home);
   if (lock) problem('kordrun-locked', lock.invalid ? `An invalid ${LOCK_LABEL} exists.` : `${LOCK_LABEL} is held by process ${lock.pid}${lock.created_at ? ' since ' + lock.created_at : ''}.`);
-  for (const item of result.warnings) if (['pending-recovery', 'content-changed', 'interrupted-switch', 'plugin-missing', 'plugin-unmanaged-version', 'plugin-invalid', 'metadata-invalid', 'missing-files', 'unowned-files', 'not-managed', 'link-target', 'identity-mismatch'].includes(item.reason)) problems.push(item.reason);
+  for (const item of result.warnings) if (['pending-recovery', 'content-changed', 'interrupted-switch', 'marker-not-file', 'plugin-missing', 'plugin-unmanaged-version', 'plugin-invalid', 'metadata-invalid', 'missing-files', 'unowned-files', 'not-managed', 'link-target', 'identity-mismatch'].includes(item.reason)) problems.push(item.reason);
   result.details = { ...(result.details ?? {}), problems: [...new Set(problems)] };
   if (problems.length) return finish(result, EXIT.REFUSED, 'checked');
   return result;

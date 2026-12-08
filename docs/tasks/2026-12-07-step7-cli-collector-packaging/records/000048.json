@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "sequence": 48,
+  "recorded_at": "2026-12-07T21:37:29.928Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D023",
+    "worker_id": "W-docs",
+    "mode": "resume",
+    "role": "kordrun:docs-updater",
+    "runtime_id": "a38c85bac72a702b0",
+    "profile": null,
+    "phase": "docs",
+    "group": "G9",
+    "dependencies": [
+      "D014",
+      "D022"
+    ],
+    "ownership": [
+      "docs/USER_WORKFLOWS.md",
+      "docs/AGENT_AUDIT.md",
+      "docs/WORKFLOW_PLATFORM_ROADMAP.md",
+      "docs/CONFIG_LOADER.md",
+      "docs/workflow-config/VALIDATION_CASES.md",
+      "tests/fixtures/README.md",
+      "README.md",
+      "AGENTS.md",
+      "CLAUDE.md"
+    ],
+    "snapshot": "a7fa3e9f329610548651a04c177490bca400641c5760fddda4320a44b7ba03df",
+    "prompt_path": "agents/023-docs-apply-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/023-docs-apply-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f6a8e71869fe295a1ceaf73c737a07d29d018a6d30efadf8f0fe3ac9dfa5edb0"
+  }
+}

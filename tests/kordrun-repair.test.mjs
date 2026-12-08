@@ -16,6 +16,11 @@
 //   m6   report --data-dir is a usage error
 //   m7   verify --tarball honors --release-hash
 //   m10  the recovery restore prunes the candidate release
+// Repair round 2 (decision 007):
+//   B1   the install directory may lie inside the home (default layout); equal/containing the home or equal to a home entry stays refused
+//   n1   the MA1 checkpoint tests pin exit 5 and a finished recovery; a marker path that is not a file is refused before any change
+//   n2   a recovery or restore enables the task of a collector that already answers
+//   n3   a thrown first install is exit 6 with collector-install-failed and kordrun recover
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -65,44 +70,34 @@ function assertNoPaths(world, result, label) {
 // MA1: a fault anywhere after the old collector was stopped
 // ---------------------------------------------------------------------------------------------------------------------
 for (const step of ['collector-stopped', 'install-json-replaced', 'collector-started']) {
-  test(`MA1: an exception after ${step} (the collector is already stopped) is a restore or a kept pending record, never "nothing changed" with a dead collector`, { timeout: 400000 }, async t => {
+  test(`MA1/n1: an exception after ${step} (the collector is already stopped) is restored with exit 5, the previous collector runs and nothing is left to recover`, { timeout: 400000 }, async t => {
     const { world, first } = await installed(t);
     const t1Collector = (await manifestOf('base')).collector.version;
     const t2 = await packageRoot('t2');
     const checkpoint = name => { if (name === step) throw new Error('injected fault after ' + name); };
     const run = await runCli(world, t2, updateArgs(world, '4'), { checkpoint, deps: { restoreWaitMs: 25000 } });
-    assert.notEqual(run.code, CLI_EXIT.OK, run.text);
+    // The restore verified the previous collector healthy: exactly exit 5, a finished restore (no pending record, marker or failed copy).
+    assert.equal(run.code, CLI_EXIT.RESTORED, run.text);
+    assert.equal(run.result.outcome, 'restored');
+    assert.ok(!run.result.refusals.some(item => /nothing changed/i.test(item.message)), 'a half-switched collector is not described as unchanged: ' + JSON.stringify(run.result.refusals));
     const state = world.stateFile();
-    if (run.code === CLI_EXIT.RESTORED) {
-      // A restore that verified the previous collector healthy.
-      assert.equal(run.result.outcome, 'restored');
-      assert.equal(state.pending ?? null, null);
-      assert.equal(state.current, first.active.version);
-      await waitFor(async () => (await world.health())?.collector_version === t1Collector, { what: 'the previous collector' });
-    } else {
-      // Anything else must keep the way back: exit 6, the pending record, the marker, and the command to run.
-      assert.equal(run.code, CLI_EXIT.RESTORE_FAILED, 'neither restored nor restore-failed: ' + run.text);
-      assert.equal(run.result.outcome, 'restore-failed');
-      assert.ok(state.pending, 'the pending record is kept');
-      assert.ok(run.result.next.includes('kordrun recover'), JSON.stringify(run.result.next));
-      assert.ok(!run.result.refusals.some(item => /nothing changed/i.test(item.message)), 'a half-switched collector is not described as unchanged: ' + JSON.stringify(run.result.refusals));
-      const recovered = await runCli(world, t2, ['recover', '--home', world.home, '--wait-seconds', WAIT]);
-      assert.equal(recovered.code, CLI_EXIT.OK, recovered.text);
-      await waitFor(async () => (await world.health())?.collector_version, { what: 'a collector after recovery' });
-    }
-    assert.equal(world.stateFile().pending ?? null, null);
-    // Whatever the path: one enabled task, install.json and app of one release, no marker left.
-    assert.equal(world.taskNames().length, 1);
-    assert.equal(world.tasks()[world.taskNames()[0]].enabled, true, 'the task is enabled again');
-    assert.equal(existsSync(join(world.installDir, 'install.previous.json')), false);
-    const health = await world.health();
-    assert.ok(health, 'a collector is running');
-    assert.equal(health.collector_version, world.installJson().version);
+    assert.equal(state.pending ?? null, null);
+    assert.equal(state.current, first.active.version);
+    await assertPreviousHealthy(world, t1Collector);
+    for (const leftover of ['install.previous.json', 'app.failed']) assert.equal(existsSync(join(world.installDir, leftover)), false, leftover + ' is gone');
+    // Recovery has nothing left to do and changes nothing.
+    const snapshot = world.snapshot();
+    world.clearCalls();
+    const recovered = await runCli(world, t2, ['recover', '--home', world.home, '--wait-seconds', WAIT]);
+    assert.equal(recovered.code, CLI_EXIT.OK, recovered.text);
+    assert.equal(recovered.result.recovered ?? null, null, 'nothing to recover');
+    assert.deepEqual(world.snapshot(), snapshot);
+    assert.equal((await world.health()).collector_version, t1Collector);
   });
 }
 
-// The switch window with faults the checkpoints cannot express: a failed scheduler step, a marker that cannot be written and
-// a folder that cannot be cleared. Each ends in exit 5 with the previous collector healthy, or in exit 6 with the pending record.
+// The switch window with faults the checkpoints cannot express: a failed scheduler step and a folder that cannot be cleared. Each test pins its
+// exit: 5 where the restore verified the previous collector healthy, 6 where the restore failed too (pending record kept, kordrun recover).
 async function assertPreviousHealthy(world, version) {
   await waitFor(async () => (await world.health())?.collector_version === version, { what: 'the previous collector' });
   assert.equal(world.installJson().version, version, 'install.json is the previous one');
@@ -144,24 +139,29 @@ test('MA1: a switch fault and a failing restore end in exit 6 with the pending r
   assert.equal(existsSync(join(world.installDir, 'install.previous.json')), false, 'no marker is left');
 });
 
-test('MA1: a marker that cannot be written (a folder in its place) is restored or kept, never a dead collector without a way back', { timeout: 400000 }, async t => {
+test('MA1/n1: a switch marker path that is not a regular file is refused before any change, with the collector running and a way forward', { timeout: 400000 }, async t => {
   const { world } = await installed(t);
   const previous = (await manifestOf('base')).collector.version;
   const t2 = await packageRoot('t2');
-  const checkpoint = name => { if (name === 'collector-stopped') mkdirSync(join(world.installDir, 'install.previous.json')); };
-  const run = await runCli(world, t2, updateArgs(world, '4'), { checkpoint, deps: { restoreWaitMs: 25000 } });
-  assert.ok([CLI_EXIT.RESTORED, CLI_EXIT.RESTORE_FAILED].includes(run.code), 'exit 5 or 6: ' + run.text);
-  t.diagnostic('marker-write fault ended in exit ' + run.code);
-  if (run.code === CLI_EXIT.RESTORED) {
-    assert.equal(world.stateFile().pending ?? null, null);
-  } else {
-    assert.ok(world.stateFile().pending, 'the pending record is kept');
-    assert.ok(run.result.next.includes('kordrun recover'), JSON.stringify(run.result.next));
-  }
-  // The previous collector runs again in both cases: the restore uses the in-memory record, not the marker file.
+  const marker = join(world.installDir, 'install.previous.json');
+  mkdirSync(marker);
+  const before = world.snapshot();
+  world.clearCalls();
+  const run = await runCli(world, t2, updateArgs(world, '4'));
+  assertRefused(run, 'marker-not-file'); // exit 1, outcome refused (decision 007, D029)
+  assert.equal(run.result.outcome, 'refused');
+  assert.ok(run.result.refusals.every(item => item.message.length > 0));
+  // Before any change: no scheduler change (nothing was disabled or stopped), no file changed, the collector keeps running.
+  assert.deepEqual(world.snapshot(), before);
+  noScheduling(world);
+  assert.equal(world.stateFile().pending ?? null, null);
   await assertPreviousHealthy(world, previous);
-  assert.equal(world.installJson().version, previous);
-  assert.equal(readdirSync(world.installDir).includes('app.failed'), false, 'no failed copy is left');
+  assert.equal(existsSync(marker), true, 'the foreign folder was not touched');
+  // With the folder gone the same update works.
+  rmSync(marker, { recursive: true });
+  const again = await runCli(world, t2, updateArgs(world));
+  assert.equal(again.code, CLI_EXIT.OK, again.text);
+  assert.equal(again.result.outcome, 'upgraded');
 });
 
 test('MA1: a folder that cannot be cleared after the stop (EBUSY on app.old) is restored with exit 5', { timeout: 400000, skip: process.platform !== 'win32' && 'a process cwd locks a folder only on Windows' }, async t => {
@@ -210,32 +210,60 @@ test('MA1: an exception in the first collector install (initForward) after the p
   assert.equal(world.stateFile().pending ?? null, null);
 });
 
-test('MA1: an exception inside the first collector install after the plugin was installed keeps the way to finish (pending or recorded state), and kordrun recover or init completes it', { timeout: 400000 }, async t => {
+test('MA1/n3: an exception after install.json was written in the first collector install is exit 6 with kordrun recover, and recover finishes init', { timeout: 400000 }, async t => {
   const world = await createWorld(t);
   const base = await packageRoot('base');
   const checkpoint = name => { if (name === 'install-json-replaced') throw new Error('injected fault after ' + name); };
   const run = await runCli(world, base, world.initArgs(), { checkpoint });
-  assert.notEqual(run.code, CLI_EXIT.OK, run.text);
-  assert.ok([CLI_EXIT.UNHEALTHY, CLI_EXIT.RESTORE_FAILED].includes(run.code), 'exit 4 (finish with init) or 6 (recover): ' + run.text);
+  assert.equal(run.code, CLI_EXIT.RESTORE_FAILED, run.text);
   assert.equal(world.hasState(), true, 'the installation record exists');
-  assert.ok(run.result.next.some(line => /^kordrun (init|recover)$/.test(line)), JSON.stringify(run.result.next));
-  const again = await runCli(world, base, run.result.next.includes('kordrun recover') ? ['recover', '--home', world.home, '--wait-seconds', WAIT] : world.initArgs());
+  assert.ok(world.stateFile().pending, 'the pending record is kept');
+  assert.deepEqual(run.result.next, ['kordrun recover']);
+  assert.ok(run.result.refusals.some(item => item.reason === 'collector-install-failed'), JSON.stringify(run.result.refusals));
+  assert.equal(run.result.components.collector.state, 'install-failed');
+  const again = await runCli(world, base, ['recover', '--home', world.home, '--wait-seconds', WAIT]);
   assert.equal(again.code, CLI_EXIT.OK, again.text);
   const health = await waitFor(() => world.health(), { what: 'the collector' });
   assert.equal(health.collector_version, (await manifestOf('base')).collector.version);
   assert.equal(world.stateFile().pending ?? null, null);
+  assert.equal(world.tasks()[world.taskNames()[0]].enabled, true);
+});
+
+// n2: the switch disabled the task and then a thrown error (here: the probe of the stop) left the OLD collector alive and healthy. The
+// verification that follows must enable the task of its own again, even though the collector already answers.
+test('n2: after a fault between "task disabled" and "collector stopped" the previous collector is alive and its task is enabled again', { timeout: 400000 }, async t => {
+  const { world } = await installed(t);
+  const previous = (await manifestOf('base')).collector.version;
+  const before = await waitFor(() => world.health(), { what: 'the first collector' });
+  const t2 = await packageRoot('t2');
+  const { probeHealth } = await importProduct('tools/workflow/collector.mjs');
+  let thrown = 0;
+  const probe = async (port, options) => {
+    const task = Object.values(world.tasks())[0];
+    if (thrown === 0 && task && task.enabled === false) { thrown += 1; throw new Error('injected probe fault while the task is disabled'); }
+    return probeHealth(port, options);
+  };
+  const run = await runCli(world, t2, updateArgs(world, '4'), { deps: { probe, restoreWaitMs: 25000 } });
+  assert.equal(thrown, 1, 'the fault was injected once, after the task was disabled');
+  assert.equal(run.code, CLI_EXIT.RESTORED, run.text);
+  assert.equal(world.stateFile().pending ?? null, null);
+  const after = await waitFor(() => world.health(), { what: 'the previous collector' });
+  assert.equal(after.collector_version, previous);
+  assert.equal(after.instance_id, before.instance_id, 'the collector was never stopped');
+  assert.equal(world.taskNames().length, 1);
+  assert.equal(world.tasks()[world.taskNames()[0]].enabled, true, 'the task is enabled again');
+  assert.equal(existsSync(join(world.installDir, 'install.previous.json')), false);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
 // MA2: directory overlap
 // ---------------------------------------------------------------------------------------------------------------------
-test('MA2: init refuses an install directory that equals, contains or lies inside the home, the data directory or the Claude directory', { timeout: 300000 }, async t => {
+test('MA2: init refuses an install directory that equals or contains the home, the data directory or the Claude directory, or lies inside the data or Claude directory', { timeout: 300000 }, async t => {
   const world = await createWorld(t);
   const pkg = await packageRoot('base');
   const outer = join(world.dir, 'outer');
   const cases = [
     ['install = home', withFlag(world.initArgs(), '--install-dir', world.home)],
-    ['install inside home', withFlag(world.initArgs(), '--install-dir', join(world.home, 'collector'))],
     ['install = data', withFlag(world.initArgs(), '--install-dir', world.dataDir)],
     ['install inside data', withFlag(world.initArgs(), '--install-dir', join(world.dataDir, 'collector'))],
     ['install = Claude directory', withFlag(world.initArgs(), '--install-dir', world.configHome)],
@@ -254,6 +282,47 @@ test('MA2: init refuses an install directory that equals, contains or lies insid
   }
   noScheduling(world);
   assert.equal(existsSync(outer), false);
+  assert.equal(existsSync(world.home), false, 'a refused preflight creates no home');
+});
+
+// B1 (decision 007): the default Windows layout keeps the collector INSIDE the home (home H, install H\collector, data H\agent-audit). Only an
+// install directory that equals or contains the home, or equals one of the home's own entries, overlaps it.
+test('MA2/B1: init, check and remove accept the default layout with the install and data directories inside the home', { timeout: 500000 }, async t => {
+  // The world is bound to the default shape: install <home>/collector, data <home>/agent-audit (scheduler, environment and arguments).
+  const world = await createWorld(t, { layout: 'default' });
+  const pkg = await packageRoot('base');
+  const { installDir, dataDir } = world;
+  assert.equal(installDir, join(world.home, 'collector'));
+  assert.equal(dataDir, join(world.home, 'agent-audit'));
+  const layout = world.initArgs();
+  const checked = await runCli(world, pkg, ['check', buildRelease('base').tgz, '--home', world.home, '--data-dir', dataDir, '--install-dir', installDir, '--task-name', world.taskBase, '--port', String(world.port)]);
+  assert.equal(checked.code, CLI_EXIT.OK, 'check before init: ' + checked.text);
+  const init = await runCli(world, pkg, layout);
+  assert.equal(init.code, CLI_EXIT.OK, 'init: ' + init.text);
+  assert.equal(init.result.components.collector.healthy, true);
+  assert.equal(existsSync(join(installDir, 'install.json')), true);
+  assert.equal(world.stateFile().collector.install_dir.toLowerCase(), installDir.toLowerCase());
+  const again = await runCli(world, pkg, ['check', buildRelease('base').tgz, '--home', world.home]);
+  assert.equal(again.code, CLI_EXIT.OK, 'check of the installed home: ' + again.text);
+  const removed = await runCli(world, pkg, withHome(world, 'remove'));
+  assert.equal(removed.code, CLI_EXIT.OK, 'remove: ' + removed.text);
+  assert.equal(existsSync(installDir), false, 'the install directory is removed');
+  assert.equal(world.taskNames().length, 0);
+  assert.equal(existsSync(join(dataDir, 'layout.json')), true, 'the audit data next to it is untouched');
+  assert.equal(existsSync(world.home), true, 'the home itself is not removed with the install directory');
+});
+
+test('MA2/B1: an install directory that equals one of the home entries (releases, installation.json, kordrun.lock) is refused with nothing changed', { timeout: 300000 }, async t => {
+  const world = await createWorld(t);
+  const pkg = await packageRoot('base');
+  const before = world.snapshot();
+  for (const entry of ['releases', 'installation.json', 'kordrun.lock']) {
+    const run = await runCli(world, pkg, withFlag(world.initArgs(), '--install-dir', join(world.home, entry)));
+    assertRefused(run, 'collector-location-overlap');
+    assert.deepEqual(world.snapshot(), before, entry + ': nothing changed');
+    assertNoPaths(world, run.result, entry);
+  }
+  noScheduling(world);
   assert.equal(existsSync(world.home), false, 'a refused preflight creates no home');
 });
 

@@ -33,6 +33,7 @@ Captured on 2026-12-06 with:
 The script extracts that archive, runs `node "$SCRATCH/old/tools/workflow/plugin-runtime.mjs" start historical --prompt-file ...`
 in the deterministic project and copies the resulting folder `work/audit/2026-12-06-historical`.
 
-The recorded resolution names the shared defaults label (`shared:<package version>`) and hash. If the shared defaults file or the
-package version changes, resume correctly reports `shared` as changed and HR-02 fails; that is the signal to decide whether the
+The recorded resolution names the shared defaults label (`shared:<package version>`) and hash. The label is informational. If the shared defaults
+file changes, resume correctly reports `shared` as changed and HR-02 fails; a package version bump alone changes only the label and
+does not (decision 006). That failure is the signal to decide whether the
 change must stay compatible with tasks recorded earlier, not a reason to edit these files by hand.

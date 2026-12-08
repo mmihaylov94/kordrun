@@ -38,7 +38,8 @@ global permissions, telemetry or memory setting changes. The install prints one 
 and `leftover_staging` (see "Upgrade and recovery").
 
 An identical installed copy is a no-op (`unchanged: true`). Anything else that already exists is refused
-without any change; see "Upgrade and recovery". Automatic upgrade and rollback are not provided.
+without any change; see "Upgrade and recovery". The plugin installer never upgrades by itself; the packaged
+command line ("Packaged command line") switches releases and can roll them back.
 
 Start a fresh Claude Code conversation in the terminal or VS Code, or use `/reload-plugins` to refresh
 plugin discovery. New tasks use a fresh conversation; follow-ups retain/resume the original one. Check `claude plugin list --json` and
@@ -136,8 +137,163 @@ first install's empty folder; this is equally safe. Known limit: on POSIX system
 the installer's own new folder and puts its own empty folder there between its creation and the move could
 still have that folder replaced; Node offers no rename that refuses a destination directly.
 
-Automatic upgrade and rollback and packaging of the command-line tools and collector are later roadmap
-work (step 7 and after).
+Upgrade and rollback of a whole Kordrun release (plugin and collector together) are done by the packaged
+command line, see "Packaged command line". The manual steps above remain for a plugin installed with
+`plugin:install`.
+
+## Packaged command line
+
+`kordrun` is a private, locally installed command (npm-format tarball, never published; `private: true`).
+One release contains the CLI, the shared tools, the plugin artifact and the collector. `kordrun init` installs
+the plugin (and on Windows the collector service) from it; `kordrun update` and `kordrun rollback` switch both
+together, and restore the previous release when a step fails. It needs Node 22+ and works without a Dayflow
+checkout. A checkout or a `pack:local` archive has no `kordrun-release.json`: it reports `released: false` and
+cannot change an installation. Live results are recorded in the roadmap step 7 checklist, hosted CI results in
+the pull request.
+
+**Build and verify the tarball** (from a Kordrun checkout):
+
+```sh
+npm run release:pack
+```
+
+This writes `dist/kordrun-<version>.tgz` and `dist/kordrun-<version>.tgz.json` and prints one JSON line. The
+version is `<base>.r<first 12 characters of release_hash>`. The `release_hash` covers the packed files, the
+compatibility data and the collector version. The sidecar holds `tarball_sha256`, `release_hash`,
+`plugin_source_hash` and `collector_version`. Compare the file hash with the sidecar:
+
+```powershell
+(Get-FileHash dist\kordrun-<version>.tgz -Algorithm SHA256).Hash.ToLower()
+```
+```sh
+sha256sum dist/kordrun-<version>.tgz
+```
+
+**Trust anchor and its limits.** Compare `release_hash` (and `version`) with the hosted CI line
+`Kordrun release: version=<version> release_hash=<64hex> plugin_source_hash=<64hex> tarball_sha256=<64hex>`. Only
+`release_hash` is equal across the Linux and Windows jobs; `plugin_source_hash` differs from the step 6 plugin line
+by design (the release plugin embeds the release version) and `tarball_sha256` identifies that job's file only.
+The sidecar and a check without an expected hash prove only that a tarball is consistent with itself, not where it
+came from: a tarball edited and re-hashed consistently passes. Pass the trusted `release_hash` (`--release-hash`)
+to refuse it (`release-mismatch`). There is no signature and the CI line belongs to a pull request head.
+
+**First install and setup.** The tarball can be checked before it is installed only with an existing `kordrun`;
+for a first install compare the file hash with the sidecar, install, then verify the package:
+
+```powershell
+npm install -g --offline --ignore-scripts dist\kordrun-<version>.tgz
+kordrun verify --release-hash <release_hash from the CI line>
+kordrun init --tarball dist\kordrun-<version>.tgz
+kordrun init --tarball dist\kordrun-<version>.tgz --telemetry
+```
+
+Run only one of the two `init` lines. `--tarball` keeps the tarball so rollback can print a restore command.
+Telemetry is an opt-in (`--telemetry`, or later `kordrun telemetry setup|revert|status [--settings F]`); `init`
+without it never edits Claude settings. `init` is repeatable and finishes an interrupted setup. Options: `--home`,
+`--config-home`, `--install-dir`, `--data-dir`, `--port` (default 4320), `--task-name`, `--no-collector`,
+`--settings`, `--wait-seconds`. An install directory inside the Kordrun home is allowed (the default
+layout). `init` refuses one that equals or contains the home, or the home's `installation.json`, `kordrun.lock` or
+`releases/`, and one that overlaps the data directory or the Claude directory in either direction
+(`collector-location-overlap`). Then fully restart
+Claude and VS Code.
+
+Daily use:
+
+```sh
+kordrun status                      # installation, plugin, collector, integrity (read-only)
+kordrun doctor                      # status plus compatibility, retained releases and lock checks
+kordrun project register <repo>     # also: unregister [path], list [--data-dir D]
+kordrun report docs/tasks/<task-id> # run inside the repository; takes no --data-dir
+kordrun service start               # also: stop, status (Windows)
+```
+
+**Update, rollback, recovery, removal.** Before installing a new tarball, check it with the `kordrun` that is
+installed. `check` is read-only: it verifies the tarball and inspects the plugin and the collector against it as
+`update` (or, with no installation, `init`) would, including the audit-hook check, and writes nothing. It does not unpack and compare a prebuilt plugin: it binds the plugin sources through
+`release_hash` (pass the trusted value). `init` and `update` rebuild the plugin from those sources and refuse a
+mismatch before any managed change.
+
+```sh
+kordrun check <new.tgz> --release-hash <release_hash from the CI line>
+npm install -g --offline --ignore-scripts <new.tgz>
+kordrun update --tarball <new.tgz>
+kordrun rollback                    # to the previous release; or: kordrun rollback --to <version>
+kordrun recover                     # finish or undo an interrupted init, update, rollback or remove
+kordrun remove
+npm uninstall -g kordrun
+```
+
+`check` also takes `--sha256 <hex>` and, for a machine without an installation, the location flags of `init`
+(`--config-home`, `--install-dir`, `--data-dir`, `--port`, `--task-name`, `--no-collector`). Under the trial guard
+(below), a `check` without `--task-name` and `--port` skips those two checks and warns `check-partial`.
+`kordrun verify --tarball <tgz> [--sha256 <hex>] [--release-hash <hex>]` verifies a tarball without inspecting
+the installation.
+
+`update` applies the release of the `kordrun` that runs it, so install the new tarball with `npm install -g`
+first. It refuses an older CLI (`use-rollback`) and nothing changes. The current and two previous releases are
+retained. `rollback` switches the plugin and collector back but cannot reinstall the old CLI itself: it prints
+the command to restore it, `npm install -g --offline --ignore-scripts "<retained tarball>"`, only when the release was staged with
+`--tarball`; otherwise it warns `no-retained-tarball` and you reinstall that release from your own copy. Until you
+do, `status` warns that the CLI differs from the active release. When `update` fails and restores the previous
+release it exits 5 and prints the same command. If the collector step throws, the previous collector is verified:
+healthy gives exit 5, otherwise exit 6 with the interrupted record kept, and `kordrun recover` retries. Restores
+wait up to 30 seconds for health, whatever `--wait-seconds` says. `remove` deletes the managed plugin copy, collector task
+and install, and release store and keeps the audit data (`data-kept`); then run `npm uninstall -g kordrun`.
+Health waits make one final probe after their deadline, and `status` retries a missed probe once, so a loaded
+machine is less likely to report a healthy collector as stopped.
+
+**Exit codes.** 0 ok; 1 refused, nothing changed; 2 usage (including a flag the command does not accept); 3 not
+installed; 4 installed but the collector is not healthy, or `init` installed the plugin but the collector part
+failed (outcome `installed`; run `kordrun init` again); 5 failed and the previous release was restored; 6 restore
+failed (run `kordrun recover`); 7 unsupported platform. `--json` prints one result object instead of text.
+Messages replace absolute paths with `<path>`; only a `next` line may print a path.
+
+**Isolated trial.** Use this instead of a real account. While `KORDRUN_REQUIRE_OVERRIDES=1` the CLI refuses
+default locations, the default ports 4319 and 4320 and any task name that does not start with `DayflowTest-`.
+Whether a particular temporary folder is accepted by the guard was not checked here; a refusal names the cause.
+
+```powershell
+$trial = Join-Path $env:TEMP "kordrun-trial"
+New-Item -ItemType Directory -Force "$trial\claude","$trial\data","$trial\collector" | Out-Null
+$env:KORDRUN_REQUIRE_OVERRIDES = "1"
+$env:KORDRUN_HOME = "$trial\home"
+$env:CLAUDE_CONFIG_DIR = "$trial\claude"
+$env:KORDRUN_AUDIT_HOME = "$trial\data"
+$env:KORDRUN_COLLECTOR_HOME = "$trial\collector"
+kordrun init --task-name DayflowTest-trial1 --port 43210 --tarball dist\kordrun-<version>.tgz
+kordrun status
+kordrun remove
+Remove-Item Env:KORDRUN_REQUIRE_OVERRIDES,Env:KORDRUN_HOME,Env:CLAUDE_CONFIG_DIR,Env:KORDRUN_AUDIT_HOME,Env:KORDRUN_COLLECTOR_HOME
+Remove-Item -Recurse -Force $trial
+```
+
+```sh
+trial="$(mktemp -d)"
+mkdir -p "$trial/claude" "$trial/data" "$trial/collector"
+export KORDRUN_REQUIRE_OVERRIDES=1 KORDRUN_HOME="$trial/home" CLAUDE_CONFIG_DIR="$trial/claude" \
+  KORDRUN_AUDIT_HOME="$trial/data" KORDRUN_COLLECTOR_HOME="$trial/collector"
+kordrun init --no-collector --tarball dist/kordrun-<version>.tgz   # Linux: plugin only
+kordrun status
+kordrun remove
+unset KORDRUN_REQUIRE_OVERRIDES KORDRUN_HOME CLAUDE_CONFIG_DIR KORDRUN_AUDIT_HOME KORDRUN_COLLECTOR_HOME
+rm -rf "$trial"
+```
+
+On Windows the collector flags of the first block (`--task-name DayflowTest-<id>`, a free non-default `--port`)
+apply. A POSIX shell on Windows (Git Bash) with the collector was not confirmed. Do not delete the trial folder
+before `remove`: it removes the scheduled task and the install.
+
+**Real account.** Not exercised here: `init` refuses while a legacy `Dayflow\TokenCollector` or
+`DayflowTokenCollector` task exists (`collector-legacy-task`; replacing an existing collector is later work), and
+while `skills/kordrun` holds a schema 1 personal plugin (refused as `different-version`; `init` never replaces a
+plugin it did not record). `--no-collector` skips only the first refusal. Remove the old copy yourself, or keep
+using it, as described under "Upgrade and recovery".
+
+**Sessions and platforms.** Claude sessions that are already open keep the plugin copy they loaded; fully restart
+Claude and VS Code, or start a new session, after `init`, `update`, `rollback` or `remove`. On Linux there is no
+background service yet (step 9): `init` and `check` without `--no-collector` and `kordrun service` exit 7; `--no-collector`,
+`project`, `report`, `status`, `doctor` and the lifecycle commands work. An update stops the collector briefly,
+and events sent during that window may be lost.
 
 ## Run and resume
 
@@ -279,8 +435,8 @@ merge automatically. Default tool permissions still apply.
   remove the file.
 - The legacy `start-task.mjs` hands a configured repository to the runtime start; without the file it is unchanged.
 - Not enforced or not migrated: the runtime never executes a configured command; full YAML parsing of workflow files
-  (undeterminable facts need decisions); installer automation, collector install/update packaging and live service
-  upgrade. A repository must remove its legacy `agent-audit.mjs` hooks before Kordrun starts a task there. After
+  (undeterminable facts need decisions); installer automation outside the packaged command line, a Linux service (step 9)
+  and replacing an existing Dayflow collector. A repository must remove its legacy `agent-audit.mjs` hooks before Kordrun starts a task there. After
   that, only sessions bound to a task are retained; unbound sessions are deleted as unknown within 24 hours
   (accepted in the step 5 closeout). `report` refuses an existing user-store folder without `layout.json` (pre-existing).
   Hosted CI results belong to the pull request.

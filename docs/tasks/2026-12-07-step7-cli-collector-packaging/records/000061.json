@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 61,
+  "recorded_at": "2026-12-07T22:09:54.894Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D029",
+    "outcome": "completed",
+    "result_path": "agents/029-impl-collector-marker-result.md",
+    "runtime_id": "a0cf44189ed0267df"
+  },
+  "evidence": {
+    "path": "agents/029-impl-collector-marker-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "3d7b33a4c89eef491bfff2fa3c21fcdb16b420bb17732ae8ad2eb199016e9d81"
+  }
+}

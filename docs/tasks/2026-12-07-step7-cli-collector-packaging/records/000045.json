@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 45,
+  "recorded_at": "2026-12-07T21:08:05.506Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D021",
+    "outcome": "completed",
+    "result_path": "agents/021-impl-collector-stop-race-result.md",
+    "runtime_id": "a0cf44189ed0267df"
+  },
+  "evidence": {
+    "path": "agents/021-impl-collector-stop-race-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "16a855ec2c454461d4aa343f37f22449fd8ccd3885114c72f541dca3ce4155f0"
+  }
+}

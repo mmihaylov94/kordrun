@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "sequence": 34,
+  "recorded_at": "2026-12-07T17:18:36.987Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D016",
+    "worker_id": "W-impl-release",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "ab276aab1b84d646e",
+    "profile": null,
+    "phase": "implement",
+    "group": "G8",
+    "dependencies": [
+      "D015"
+    ],
+    "ownership": [
+      "tools/cli/release.mjs",
+      "tools/cli/tar.mjs",
+      "tools/cli/compat.mjs",
+      "tools/cli/errors.mjs",
+      "scripts/release-pack.mjs",
+      "tools/workflow/project-context.mjs",
+      "tools/workflow/verification.mjs"
+    ],
+    "snapshot": "9978b039cbf4e80199378e3d9c1fa8ca42085801f054aefe0fe092a61e71e01f",
+    "prompt_path": "agents/016-impl-release-repair1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/016-impl-release-repair1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "ca99be9afc8a3e2b53c2bfabde6be290e4693d475d495e2950f49c2818586454"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 55,
+  "recorded_at": "2026-12-07T21:50:06.518Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D027",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a52b689e5a54f7158",
+    "profile": null,
+    "phase": "implement",
+    "group": "G10",
+    "dependencies": [
+      "D025"
+    ],
+    "ownership": [
+      "tests/**"
+    ],
+    "snapshot": "a7fa3e9f329610548651a04c177490bca400641c5760fddda4320a44b7ba03df",
+    "prompt_path": "agents/027-tests-repair2-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/027-tests-repair2-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "f4a95dd06943a193fc1b1a0791d0755d7a2c5c193ccf74fef6a9933eaf9ecf0a"
+  }
+}

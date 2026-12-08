@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 47,
+  "recorded_at": "2026-12-07T21:28:19.330Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D022",
+    "outcome": "completed",
+    "result_path": "agents/022-tests-repair1-finish-result.md",
+    "runtime_id": "a52b689e5a54f7158"
+  },
+  "evidence": {
+    "path": "agents/022-tests-repair1-finish-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "3f8e9ab64756e7ec40108582adaf33271862d812d50954b5aa2bcd1f604d0d5e"
+  }
+}

@@ -106,7 +106,7 @@ This guide describes the Dayflow-era implementation. The shared code now reads K
 
 - Variables: `KORDRUN_AUDIT_HOME`, `KORDRUN_COLLECTOR_HOME`, `KORDRUN_CLAUDE_EXECUTABLE` before `DAYFLOW_AUDIT_HOME`, `DAYFLOW_COLLECTOR_HOME`, `DAYFLOW_CLAUDE_BIN`. Two names with different values are an error naming the variables, not their values; equal paths (compared lexically) use the Kordrun name. Tests use `KORDRUN_REQUIRE_OVERRIDES=1` or `DAYFLOW_REQUIRE_OVERRIDES=1`.
 - Stores: the per-checkout store is `.dayflow/agent-audit` while it exists, else `.kordrun/agent-audit`; both is refused. The user store is the legacy `%LOCALAPPDATA%\Dayflow\agent-audit` (or `$XDG_DATA_HOME/dayflow/agent-audit`) while it exists, else `Kordrun`; both is refused. A resolved directory that differs from an existing legacy store (through `KORDRUN_AUDIT_HOME` or the machine-local file) is refused, so capture never splits. A coded failure stops the hook and writes nothing.
-- Collector: `install` refuses when the data directory differs from the one the hooks resolve, on a store error, or when a legacy-named scheduled task (`Dayflow\TokenCollector`, `DayflowTokenCollector`) exists; its messages name sources, not values taken from the environment or the machine file. Health accepts the `kordrun-agent-audit` and the legacy `dayflow-agent-audit` identity; the default task names are `Kordrun\TokenCollector` and `KordrunTokenCollector`. This change does not install, upgrade or replace a running service.
+- Collector: `install` refuses when the data directory differs from the one the hooks resolve, on a store error, or when a legacy-named scheduled task (`Dayflow\TokenCollector`, `DayflowTokenCollector`) exists; its messages name sources, not values taken from the environment or the machine file. Health accepts the `kordrun-agent-audit` and the legacy `dayflow-agent-audit` identity; the default task names are `Kordrun\TokenCollector` and `KordrunTokenCollector`. This change does not install, upgrade or replace a running service. The packaged `kordrun` command later installs and updates a managed collector (see "Packaged collector update and restore"); it still refuses to replace a legacy-named task.
 - Machine-local file: [contract section 5](WORKFLOW_CONFIG_CONTRACT.md#5-machine-local-layer). A broken file at its default location stops hook capture even when `KORDRUN_AUDIT_HOME` is set (intended; always reported).
 - Retention: the plugin hook registers only sessions bound to a task, including a bound task of the legacy workflow. A Dayflow session that was never bound (an ordinary chat) is unknown after Dayflow's hook migration and is deleted within 24 hours with its token data, as in every other project. Existing history is unaffected. `collector.mjs register` still warns that Dayflow does not run the Dayflow audit hook because the collector is unchanged.
 - Known limit: `report` refuses an existing user-store folder that has no `layout.json` (pre-existing behavior, unchanged).
@@ -136,15 +136,49 @@ changed keys by name. While an update is pending, `telemetry status` and `status
 after the `Telemetry:` line. Managed settings
 are checked only at a known path, so `status` may show `effective=unknown`.
 
+### Packaged collector update and restore
+
+`kordrun init|update|rollback` (see [USER_WORKFLOWS.md](USER_WORKFLOWS.md#packaged-command-line)) install and
+switch the managed collector from the release tarball (Windows). The installer first checks the source files against
+the release manifest (`content-changed`), stages and verifies `app.new`, disables the managed task, stops the
+running instance and verifies the stop, writes `install.previous.json`, renames `app` to `app.old` and `app.new`
+to `app`, replaces `install.json`, recreates and starts the task, and waits for health. Only then does it remove the
+marker and `app.old`. Every step after the verified stop, including a thrown error, is inside the restore path: a
+failed step or an unhealthy start restores the previous copy and task: exit 5 (restored and healthy). If the
+restore fails the marker is kept and the CLI exits 6 (restore failed); `kordrun recover` retries. When `init`
+installed the plugin but the collector part failed, it exits 4 with outcome `installed` (run `kordrun init`
+again); it exits 1 only when nothing changed. A crash mid-switch is reconciled by `kordrun recover` from the
+marker. Restores wait up to 30 seconds. Data and registrations are never touched, and `kordrun remove` keeps the
+data directory. An install directory inside the Kordrun home is allowed (the default layout). It is refused
+(`collector-location-overlap`) when it equals or contains the home or the home's `installation.json`,
+`kordrun.lock` or `releases/`, or overlaps the data directory or the Claude directory in either direction.
+`collector.mjs uninstall` refuses an install directory that holds such files.
+
+At supervisor start the files in `app/` are hashed and compared with the version in `install.json`. A difference
+or a missing file makes it refuse to start and log `version-mismatch`; `kordrun status` and `doctor` report
+`content-changed`. A reinstall is needed; the code confirms only `kordrun remove` followed by `kordrun init`, not a
+shorter path.
+
+Limits: the switch stops the collector, so events sent during the stop and restart window may be lost; a
+legacy-named task (`Dayflow\TokenCollector`, `DayflowTokenCollector`) is refused, not replaced; Linux has no managed
+service (step 9); an update on a real account and on a running service has not been run live (roadmap step 7
+checklist).
+
 ### Limits
 
 The [step 2 follow-up register](WORKFLOW_PLATFORM_ROADMAP.md#step-2-follow-up-acceptance) assigns
 remaining startup, settings-location, standard-user and version-identity acceptance to packaging/support work.
 
 - Fully restart Claude and VS Code after setup; settings are read only at startup.
-- Collector version IDs hash raw bundled file bytes. LF/CRLF-only differences can produce an outdated
-  warning even when program text is unchanged. A version mismatch alone does not establish a code change;
-  compare the bundled files before choosing an update. Reproducible package identity is tracked as F-05.
+- Collector version identity (F-05): a collector built by step 7 or later is `1.1.0+<hash12>`, a hash over the
+  app files in a fixed order of their canonical text (valid UTF-8 with a leading BOM removed and CRLF as LF).
+  Line endings and a BOM do not change it, an edited file does, a missing file is refused
+  (`collector-files-missing`), and a file that is not valid UTF-8 hashes by its raw bytes, so a corrupt copy never
+  matches a valid one. `release_hash` of the release tarball covers this version.
+  `status` (and so `kordrun status` and `rollback`) recomputes the identity of the installed `app/` files with the
+  current algorithm. An install recorded with a different algorithm (a `1.0.0+` version) gets `app_changed: null`
+  and a note that it predates F-05 and was not checked, instead of a false version mismatch. F-05 is delivered
+  with fixture tests; the live check is tracked in the roadmap step 7 checklist.
 - Setup edits the selected settings file. Actual capture with a custom `CLAUDE_CONFIG_DIR` remains
   unverified; use `--settings` where appropriate and verify capture after restarting Claude.
 - Running does not mean events are arriving. `status` counters (`received_batches`, `stored_events`)

@@ -138,7 +138,7 @@ test('AC-12: when the previous release kept its tarball, the restored result nam
   assert.equal(first.code, CLI_EXIT.OK, first.text);
   const run = await runCli(world, await packageRoot('t3'), updateArgs(world, SHORT), { deps: RESTORE });
   assert.equal(run.code, CLI_EXIT.RESTORED, run.text);
-  const command = run.result.next.find(line => /^npm install -g --offline /.test(line));
+  const command = run.result.next.find(line => /^npm install -g --offline --ignore-scripts "/.test(line));
   assert.ok(command, JSON.stringify(run.result.next));
   assert.ok(command.includes(join(world.home, 'releases', first.result.active.version)), command);
   assert.match(command, /\.tgz"$/);
@@ -209,8 +209,9 @@ test('AC-13: when the restore fails too the result is exit 6 with the switch mar
   // Recovery with a working scheduler.
   world.clearFaults();
   const recovered = await runCli(world, await packageRoot('base'), ['recover', '--home', world.home, '--wait-seconds', WAIT]);
-  assert.ok([CLI_EXIT.OK, CLI_EXIT.RESTORED].includes(recovered.code), recovered.text);
-  assert.equal(recovered.result.ok === true || recovered.result.outcome === 'recovered' || recovered.result.recovered !== null, true, recovered.text);
+  assert.equal(recovered.code, CLI_EXIT.OK, recovered.text);
+  assert.equal(recovered.result.ok, true, recovered.text);
+  assert.notEqual(recovered.result.recovered, null, 'the interrupted update was recovered: ' + recovered.text);
   const healed = await waitFor(async () => { const value = await world.health(); return value?.collector_version === before.collector_version ? value : null; }, { what: 'the previous collector' });
   assert.equal(healed.collector_version, before.collector_version);
   nothingLeft(world);
