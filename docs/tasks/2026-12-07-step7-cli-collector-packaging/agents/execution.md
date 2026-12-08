@@ -94,5 +94,7 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-08T06:11:46.125Z | result | D041 | completed [records/000087.json](../records/000087.json) · [agents/041-reviewer-s4-gate-docs-result.md](../agents/041-reviewer-s4-gate-docs-result.md) |
 | 2026-12-08T06:11:47.053Z | dispatch | D042 / W-docs | resume / kordrun:docs-updater / runtime a38c85bac72a702b0 [records/000088.json](../records/000088.json) · [agents/042-docs-review-fixes-prompt.md](../agents/042-docs-review-fixes-prompt.md) |
 | 2026-12-08T06:12:24.664Z | result | D042 | completed [records/000089.json](../records/000089.json) · [agents/042-docs-review-fixes-result.md](../agents/042-docs-review-fixes-result.md) |
+| 2026-12-08T06:39:06.813Z | outcome | — | task / completed [records/000090.json](../records/000090.json) · [outcomes/001.md](../outcomes/001.md) |
+| 2026-12-08T06:40:24.446Z | checkpoint | — | deliver [records/000091.json](../records/000091.json) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

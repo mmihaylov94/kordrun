@@ -1,23 +1,20 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-08T06:12:24.664Z.
+Recorded through: 2026-12-08T06:40:24.446Z.
 
-Stage: verify
+Stage: deliver
 
-Next: Commit S4, fingerprint, run checks and dispatch the targeted review.
+Next: Commit the audit closure, push the branch and open the draft pull request; see the pull request for CI and readiness.
 
-Final outcome: not recorded for task.
+Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
 
-User authorized repair round 3 (clarifications/002). D035 (plugin-only store compatibility), D036/D037 (tests, 60 pass; acceptance report fix) and D038 (docs for decisions 008 and 010) joined. Freezing S4.
+All workers joined. S4 accepted (Windows service 31/31, portable 21/21); 9cc9bf8 checked on Windows and WSL; final review gate closed (D041); outcome 001 recorded. Delivering the branch as one draft pull request.
 
 Recorded open items:
-- npm run check Windows and WSL on S4
-- Targeted review of round 3 with S4 results
-- Rebuild and both acceptance modes on S4
-- Roadmap status update after acceptance and docs-only manifest diff
-- Outcome report
-- Delivery and CI (MA5 hosted Windows duration)
+- Hosted Linux and Windows checks on the pull request head, with the same release_hash on both jobs (AC-20)
+- Hosted Windows duration within the 15-minute timeout (MA5)
+- User review of the pull request
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

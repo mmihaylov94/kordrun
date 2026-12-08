@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 91,
+  "recorded_at": "2026-12-08T06:40:24.446Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "deliver",
+    "next_action": "Commit the audit closure, push the branch and open the draft pull request; see the pull request for CI and readiness.",
+    "open_items": [
+      "Hosted Linux and Windows checks on the pull request head, with the same release_hash on both jobs (AC-20)",
+      "Hosted Windows duration within the 15-minute timeout (MA5)",
+      "User review of the pull request"
+    ],
+    "summary": "All workers joined. S4 accepted (Windows service 31/31, portable 21/21); 9cc9bf8 checked on Windows and WSL; final review gate closed (D041); outcome 001 recorded. Delivering the branch as one draft pull request."
+  },
+  "evidence": null
+}
