@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "sequence": 12,
+  "recorded_at": "2026-12-07T15:15:26.673Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D006",
+    "worker_id": "W-impl-collector",
+    "mode": "new",
+    "role": "kordrun:implementer",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D004"
+    ],
+    "ownership": [
+      "tools/workflow/collector.mjs",
+      "tools/workflow/collector.test.mjs",
+      "tools/workflow/machine-local.mjs",
+      "tools/cli/state.mjs",
+      "tools/cli/lifecycle.mjs",
+      "tools/cli/main.mjs",
+      "bin/kordrun.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/006-impl-collector-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/006-impl-collector-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "bb474182bdee2030e8959ed35238d51b29fdb5cde64138f2887d853e03fd979a"
+  }
+}

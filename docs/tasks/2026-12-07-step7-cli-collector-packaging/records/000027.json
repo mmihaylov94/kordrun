@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sequence": 27,
+  "recorded_at": "2026-12-07T16:45:07.544Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Dispatch D013 and D014.",
+    "open_items": [
+      "npm run check Windows and WSL on S1",
+      "Independent review D013",
+      "Docs draft D014",
+      "Acceptance build and runs (Windows service, WSL portable)",
+      "Repairs and re-review",
+      "Delivery and CI"
+    ],
+    "summary": "Writers joined; S1 frozen at 096eac8 (fingerprint 9978b039...). Coordinator runs npm run check (Windows, then WSL); independent review and docs draft in parallel; acceptance runs follow on the frozen candidate."
+  },
+  "evidence": null
+}

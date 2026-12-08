@@ -344,14 +344,16 @@ const canonicalJson = value => (Array.isArray(value) ? '[' + value.map(canonical
 const overrideSet = resolution => canonicalJson({ applied: (resolution?.applied_overrides ?? []).filter(entry => entry.layer === 'task'),
   superseded: (resolution?.superseded_overrides ?? []).filter(entry => entry.layer === 'task') });
 /**
- * Changed sources that justify an append: the project file, the shared defaults label and (unless overrides is false) the
- * applied or superseded task overrides. Machine-local labels and task-layer source hashes never count.
+ * Changed sources that justify an append: the project file hash, the shared defaults hash (or a shared source missing
+ * on one side) and (unless overrides is false) the applied or superseded task overrides. The shared label
+ * (`shared:<package version>`) is information only: a label-only difference, such as a package version bump with
+ * identical defaults, is not a change (decision 006). Machine-local labels and task-layer source hashes never count.
  */
 export function changedSources(previous, next, { overrides = true } = {}) {
   const changed = [];
   if (sourceOf(previous, 'project')?.sha256 !== sourceOf(next, 'project')?.sha256) changed.push(CONFIG_FILE);
   const a = sourceOf(previous, 'shared'), b = sourceOf(next, 'shared');
-  if (a?.label !== b?.label || a?.sha256 !== b?.sha256) changed.push('shared');
+  if ((a || b) && (!a || !b || a.sha256 !== b.sha256)) changed.push('shared');
   if (overrides && overrideSet(previous) !== overrideSet(next)) changed.push('task-overrides');
   return changed;
 }

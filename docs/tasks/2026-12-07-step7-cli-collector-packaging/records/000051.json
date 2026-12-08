@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 51,
+  "recorded_at": "2026-12-07T21:45:03.257Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D024",
+    "outcome": "partial",
+    "result_path": "agents/024-reviewer-s2-result.md",
+    "runtime_id": "ac345056d4cfbc572"
+  },
+  "evidence": {
+    "path": "agents/024-reviewer-s2-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "a3af8dffdc987dcecfabeb6b9936a223221fe8e838d02cef042ed691f3dcd479"
+  }
+}

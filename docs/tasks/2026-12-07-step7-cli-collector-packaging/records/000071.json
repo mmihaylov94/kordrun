@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 71,
+  "recorded_at": "2026-12-08T02:54:44.445Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D034",
+    "outcome": "completed",
+    "result_path": "agents/034-tests-acceptance-t4-result.md",
+    "runtime_id": "a52b689e5a54f7158"
+  },
+  "evidence": {
+    "path": "agents/034-tests-acceptance-t4-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "9a910114fe3166b5a0bec21224d631c11aecc9f6c493b0c5c56030ad80762351"
+  }
+}

@@ -2,7 +2,7 @@
 // Build, verify and install a normalized, content-addressed Claude plugin; installation is always an explicit command.
 // Dependency-free (node: builtins only). `verify` and `install --artifact` work from a copy of this file alone.
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, statSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, realpathSync, rmdirSync } from 'node:fs';
+import { lstatSync, statSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
 import { resolve, join, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
@@ -133,7 +133,7 @@ function ensureFolder(path, reason, label, tail) {
 
 // Windows can briefly refuse a rename while a scanner holds the new files; retry a bounded number of times.
 // `onFailure(error)` runs after every failed attempt and may throw to stop retrying.
-function renameWithRetry(from, to, rename = renameSync, onFailure = () => {}) {
+export function renameWithRetry(from, to, rename = renameSync, onFailure = () => {}) {
   for (let attempt = 1; ; attempt++) {
     try { rename(from, to); return; } catch (error) {
       onFailure(error);
@@ -404,6 +404,181 @@ export function installPlugin(artifact, configHome, { configHomeSource = 'flag',
     + 'it was left unchanged. The verified staging folder ' + stagingName + ' in the Claude configuration directory was kept; remove it manually once no install is running. '
     + 'Candidate ' + safeVersion(candidate.version) + '. ' + RECOVERY));
   return result(false);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Managed replacement, removal and restore (used by the kordrun CLI; never by the plugin:install command).
+// installPlugin keeps refusing any different installed version. These functions act only on a skills/kordrun copy
+// that verifies and whose source_hash equals the one the caller recorded in its installation state, and they move
+// the previous copy aside under a caller-chosen `.kordrun-retired-<uuid>` name in the Claude configuration directory
+// (recorded by the caller before the rename) so that an interruption can always be reconciled.
+// ---------------------------------------------------------------------------------------------------------------
+const RETIRED_PATTERN = /^\.kordrun-retired-[0-9a-f-]{36}$/;
+const managedTail = installed => (installed === undefined ? '' : ' Installed ' + safeVersion(installed) + '.') + ' Nothing changed. ' + RECOVERY;
+const managedContext = installed => ({ where: 'skills/kordrun', kind: 'install', tail: managedTail(installed), linkReason: 'link-target',
+  notFolderReason: 'not-managed', missingReason: 'not-managed' });
+const retiredContext = name => ({ where: 'The retired copy ' + name, kind: 'install', tail: '', linkReason: 'not-managed', notFolderReason: 'not-managed', missingReason: 'not-managed' });
+
+function managedArguments(configHome, retiredName, hashes) {
+  if (typeof configHome !== 'string' || configHome === '' || !isAbsolute(configHome)) fail('config-home-relative', 'The Claude configuration directory must be an absolute path; nothing changed.');
+  if (typeof retiredName !== 'string' || !RETIRED_PATTERN.test(retiredName)) fail('usage', 'retiredName must be .kordrun-retired-<uuid>.');
+  for (const [label, value, nullable] of hashes) {
+    if (!(nullable && value === null) && (typeof value !== 'string' || !HEX64.test(value))) fail('usage', label + ' must be a sha256 hex digest' + (nullable ? ' or null.' : '.'));
+  }
+  const home = resolve(configHome);
+  return { home, skills: join(home, 'skills'), target: join(home, 'skills', 'kordrun'), retired: join(home, retiredName) };
+}
+
+// The installed copy must be a verified schema 2 Kordrun install whose source_hash is the expected (state-recorded)
+// one; `expectedSourceHash` null accepts any verified copy.
+function verifyManaged(target, expectedSourceHash, context) {
+  const existing = lstatOrNull(target);
+  if (!existing) fail('not-managed', 'skills/kordrun does not exist, so there is no managed Kordrun install to act on.' + context(undefined).tail);
+  if (existing.isSymbolicLink()) fail('link-target', 'skills/kordrun is a link or junction (possibly dangling); Kordrun manages only a real folder.' + context(undefined).tail);
+  if (!existing.isDirectory()) fail('not-managed', 'skills/kordrun exists but is not a folder, so it is not a managed Kordrun install.' + context(undefined).tail);
+  const installed = readMetadata(target, context(undefined));
+  if (installed.legacy) fail('different-version', 'skills/kordrun is a legacy schema 1 Kordrun install (version ' + safeVersion(installed.version) + '); the kordrun CLI manages only schema 2 installs. Nothing changed. ' + RECOVERY);
+  const verified = verifyPlugin(target, context(installed.meta.version));
+  if (expectedSourceHash !== null && verified.source_hash !== expectedSourceHash) {
+    fail('plugin-unmanaged-version', 'skills/kordrun is a valid Kordrun install (version ' + safeVersion(verified.version) + ') but not the copy recorded in the Kordrun installation state.' + managedTail(undefined));
+  }
+  return verified;
+}
+
+const verifiesAt = (folder, sourceHash, context) => {
+  try { return verifyPlugin(folder, context).source_hash === sourceHash; } catch (error) { if (error instanceof PluginError) return false; throw error; }
+};
+
+// Deletes a retired copy only when it still verifies at `sourceHash`; otherwise it is kept for inspection.
+function deleteRetired(folder, sourceHash, name) {
+  if (!lstatOrNull(folder) || !verifiesAt(folder, sourceHash, retiredContext(name))) return false;
+  rmSync(folder, { recursive: true, force: false, maxRetries: 5 });
+  return true;
+}
+
+// Copies a verified artifact into a fresh .kordrun-install-<uuid> folder in the Claude directory and verifies the copy.
+function stageArtifact(artifactDir, candidate, home) {
+  const stagingName = '.kordrun-install-' + randomUUID();
+  const staging = join(home, stagingName);
+  mkdirSync(staging);
+  for (const name of [...Object.keys(candidate.files).sort(byCodePoint), METADATA]) {
+    mkdirSync(dirname(join(staging, name)), { recursive: true });
+    writeFileSync(join(staging, name), readFileSync(join(artifactDir, name)), { flag: 'wx' });
+  }
+  const staged = verifyPlugin(staging, stagingContext(stagingName));
+  if (staged.install_record_sha256 !== candidate.install_record_sha256) fail('identity-mismatch', 'The artifact changed while it was copied.' + stagingContext(stagingName).tail);
+  return { staging, stagingName };
+}
+
+/**
+ * replacePlugin(artifact, configHome, { expectedSourceHash, retiredName }) ->
+ *   { target, version, source_hash, previous_source_hash, unchanged, retired_deleted, leftover_staging }
+ * The installed copy must verify and carry `expectedSourceHash` (plugin-unmanaged-version otherwise; the existing
+ * refusals content-changed, unowned-files, missing-files, metadata-invalid, not-managed, link-target and, for a
+ * legacy schema 1 copy, different-version stay). The verified candidate is staged first, then the installed copy is
+ * renamed to `retiredName`, the staging folder is published, and the retired copy is deleted only after it verifies
+ * again at the expected hash (otherwise it is kept: retired_deleted false). A failed publish renames the retired copy
+ * back when skills/kordrun is still free. An identical candidate changes nothing (unchanged true).
+ * Optional seams: `onStep(step)` after 'plugin-retired' and 'plugin-published'; `deviceOf` and `publishOps` as in installPlugin.
+ */
+export function replacePlugin(artifact, configHome, { expectedSourceHash, retiredName, onStep, deviceOf = realDevice, publishOps } = {}) {
+  const { home, skills, target, retired } = managedArguments(configHome, retiredName, [['expectedSourceHash', expectedSourceHash, false]]);
+  if (typeof artifact !== 'string' || artifact === '') fail('usage', 'replacePlugin needs an artifact folder.');
+  if (onStep !== undefined && typeof onStep !== 'function') fail('usage', 'onStep must be a function when given.');
+  if (typeof deviceOf !== 'function') fail('usage', 'deviceOf must be a function when given.');
+  if (publishOps !== undefined && (publishOps === null || typeof publishOps !== 'object')) fail('usage', 'publishOps must be an object when given.');
+  const ops = { mkdirSync: publishOps?.mkdirSync ?? mkdirSync, renameSync: publishOps?.renameSync ?? renameSync };
+  const artifactDir = resolve(artifact);
+  const candidate = verifyPlugin(artifactDir, ARTIFACT);
+  const candidateTail = versionTail(undefined, candidate.version);
+  ensureFolder(home, 'not-managed', 'The Claude configuration directory', candidateTail);
+  ensureFolder(skills, 'not-managed', 'skills in the Claude configuration directory', candidateTail);
+  const leftover = leftoverStaging(home);
+  const previous = verifyManaged(target, expectedSourceHash, installed => targetContext(installed, candidate.version));
+  const result = (unchanged, retiredDeleted) => ({ target: realpathSync(target), version: candidate.version, source_hash: candidate.source_hash,
+    previous_source_hash: previous.source_hash, unchanged, retired_deleted: retiredDeleted, leftover_staging: leftover });
+  if (previous.source_hash === candidate.source_hash) {
+    if (!sameFiles(previous.files, candidate.files)) fail('identity-mismatch', 'skills/kordrun does not match the candidate file map.' + candidateTail);
+    return result(true, false);
+  }
+  if (deviceOf(home, 'config-home') !== deviceOf(skills, 'skills')) {
+    fail('not-managed', 'skills in the Claude configuration directory is on a different drive or file system than the Claude configuration directory; '
+      + 'the replacement is staged in the Claude configuration directory and moved into skills by one rename, which cannot cross devices.' + candidateTail);
+  }
+  if (lstatOrNull(retired)) fail('install-collision', 'The retired-copy name ' + retiredName + ' already exists in the Claude configuration directory.' + candidateTail);
+  const { staging, stagingName } = stageArtifact(artifactDir, candidate, home);
+  try { renameWithRetry(target, retired); } catch (error) {
+    rmSync(staging, { recursive: true, force: true, maxRetries: 5 });
+    throw error;
+  }
+  onStep?.('plugin-retired');
+  try {
+    publish(staging, target, ops, () => fail('install-collision', 'skills/kordrun appeared while the replacement was being published (another install or process created it); '
+      + 'it was left unchanged. The previous copy is kept as ' + retiredName + ' and the verified staging folder as ' + stagingName
+      + ' in the Claude configuration directory. Candidate ' + safeVersion(candidate.version) + '. ' + RECOVERY));
+  } catch (error) {
+    // Put the previous copy back while skills/kordrun is still free; otherwise the caller's recovery reconciles it.
+    if (!lstatOrNull(target)) { try { renameWithRetry(retired, target); } catch { /* the pending record names the retired copy */ } }
+    throw error;
+  }
+  onStep?.('plugin-published');
+  return result(false, deleteRetired(retired, previous.source_hash, retiredName));
+}
+
+/**
+ * removePlugin(configHome, { expectedSourceHash, retiredName }) -> { removed: true, unchanged, retired_deleted }
+ * Same verification as replacePlugin, then the copy is renamed to `retiredName` and deleted after it verifies again.
+ * An absent skills/kordrun is a no-op (unchanged true); a leftover retired copy from an interrupted removal is deleted
+ * when it verifies at the expected hash. Nothing else in the Claude directory is touched.
+ */
+export function removePlugin(configHome, { expectedSourceHash, retiredName } = {}) {
+  const { target, retired } = managedArguments(configHome, retiredName, [['expectedSourceHash', expectedSourceHash, false]]);
+  if (!lstatOrNull(target)) {
+    if (!lstatOrNull(retired)) return { removed: true, unchanged: true, retired_deleted: false };
+    if (!deleteRetired(retired, expectedSourceHash, retiredName)) fail('not-managed', 'The retired copy ' + retiredName + ' is not the recorded Kordrun install; it was kept.' + managedTail(undefined));
+    return { removed: true, unchanged: false, retired_deleted: true };
+  }
+  verifyManaged(target, expectedSourceHash, managedContext);
+  if (lstatOrNull(retired)) fail('install-collision', 'The retired-copy name ' + retiredName + ' already exists in the Claude configuration directory.' + managedTail(undefined));
+  renameWithRetry(target, retired);
+  return { removed: true, unchanged: false, retired_deleted: deleteRetired(retired, expectedSourceHash, retiredName) };
+}
+
+/**
+ * restorePlugin(configHome, { targetSourceHash, retiredName, fallbackArtifact }) -> { restored_source_hash, unchanged, source }
+ * Makes skills/kordrun the copy with `targetSourceHash` again (null: no plugin). The source is the retired copy when it
+ * verifies at that hash, otherwise `fallbackArtifact` (for example the retained release's plugin/) when it does; with
+ * neither, it refuses before touching anything. A different copy at skills/kordrun is moved aside and deleted only
+ * when it verifies (an edited or foreign copy refuses). A target already at the hash is unchanged.
+ */
+export function restorePlugin(configHome, { targetSourceHash, retiredName, fallbackArtifact } = {}) {
+  const { home, skills, target, retired } = managedArguments(configHome, retiredName, [['targetSourceHash', targetSourceHash, true]]);
+  if (fallbackArtifact !== undefined && fallbackArtifact !== null && (typeof fallbackArtifact !== 'string' || fallbackArtifact === '')) fail('usage', 'fallbackArtifact must be an artifact folder when given.');
+  const existing = lstatOrNull(target);
+  if (existing && targetSourceHash !== null && !existing.isSymbolicLink() && existing.isDirectory() && verifiesAt(target, targetSourceHash, managedContext(undefined))) {
+    // Already restored; a retired duplicate at the same hash is removed, anything else is kept.
+    deleteRetired(retired, targetSourceHash, retiredName);
+    return { restored_source_hash: targetSourceHash, unchanged: true, source: 'installed' };
+  }
+  let source = null;
+  if (targetSourceHash !== null) {
+    if (lstatOrNull(retired) && verifiesAt(retired, targetSourceHash, retiredContext(retiredName))) source = 'retired';
+    else if (fallbackArtifact && verifiesAt(resolve(fallbackArtifact), targetSourceHash, ARTIFACT)) source = 'fallback';
+    else fail('artifact-invalid', 'No verified copy of the plugin to restore is available (neither the retired copy nor a fallback artifact matches); nothing changed. ' + RECOVERY);
+  }
+  if (existing) {
+    const current = verifyManaged(target, null, managedContext);
+    const aside = '.kordrun-retired-' + randomUUID();
+    renameWithRetry(target, join(home, aside));
+    deleteRetired(join(home, aside), current.source_hash, aside);
+  }
+  if (source === 'retired') {
+    ensureFolder(skills, 'not-managed', 'skills in the Claude configuration directory', managedTail(undefined));
+    renameWithRetry(retired, target);
+  } else if (source === 'fallback') {
+    installPlugin(resolve(fallbackArtifact), home);
+  }
+  return { restored_source_hash: targetSourceHash, unchanged: false, source: source ?? 'removed' };
 }
 
 export function main(argv = process.argv.slice(2), env = process.env) {

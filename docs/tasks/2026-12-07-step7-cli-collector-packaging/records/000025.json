@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "sequence": 25,
+  "recorded_at": "2026-12-07T16:33:48.878Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D012",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a52b689e5a54f7158",
+    "profile": null,
+    "phase": "implement",
+    "group": "G6",
+    "dependencies": [
+      "D010",
+      "D011"
+    ],
+    "ownership": [
+      "tests/kordrun-cli.test.mjs",
+      "tests/kordrun-recovery.test.mjs",
+      "tests/kordrun-fixtures.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/012-tests-gaps-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/012-tests-gaps-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "7c7e5a91b84eddaa8eb3e1c6f5d0f6d4541cba710a8c245513cb376d329ec201"
+  }
+}

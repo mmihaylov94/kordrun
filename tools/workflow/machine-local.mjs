@@ -4,7 +4,7 @@
 // copies or moves anything, and it never imports the configuration loader (the hook path stays light).
 // Diagnostics, warnings and thrown messages name sources and variables only, never their values.
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { decodeUtf8, parseJson } from './config-json.mjs';
 
@@ -223,6 +223,66 @@ export function machineDefaults({ platform = process.platform, env = process.env
     warnings.push('default:/machine/collector_install_dir: both the legacy and the Kordrun default collector install directories exist; the default is omitted here (the collector refuses until an explicit migration in roadmap step 9).');
   }
   return result;
+}
+
+// --------------------------------------------------------------------------------------------------
+// Test-guard roots (step 7 D8): the real account's default Kordrun and Dayflow locations
+// --------------------------------------------------------------------------------------------------
+/**
+ * The real account's default roots that an explicit override may neither name nor lie inside while the test guard
+ * is on: the data homes `<LOCALAPPDATA>\Kordrun` and `<LOCALAPPDATA>\Dayflow` (POSIX `$XDG_DATA_HOME/{kordrun,dayflow}`),
+ * the machine-file folder `<APPDATA>\Kordrun` (POSIX `$XDG_CONFIG_HOME/kordrun`) and `~/.claude`. Each is computed from
+ * `env` and from an empty environment, for `home` (default: homedir(), which follows USERPROFILE/HOME) and for the
+ * operating system's profile directory (which ignores a redirected USERPROFILE/HOME). Pure apart from userInfo().
+ */
+export function realDefaultRoots({ env = process.env, platform = process.platform, home } = {}) {
+  const api = pathApi(platform);
+  const homes = new Set([home ?? homedir()]);
+  try { homes.add(userInfo().homedir); } catch { /* no profile information */ }
+  const roots = new Set();
+  for (const base of homes) {
+    if (!set(base)) continue;
+    for (const variant of [env ?? {}, {}]) {
+      const data = dataHome(platform, variant, base);
+      if (isWindows(platform)) {
+        roots.add(api.join(data, 'Kordrun'));
+        roots.add(api.join(data, 'Dayflow'));
+        const roaming = set(variant.APPDATA) && win32.isAbsolute(variant.APPDATA) ? variant.APPDATA : win32.join(base, 'AppData', 'Roaming');
+        roots.add(api.join(roaming, 'Kordrun'));
+      } else {
+        roots.add(api.join(data, 'kordrun'));
+        roots.add(api.join(data, 'dayflow'));
+        const config = set(variant.XDG_CONFIG_HOME) && posix.isAbsolute(variant.XDG_CONFIG_HOME) ? variant.XDG_CONFIG_HOME : posix.join(base, '.config');
+        roots.add(api.join(config, 'kordrun'));
+      }
+      roots.add(api.join(base, '.claude'));
+    }
+  }
+  return [...roots];
+}
+
+/** True when `path` equals `parent` or lies inside it (machinePathKey form; links resolved where possible). */
+export function pathWithin(path, parent, platform = process.platform) {
+  if (!set(path) || !set(parent)) return false;
+  const separator = isWindows(platform) ? '\\' : '/';
+  const target = machinePathKey(platform, path);
+  const base = machinePathKey(platform, parent);
+  return target === base || target.startsWith(base.endsWith(separator) ? base : base + separator);
+}
+
+/**
+ * True when `path` equals one of realDefaultRoots(options) or lies inside one (filesystem comparison form, so a
+ * differently cased or trailing-separator spelling on Windows still matches). Options as realDefaultRoots.
+ */
+export function insideRealDefault(path, options = {}) {
+  if (!set(path)) return false;
+  const platform = options.platform ?? process.platform;
+  const separator = isWindows(platform) ? '\\' : '/';
+  const target = machinePathKey(platform, path);
+  return realDefaultRoots(options).some(root => {
+    const base = machinePathKey(platform, root);
+    return target === base || target.startsWith(base.endsWith(separator) ? base : base + separator);
+  });
 }
 
 // --------------------------------------------------------------------------------------------------

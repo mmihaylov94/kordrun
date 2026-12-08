@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "sequence": 56,
+  "recorded_at": "2026-12-07T21:50:09.552Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D028",
+    "worker_id": "W-docs",
+    "mode": "resume",
+    "role": "kordrun:docs-updater",
+    "runtime_id": "a38c85bac72a702b0",
+    "profile": null,
+    "phase": "docs",
+    "group": "G10",
+    "dependencies": [
+      "D025"
+    ],
+    "ownership": [
+      "docs/USER_WORKFLOWS.md",
+      "docs/AGENT_AUDIT.md",
+      "docs/WORKFLOW_PLATFORM_ROADMAP.md",
+      "README.md",
+      "AGENTS.md",
+      "CLAUDE.md"
+    ],
+    "snapshot": "a7fa3e9f329610548651a04c177490bca400641c5760fddda4320a44b7ba03df",
+    "prompt_path": "agents/028-docs-repair2-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/028-docs-repair2-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "4739d235caa943f8a21417a57dc1684101f3a83d23aff4d8d9c8b5bcdc474d8b"
+  }
+}

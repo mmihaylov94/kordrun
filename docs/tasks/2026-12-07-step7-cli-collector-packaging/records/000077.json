@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "sequence": 77,
+  "recorded_at": "2026-12-08T05:35:55.209Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D037",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a52b689e5a54f7158",
+    "profile": null,
+    "phase": "implement",
+    "group": "G13",
+    "dependencies": [
+      "D035",
+      "D036"
+    ],
+    "ownership": [
+      "tests/kordrun-plugin-only.test.mjs",
+      "scripts/acceptance/step7-tarball.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/037-tests-plugin-only-run-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/037-tests-plugin-only-run-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "cf25953955a6b0a2218abdc5d3d0afcc721d9164e462fec4317b679a2739deb8"
+  }
+}

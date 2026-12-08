@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 14,
+  "recorded_at": "2026-12-07T15:36:09.737Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D005",
+    "outcome": "completed",
+    "result_path": "agents/005-impl-release-result.md",
+    "runtime_id": "ab276aab1b84d646e"
+  },
+  "evidence": {
+    "path": "agents/005-impl-release-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "d2d8d8f24668a9900676176a057aa9aa8e15401e3933e648803142ea651473a9"
+  }
+}

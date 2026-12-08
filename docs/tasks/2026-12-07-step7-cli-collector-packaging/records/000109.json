@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 109,
+  "recorded_at": "2026-12-08T08:31:45.739Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D050",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/050-tests-repair1-result.md",
+    "runtime_id": "a52b689e5a54f7158"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/050-tests-repair1-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "bfe95ea8c9f6eecf6b995b329fbc8e2d9c5c51aa706111c86c33f8a64f069894"
+  }
+}

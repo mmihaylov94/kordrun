@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 33,
+  "recorded_at": "2026-12-07T16:55:52.572Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D015",
+    "outcome": "completed",
+    "result_path": "agents/015-reviewer-resume-result.md",
+    "runtime_id": "ac345056d4cfbc572"
+  },
+  "evidence": {
+    "path": "agents/015-reviewer-resume-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "dafa806a4a0442948d38646c18d908303bb1fec1723b3740bbec644e7ad488a8"
+  }
+}

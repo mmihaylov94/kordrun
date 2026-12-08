@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 106,
+  "recorded_at": "2026-12-08T08:25:55.301Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D047",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/047-reviewer-ownership-result.md",
+    "runtime_id": "ac345056d4cfbc572"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/047-reviewer-ownership-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "d34b9d91f26594c2e06c74056b160548e781f975423ad6723f52b0bd9ca9908a"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 82,
+  "recorded_at": "2026-12-08T05:41:07.396Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D039",
+    "worker_id": "W-reviewer",
+    "mode": "resume",
+    "role": "kordrun:code-reviewer",
+    "runtime_id": "ac345056d4cfbc572",
+    "profile": null,
+    "phase": "review",
+    "group": "G14",
+    "dependencies": [
+      "D035",
+      "D037",
+      "D038"
+    ],
+    "ownership": [],
+    "snapshot": "770372242ea38cbbf30e193e5628051760a4fed83666b7858d0b100162b9faf0",
+    "prompt_path": "agents/039-reviewer-s4-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/039-reviewer-s4-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "efdfb3eea3ed3cf5ce1df0af616af687ef088a92888fcee6f77e6a0918b2ec41"
+  }
+}

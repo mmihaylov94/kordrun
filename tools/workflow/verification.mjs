@@ -372,10 +372,12 @@ function readManifest(env, rel, at, diagnostics) {
  * platform; otherwise the live resolution for the current platform when the evidence was rendered on this platform
  * and the referenced record's sources equal the current ones (verify select uses exactly that). In any other case
  * argv hashes and cwd cannot be recomputed and are taken from the evidence; check reports platform-differs.
+ * Sources are equal when the project file hash and the shared defaults hash are equal; the shared label
+ * (`shared:<package version>`) is information only and is not compared (decision 006).
  */
 function sameSources(a, b) {
   const pa = sourceOf(a, 'project'), pb = sourceOf(b, 'project'), sa = sourceOf(a, 'shared'), sb = sourceOf(b, 'shared');
-  return Boolean(pa && pb && sa && sb) && pa.sha256 === pb.sha256 && sa.label === sb.label && sa.sha256 === sb.sha256;
+  return Boolean(pa && pb && sa && sb) && pa.sha256 === pb.sha256 && sa.sha256 === sb.sha256;
 }
 function selectionBasis(env, evidence, entry) {
   const live = env.configuration;

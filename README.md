@@ -14,8 +14,7 @@ the delivery remote, branches and slug, and evaluates exact-head CI readiness, d
 `runtime override` records explicit user-instruction overrides, including local-commit delivery. The machine-local
 file, the `KORDRUN_*` variables (with `DAYFLOW_*` fallback) and the store selection rules are described in
 [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md). The closeout behavior is fixture-tested; live Dayflow and Claude results are in the
-[roadmap checklist](docs/WORKFLOW_PLATFORM_ROADMAP.md), and hosted CI results are reported in the pull request. Full YAML parsing of workflow files, automatic plugin upgrade and rollback, collector installation/update packaging,
-live service upgrade, the permissions rollout, the second-project pilot and PostgreSQL remain unimplemented in their later roadmap stages. Plugin artifact build, verification and install by path are implemented and fixture-tested; their live acceptance is tracked in the step 6 checklist of the roadmap.
+[roadmap checklist](docs/WORKFLOW_PLATFORM_ROADMAP.md), and hosted CI results are reported in the pull request. Full YAML parsing of workflow files, the permissions rollout (step 8), a Linux service (step 9), the second-project pilot (step 10) and PostgreSQL (steps 11-13) remain unimplemented in their later roadmap stages. Plugin artifact build, verification and install by path are implemented and fixture-tested; their live acceptance is tracked in the step 6 checklist of the roadmap. The packaged `kordrun` command (release tarball from `npm run release:pack`; init, check, update, rollback, remove, recover, status, doctor, service, project, report, telemetry) and the F-05 collector identity are implemented and fixture-tested; accepted in isolated live runs (roadmap step 7 checklist), and hosted CI results are in the pull request.
 
 ## Develop and verify
 
@@ -26,11 +25,11 @@ npm run check
 npm run pack:local
 ```
 
-The archive is `dist/kordrun-0.1.0-dev.0.tgz`. It can be installed from a local path without an
+The archive is `dist/kordrun-<version>.tgz` (the version is printed by the command). It can be installed from a local path without an
 npm account or registry publication:
 
 ```sh
-npm install --ignore-scripts --offline --no-audit --no-fund /absolute/path/to/kordrun-0.1.0-dev.0.tgz
+npm install --ignore-scripts --offline --no-audit --no-fund /absolute/path/to/kordrun-<version>.tgz
 ```
 
 The npm archive is a development snapshot. npm installation alone copies files without activation.
@@ -38,6 +37,9 @@ Use the explicit [user-level workflow installation](docs/USER_WORKFLOWS.md) to e
 `/kordrun:bug` and `/kordrun:follow-up` across local projects. It does not install services or replace the Dayflow collector.
 `private: true` prevents npm publication. The source repository is public; package distribution
 remains local, with no npm publication or hosted package release.
+The release tarball (`npm run release:pack`, installed with `npm install -g --offline --ignore-scripts <tgz>`) and the `kordrun`
+command are described in [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md#packaged-command-line). The Windows collector
+service is managed by it; Linux has no service yet (step 9). npm publication is not planned.
 
 ## Claude workflows
 

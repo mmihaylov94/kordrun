@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 24,
+  "recorded_at": "2026-12-07T16:33:47.702Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D010",
+    "outcome": "completed",
+    "result_path": "agents/010-impl-collector-fix-result.md",
+    "runtime_id": "a0cf44189ed0267df"
+  },
+  "evidence": {
+    "path": "agents/010-impl-collector-fix-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "4e113380816337a9cce7aacd4094d988b19592b507ea3aca5324ff6e2d638072"
+  }
+}
