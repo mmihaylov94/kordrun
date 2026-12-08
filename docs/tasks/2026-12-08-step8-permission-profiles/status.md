@@ -1,22 +1,28 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-08T18:47:39.307Z.
+Recorded through: 2026-12-08T19:03:05.510Z.
 
-Stage: implement
+Stage: Delivery observed: ready
 
-Next: Dispatch the implementer and the test writer in parallel against the settled interfaces.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
 
-Critique D004/D005 done; all findings dispositioned in plan/003-critique-dispositions.md (planner not resumed, amendments fully specified). Coordinator spike evidence/002 confirms the ask/deny classifier. Implementation and tests are next, with disjoint ownership.
+Evidence: [evidence/016-delivery.md](evidence/016-delivery.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/13
+Observed head: 3e1e384948d5625070d689a907684e1f5358ee50
 
 Recorded open items:
-- Implementer: profile JSON, permissions-settings.mjs, permissions.mjs, main.mjs, lifecycle.mjs, package.json
-- Test writer: three new test files, fixtures, package assertion, live driver
-- Stable verification wave: checks, independent review, docs draft
-- Live Windows and WSL2 runs with the temporary CLAUDE_CONFIG_DIR (owner sign-in to confirm)
-- Docs, roadmap, delivery
+- Owner review of PR #13 (not merged)
+- Hosted CI on the audit closure commit (reported in the PR)
+- Step 8 checklist row 10: VS Code with a custom settings location and telemetry capture (F-03)
+- Step 8 checklist row 11: telemetry setup and permissions on one settings file; FU-1 telemetry message text
+- Step 8 checklist row 6: live run with a present managed policy file or registry value
+- Interactive approval prompts and gh pr create not exercised live
+- FU-2: step 7 collector timing tests fail under local load
+- FU-3: optional hardening of the D025 test helpers
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

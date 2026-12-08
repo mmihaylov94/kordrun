@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-08T18:47:49.667Z. Report: 3f4dc20d-2329-4368-9f08-3c56925b6c99. **Provisional.**
+Generated: 2026-12-08T19:03:16.703Z. Report: 041204a4-e88f-4b5d-a3e1-6f2e3d3b4565. **Provisional.**
 
-Observed API requests: 712. Total tokens with all fields present: 118908667.
+Observed API requests: 720. Total tokens with all fields present: 120796613.
 
-Observed event span: 32866722 ms. API-request time: 8104023 ms. These are not summed agent/task wall time.
+Observed event span: 33792021 ms. API-request time: 8168124 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -16,7 +16,7 @@ Observed event span: 32866722 ms. API-request time: 8104023 ms. These are not su
 | docs/tasks/2026-12-08-step8-permission-profiles / kordrun:test-writer | claude-sonnet-5-5 | high | 2681711 | 110 | 2292 | 226272 | 19537503 | 970626 | stopped | agent:custom |
 | docs/tasks/2026-12-08-step8-permission-profiles / claude-code-guide | claude-haiku-5-5 | medium | 86213 | 12 | 113898 | 20471 | 611607 | 117138 | stopped | agent:builtin:claude-code-guide |
 | docs/tasks/2026-12-08-step8-permission-profiles / compaction | claude-opus-5-5 | high | unavailable | 2 | 4805 | 16772 | 569668 | 1474 | request_observations | compact |
-| docs/tasks/2026-12-08-step8-permission-profiles / coordinator | claude-opus-5-5 | high | unavailable | 316 | 704 | 275137 | 54339088 | 720753 | request_observations | sdk |
+| docs/tasks/2026-12-08-step8-permission-profiles / coordinator | claude-opus-5-5 | high | unavailable | 324 | 722 | 280426 | 56213538 | 728942 | request_observations | sdk |
 | docs/tasks/2026-12-08-step8-permission-profiles / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 3449 | 281 | 0 | 0 | request_observations | generate_session_title |
 
 ## Unidentified lifecycle observations
