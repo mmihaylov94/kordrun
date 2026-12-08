@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 10,
+  "recorded_at": "2026-12-08T10:18:09.118Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D005",
+    "worker_id": "W-critic",
+    "mode": "resume",
+    "role": "kordrun:plan-critic",
+    "runtime_id": "a2b352b1c39201ff0",
+    "profile": null,
+    "phase": "critique",
+    "group": "G4",
+    "dependencies": [
+      "D004"
+    ],
+    "ownership": [
+      "READ ONLY"
+    ],
+    "snapshot": "1ff07ab",
+    "prompt_path": "agents/005-critic-resume-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/005-critic-resume-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "b76a282e9b5442c67d7ccb76220060fcf49e3605c207740d543c371750382768"
+  }
+}

@@ -33,6 +33,8 @@ test('private archive installs offline without activating hooks or including aud
   assert.ok(files.includes('docs/workflow-config/project-config.v1.schema.json'));
   // Machine-local resolution (imported by agent-audit.mjs) and CI inventory derivation ship with the runtime.
   for (const required of ['tools/workflow/machine-local.mjs', 'tools/workflow/ci-inventory.mjs']) assert.ok(files.includes(required), required);
+  // Step 8: the permission profile data file and its engine ship with the package (tools/cli/*.mjs does not match a .json file).
+  for (const required of ['tools/cli/permission-profile.v1.json', 'tools/cli/permissions-settings.mjs', 'tools/cli/permissions.mjs', 'tests/permission-profile.test.mjs', 'tests/permissions-settings.test.mjs', 'tests/kordrun-permissions.test.mjs']) assert.ok(files.includes(required), required);
   for (const required of ['tools/workflow/config-loader.mjs', 'tools/workflow/config-json.mjs', 'tools/workflow/config-schema.mjs', 'tools/workflow/config-defaults.v1.json',
     'tests/config-fixtures.mjs', 'tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs']) assert.ok(files.includes(required), required);
   for (const name of files) {

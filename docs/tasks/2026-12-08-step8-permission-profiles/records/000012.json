@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 12,
+  "recorded_at": "2026-12-08T10:21:59.040Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "implement",
+    "next_action": "Dispatch the implementer and the test writer in parallel against the settled interfaces.",
+    "open_items": [
+      "Implementer: profile JSON, permissions-settings.mjs, permissions.mjs, main.mjs, lifecycle.mjs, package.json",
+      "Test writer: three new test files, fixtures, package assertion, live driver",
+      "Stable verification wave: checks, independent review, docs draft",
+      "Live Windows and WSL2 runs with the temporary CLAUDE_CONFIG_DIR (owner sign-in to confirm)",
+      "Docs, roadmap, delivery"
+    ],
+    "summary": "Critique D004/D005 done; all findings dispositioned in plan/003-critique-dispositions.md (planner not resumed, amendments fully specified). Coordinator spike evidence/002 confirms the ask/deny classifier. Implementation and tests are next, with disjoint ownership."
+  },
+  "evidence": null
+}
