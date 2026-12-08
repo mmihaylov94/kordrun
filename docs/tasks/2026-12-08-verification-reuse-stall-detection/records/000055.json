@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sequence": 55,
+  "recorded_at": "2026-12-08T22:11:04.149Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "repair-2",
+    "next_action": "Dispatch D026 (A), D027 (tests), D028 (docs).",
+    "open_items": [
+      "Impl A: C12 null-as-none and baseline_review",
+      "Tests: C12 cases and fixture updates",
+      "Docs: N2 and C12",
+      "S3 single check run",
+      "Reviewer gate with actual results",
+      "Dayflow comparison evidence, outcome, delivery"
+    ],
+    "summary": "S2 npm run check exit 1 (AC-13 intermittent, standalone 17/17; C13 pre-existing per step 8 FU-2). Re-review closed all 12 original findings; new N1 (device null skips shared-path rules) and N2 (docs). Repair round 2 of 2 under decision C12."
+  },
+  "evidence": null
+}

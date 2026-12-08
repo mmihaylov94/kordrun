@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "sequence": 47,
+  "recorded_at": "2026-12-08T21:42:09.837Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D023",
+    "worker_id": "W-docs-plugin",
+    "mode": "new",
+    "role": "kordrun:docs-updater",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "docs-apply",
+    "group": "G9",
+    "dependencies": [
+      "D019",
+      "D020",
+      "D021"
+    ],
+    "ownership": [
+      "plugin/docs/AUDIT.md",
+      "plugin/docs/WORKFLOW.md",
+      "plugin/docs/FOLLOW_UP.md",
+      "plugin/skills/test/SKILL.md",
+      "plugin/skills/follow-up/SKILL.md",
+      "plugin/skills/task/SKILL.md",
+      "plugin/skills/bug/SKILL.md",
+      "plugin/skills/ci/SKILL.md",
+      "docs/WORKFLOW_AUDIT_RECORDS.md"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/023-docs-plugin-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/023-docs-plugin-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "36857a04776682d472d95d16c3891385bae0c79147091823e830326a5436d47c"
+  }
+}

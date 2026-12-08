@@ -10,8 +10,8 @@ import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir, projec
 import { openStore, pathKey } from './audit-store.mjs';
 import { STORE_ERROR_CODES } from './machine-local.mjs';
 import {
-  main as record, readTaskRecords, initializeTask, appendConfigResolution, appendTaskOverride, configResolutions, latestConfigResolution, openItems, workerState,
-  OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
+  main as record, readTaskRecords, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
+  workerState, OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
 import { main as fingerprint, manifest as manifestOf, compareManifests, validateManifest } from './fingerprint.mjs';
@@ -646,6 +646,149 @@ async function overrideCommand(args, root, cwd) {
     return 3;
   }
 }
+// Progress and stall detection (plan 005 section 5). progress.mjs is imported only here, never on the hook path. Nothing in
+// this section stops, signals or starts any work; a probable stall is reported for the person running the task.
+const COLLECTOR_HOOKS = new Set(['SubagentStart', 'SubagentStop', 'PostToolUse', 'PostToolUseFailure']);
+const PROGRESS_TYPES = new Set(['progress', 'progress-state']);
+const ISO_NOW = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+/**
+ * Collector observations of the sessions bound to this task, read with the same stores `report` uses (the checkout store
+ * and the user store from machine-local resolution, through audit-report collectSources). Positive activity only: api_request,
+ * SubagentStart, SubagentStop and Agent/Task PostToolUse(Failure). Observations keep their timestamp source (hook times are
+ * receipt times) and carry no session ID, agent ID or model. status: available | unbound | unavailable (never an error).
+ */
+async function collectorObservations(root, taskPath) {
+  try {
+    const checkoutStore = projectStoreDir(root).dir;
+    const userDir = userStoreDir(process.env);
+    const dataDir = userDir && existsSync(userDir) ? userDir : undefined;
+    if (!existsSync(join(root, checkoutStore)) && dataDir === undefined) {
+      return { status: 'unavailable', observations: [], warnings: ['no collector store was found; progress uses task records only (expected where no collector runs)'] };
+    }
+    const { collectSources } = await import('./audit-report.mjs');
+    const { events, bindings } = collectSources(root, { dataDir, storeDir: checkoutStore });
+    const sessions = new Set(bindings.filter(binding => binding.task_path === taskPath).map(binding => binding.session_id));
+    if (!sessions.size) return { status: 'unbound', observations: [], warnings: [] };
+    const observations = [];
+    for (const event of events) {
+      if (!sessions.has(event?.session_id) || !Number.isFinite(Date.parse(event.timestamp))) continue;
+      const kind = event.kind === 'api_request' ? 'api_request' : event.kind === 'hook' && COLLECTOR_HOOKS.has(event.event) ? event.event : null;
+      if (!kind) continue;
+      observations.push({ at: new Date(Date.parse(event.timestamp)).toISOString(), source: 'collector', kind,
+        timestamp_source: event.timestamp_source === 'event' ? 'event' : 'received', sequence: null });
+    }
+    return { status: 'available', observations, warnings: [] };
+  } catch (error) {
+    return { status: 'unavailable', observations: [], warnings: ['the collector could not be read (' + scrubRoot(root, firstLine(error?.message ?? error)) + '); progress uses task records only'] };
+  }
+}
+/** Recorded configuration for progress: thresholds and command expectations from the latest resolution (version 2 only). */
+function progressSettings(effective) {
+  return { projectThresholds: effective?.progress?.thresholds ?? null, resolvedCommands: effective?.resolved_commands ?? null };
+}
+/** One evaluation at nowMs: the live classification, the measures and the progress-state events --record would append. */
+function evaluateProgress(progress, records, settings, collector, nowMs, { recording = false } = {}) {
+  const { thresholds, source } = progress.mergeThresholds(settings.projectThresholds);
+  // Minor 4: the evaluation sees the task as of nowMs. Pending work, phase and the previous recorded state come from the
+  // records recorded at or before it, so a --now before a later result or outcome record is not reported idle. Recording
+  // (nowMs is the clock) plans from every verified record, because appended states must chain to the last stored one.
+  const asOf = recording ? records : records.filter(item => Date.parse(item.recorded_at) <= nowMs);
+  const observations = [...progress.observationsFromRecords(asOf), ...collector.observations];
+  const waits = progress.waitsFromRecords(asOf, { resolvedCommands: settings.resolvedCommands });
+  const context = progress.taskProgressContext(records.filter(item => Date.parse(item.recorded_at) <= nowMs));
+  const now = new Date(nowMs).toISOString();
+  const live = progress.classifyProgress({ now, observations, waits, pending: context.pending, thresholds, collector: collector.status });
+  const events = progress.planProgressRecords({ records: asOf, observations, waits, thresholds, thresholdsSource: source, now, collector: collector.status });
+  const measures = progress.progressMeasures({ start: context.start ?? now, end: now, observations, waits, quietMs: thresholds.quiet_minutes * 60000,
+    graceMs: thresholds.usage_limit_grace_minutes * 60000 });
+  const current = events.filter(event => !event.detected_after_fact).at(-1) ?? null;
+  const previous = asOf.filter(item => item.event.type === 'progress-state').at(-1)?.event.state ?? null;
+  return { now, live, events, measures, thresholds, source, context, current, previous };
+}
+const recordPaths = (taskPath, appended) => appended.map(item => taskPath + '/records/' + String(item.sequence).padStart(6, '0') + '.json');
+/**
+ * runtime progress <task-dir> [--record] [--now <iso>]. Without --record: the read-only live view (no lock, no writes).
+ * --record appends progress-state records under the task write lock, only on change; --now is refused with it.
+ * Exit 0 any state except probable-stall, 1 probable-stall, 2 invalid input, 3 precondition (task lock, unknown task).
+ */
+async function progressCommand(args, root) {
+  const print = fields => console.log(JSON.stringify({ kind: 'kordrun-progress', schema_version: 1, ...fields }, null, 2));
+  const invalid = message => { print({ ok: false, diagnostics: [{ code: 'usage', message }] }); return 2; };
+  let parsed;
+  try { parsed = parseArgs({ args, allowPositionals: true, options: { record: { type: 'boolean' }, now: { type: 'string' } } }); } catch { parsed = null; }
+  if (!parsed || parsed.positionals.length !== 1) return invalid('Usage: progress <task-dir> [--record] [--now <iso>]');
+  const recordMode = Boolean(parsed.values.record);
+  if (recordMode && parsed.values.now !== undefined) return invalid('--now is refused together with --record; recorded states use the recording clock');
+  let nowMs = null;
+  if (parsed.values.now !== undefined) {
+    if (!ISO_NOW.test(parsed.values.now) || !Number.isFinite(Date.parse(parsed.values.now))) return invalid('--now must be an ISO 8601 time with a time zone, for example 2026-12-08T20:00:00Z');
+    nowMs = Date.parse(parsed.values.now);
+  }
+  const taskPath = parsed.positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
+  try {
+    const configuration = taskConfiguration(root, taskPath);
+    if (recordMode && configuration.configured && configuration.state === 'changed-unresolved') {
+      throw preconditionError('config-changed-unresolved', CHANGED_NOTE + '; run runtime resume ' + taskPath + ' first', { changed_sources: [...configuration.changed_sources] });
+    }
+    const settings = progressSettings(configuration.configured ? configuration.latest.resolution.effective : null);
+    const progress = await import('./progress.mjs');
+    const collector = await collectorObservations(root, taskPath);
+    let result, appended = [], staleLock = null;
+    if (!recordMode) result = evaluateProgress(progress, readTaskRecords(root, taskPath, { tasksRoot: configuration.tasksRoot }), settings, collector, nowMs ?? Date.now());
+    else {
+      const written = appendProgressStates(root, taskPath, records => {
+        result = evaluateProgress(progress, records, settings, collector, Date.now(), { recording: true });
+        return result.events;
+      }, { tasksRoot: configuration.tasksRoot });
+      appended = written.appended; staleLock = written.staleLock ?? null;
+    }
+    const { live, current } = result;
+    print({ ok: true, evaluated_at: result.now, state: live.state, previous_recorded_state: result.previous,
+      reason_code: current && current.state === live.state ? current.reason_code : live.reason_code, reason: current && current.state === live.state ? current.reason : live.reason,
+      recovery_action: live.recovery_action, phase: result.context.phase, open_wait: live.open_wait, last_progress: live.last_progress,
+      collector: collector.status, thresholds: result.thresholds, thresholds_source: result.source, measures: result.measures,
+      recorded: recordPaths(taskPath, appended), ...(recordMode ? {} : { would_record: result.events.length }),
+      ...(staleLock ? { stale_lock: staleLock } : {}),
+      warnings: collector.warnings, notes: ['Kordrun does not stop processes. Collector absence is never evidence of a stall; hook times are receipt times.'] });
+    return live.state === 'probable-stall' ? 1 : 0;
+  } catch (error) {
+    if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
+    if (error?.code !== PRECONDITION) throw error;
+    console.log(JSON.stringify({ kind: 'kordrun-precondition', code: error.precondition, message: scrubRoot(root, error.message), details: error.details ?? {} }, null, 2));
+    return 3;
+  }
+}
+/**
+ * Resume integration (decision C6): only tasks that already contain progress or progress-state records get gaps detected
+ * after the fact and the current state appended, so historical tasks and their resume output are untouched. Returns null
+ * when the task has no progress records; a held lock is reported as { recorded: false, reason: 'task-locked' } and never
+ * fails the resume.
+ */
+async function resumeProgress(root, taskPath) {
+  const tasksRoot = parentOf(taskPath);
+  let records;
+  try { records = readTaskRecords(root, taskPath, { tasksRoot }); } catch { return null; }
+  if (!records.some(item => PROGRESS_TYPES.has(item.event.type))) return null;
+  try {
+    const settings = progressSettings(latestConfigResolution(root, taskPath, { tasksRoot })?.resolution?.effective ?? null);
+    const progress = await import('./progress.mjs');
+    const collector = await collectorObservations(root, taskPath);
+    let result;
+    const written = appendProgressStates(root, taskPath, locked => {
+      result = evaluateProgress(progress, locked, settings, collector, Date.now(), { recording: true });
+      return result.events;
+    }, { tasksRoot });
+    const appended = written.appended;
+    return { recorded: appended.length > 0, ...(appended.length ? {} : { reason: 'unchanged' }), state: result.live.state,
+      reason_code: result.current && result.current.state === result.live.state ? result.current.reason_code : result.live.reason_code,
+      records: recordPaths(taskPath, appended), collector: collector.status, ...(written.staleLock ? { stale_lock: written.staleLock } : {}),
+      note: 'Recorded at resume; run runtime progress ' + taskPath + ' for the live view.' };
+  } catch (error) {
+    if (error?.code === TASK_LOCKED) return { recorded: false, reason: 'task-locked' };
+    return { recorded: false, reason: 'error', message: scrubRoot(root, firstLine(error?.message ?? error)) };
+  }
+}
+
 /** SF-1: another Kordrun command holds the task's write lock; nothing was changed (JSON, exit 3). */
 function lockedPrecondition(root, error) {
   console.log(JSON.stringify({ kind: 'kordrun-precondition', code: 'task-locked', message: scrubRoot(root, error.message), details: {} }, null, 2));
@@ -665,7 +808,9 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   if (!command || ['help', '--help'].includes(command)) {
     console.log('Kordrun runtime: prepare | start <slug> --prompt-file <file> [--workflow feature|bug] [--branch <name>] [--base <ref>]');
     console.log('resume <task-dir> [--workflow feature|bug] | bind <task-dir> --session <actual-id> | record <task-dir> --input <event.json> | report <task-dir> | fingerprint [--manifest]');
-    console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix | verify check <task-dir> --evidence <file>');
+    console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] | verify check <task-dir> --evidence <file>');
+    console.log('progress <task-dir> [--record] [--now <iso>]   (read-only live view without --record; --record appends progress-state records on change;');
+    console.log('  JSON on stdout; exit 0 any state except probable-stall, 1 probable-stall, 2 invalid input, 3 precondition. Kordrun never stops processes)');
     console.log('delivery-context <task-dir> | ci-readiness <task-dir> --input <bundle>   (JSON on stdout; exit 0 ok, 1 stale/not ready/problems, 2 invalid input, 3 precondition)');
     console.log('dispatch-profile <task-dir> --role <role> --worker <worker-id>   (before every kordrun: Agent call or SendMessage resume: Agent parameters,');
     console.log('  profile_evidence and the decision dispatch|resume|replacement-required|blocked; exit 0 decided, 1 blocked, 2 invalid input, 3 precondition)');
@@ -687,6 +832,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     const tasksRoot = reportTasksRoot(root, args[0]); taskAt(root, args[0]); return report(args, root, { tasksRoot }); }
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
   if (command === 'override') return overrideCommand(args, root, cwd);
+  if (command === 'progress') return progressCommand(args, root);
   if (['verify', 'delivery-context', 'ci-readiness', 'dispatch-profile'].includes(command)) return consumer(command, args, root, cwd);
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -711,6 +857,9 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
         console.log(JSON.stringify({ kind: 'kordrun-precondition', code: 'override-evidence-changed', message: scrubRoot(root, error.message), details: error.details ?? {} }, null, 2));
         return 3;
       }
+      // C6: only tasks that already have progress records; otherwise the resume output is unchanged.
+      const progress = await resumeProgress(root, positionals[0].replaceAll('\\', '/').replace(/\/+$/, ''));
+      if (progress) resumed.progress = progress;
       console.log(JSON.stringify(resumed, null, 2));
     }
     return;

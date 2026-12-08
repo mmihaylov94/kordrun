@@ -2,13 +2,18 @@
 // Nothing here executes a configured command. Rendered lines are printed for the check runner's own
 // permission-checked shell tool and never enter selections, templates or evidence. Results in evidence are
 // runner-reported; this module checks their consistency, not that the commands ran.
+// Version 2 configurations add a route per content snapshot (verification-route.mjs): commands run, are covered by
+// another selected command, or reuse an earlier passing run; and a device section (device-scope.mjs). Version 1
+// evidence is checked exactly as before. Recorded argv, extra arguments and tool versions do not prove what ran.
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { resolveCommandArgv } from './config-loader.mjs';
 import { SHELLS, renderCommand } from './command-render.mjs';
+import { ROUTE_ACTIONS, classifyDelta, computeRoute, executionContext } from './verification-route.mjs';
+import { checkDevice, deviceShapeDiagnostics } from './device-scope.mjs';
 
 const EVIDENCE_KIND = 'kordrun-verification';
 const NOT_RECORDED = 'configuration not recorded';
@@ -19,6 +24,29 @@ const MAX_MANIFEST = 16 * 1024 * 1024;
 const OUTCOMES = ['passed', 'failed', 'not-run'];
 const MANUAL_STATUSES = ['pending', 'satisfied', 'not-applicable'];
 const GUIDANCE = 'No configuration applies to this task: follow the project instructions and the unconfigured test-skill path; nothing is required by this helper.';
+const TOOL_NAME = /^[a-z][a-z0-9._-]{0,63}$/;
+const MAX_TOOLS = 50;
+// verify check explanations: one fixed English sentence per route reason code.
+const REASON_TEXT = {
+  'no-prior': 'No earlier passing run of this command applies, so it runs.',
+  'prior-not-passed': 'The earlier run of this command did not pass, so it runs again.',
+  'content-affecting': 'Files outside the declared neutral paths changed since the earlier run, so it runs again.',
+  'instruction-changed': 'An instruction, tool settings, configuration or manual acceptance file changed since the earlier run, so it runs again.',
+  'mode-or-link-changed': 'A file mode, file type or link target changed since the earlier run, so it runs again.',
+  'reads-neutral-paths': 'This command reads neutral paths and files changed since the earlier run, so it runs again.',
+  'argv-changed': 'The command line, working directory or extra arguments differ from the earlier run, so it runs again.',
+  'platform-changed': 'The platform differs from the earlier run, so it runs again.',
+  'shell-changed': 'The shell differs from the earlier run, so it runs again.',
+  'config-sources-changed': 'The project configuration or shared defaults differ from the earlier run, so it runs again.',
+  'tools-changed': 'The runner-reported tool versions differ from the earlier run, so it runs again.',
+  'tools-unrecorded': 'Tool versions were not recorded for this run or the earlier run, so automatic reuse is not possible and it runs.',
+  'coverage-blocked-extra-args': 'A selected command covers this one, but extra arguments prevent coverage.',
+  'covered-by-run': 'Another selected command that runs in this route covers this command.',
+  'covered-by-reused': 'Another selected command whose earlier passing run is reused covers this command.',
+  'unchanged-snapshot': 'The content is unchanged since the passing run, so its result is reused.',
+  'neutral-delta': 'Only declared neutral paths changed since the passing run, so its result is reused.',
+  'reviewed-reuse': 'A recorded reviewer accepted reusing the earlier passing run.',
+};
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 /**
@@ -99,9 +127,14 @@ export function validateDecisions(input, effective, base = '') {
     add('decisions.type', '', 'the decisions must be a JSON object');
     return { diagnostics, decisions: null };
   }
-  const fields = ['schema_version', 'rules', 'manual_acceptance', 'docs', 'additional_commands', 'extra_args'];
+  // A version 2 configuration accepts decisions versions 1 and 2 and normalizes them to version 2 (reuse_reviews added).
+  const v2 = effective?.schema_version === 2;
+  const fields = ['schema_version', 'rules', 'manual_acceptance', 'docs', 'additional_commands', 'extra_args', ...(v2 ? ['reuse_reviews'] : [])];
   for (const key of Object.keys(input)) if (!fields.includes(key)) add('decisions.unknown-field', pointer(key), 'unknown field ' + JSON.stringify(key));
-  if (input.schema_version !== 1) add('decisions.schema-version', '/schema_version', 'schema_version must be 1');
+  if (v2) {
+    if (input.schema_version !== 1 && input.schema_version !== 2) add('decisions.schema-version', '/schema_version', 'schema_version must be 1 or 2');
+    else if (input.schema_version === 1 && Object.hasOwn(input, 'reuse_reviews')) add('decisions.unknown-field', '/reuse_reviews', 'reuse_reviews needs decisions schema_version 2');
+  } else if (input.schema_version !== 1) add('decisions.schema-version', '/schema_version', 'schema_version must be 1');
   const commands = effective?.resolved_commands ?? {};
   const docs = effective?.docs ?? [];
   const decided = (field, key, known, refused = new Set(), refusedMessage = '') => {
@@ -155,7 +188,25 @@ export function validateDecisions(input, effective, base = '') {
       extraOut[id] = [...list];
     }
   }
-  return { diagnostics, decisions: { schema_version: 1, rules, manual_acceptance: manual, docs: docDecisions, additional_commands: additionalOut, extra_args: extraOut } };
+  if (!v2) return { diagnostics, decisions: { schema_version: 1, rules, manual_acceptance: manual, docs: docDecisions, additional_commands: additionalOut, extra_args: extraOut } };
+  const reviews = input.reuse_reviews ?? [];
+  const reviewsOut = [];
+  if (!Array.isArray(reviews)) add('decisions.type', '/reuse_reviews', 'reuse_reviews must be an array of {command_id, reviewer, rationale}');
+  else {
+    reviews.forEach((review, index) => {
+      const at = pointer('reuse_reviews', index);
+      if (!isObject(review) || Object.keys(review).length !== 3 || !['command_id', 'reviewer', 'rationale'].every(name => Object.hasOwn(review, name))) {
+        add('decisions.entry-shape', at, 'each entry must be exactly {command_id, reviewer, rationale}');
+        return;
+      }
+      if (typeof review.command_id !== 'string' || !Object.hasOwn(commands, review.command_id)) add('decisions.unknown-command', at + '/command_id', 'unknown command ID ' + JSON.stringify(review.command_id));
+      else if (reviewsOut.some(item => item.command_id === review.command_id)) add('decisions.duplicate', at + '/command_id', JSON.stringify(review.command_id) + ' is reviewed more than once');
+      if (!nonEmpty(review.reviewer, 200)) add('decisions.reviewer', at + '/reviewer', 'reviewer must be a non-empty string of at most 200 characters');
+      if (!nonEmpty(review.rationale, 2000)) add('decisions.reason', at + '/rationale', 'rationale must be a non-empty string');
+      reviewsOut.push({ command_id: review.command_id, reviewer: review.reviewer, rationale: review.rationale });
+    });
+  }
+  return { diagnostics, decisions: { schema_version: 2, rules, manual_acceptance: manual, docs: docDecisions, additional_commands: additionalOut, extra_args: extraOut, reuse_reviews: reviewsOut } };
 }
 
 /**
@@ -267,7 +318,12 @@ const leakDiagnostics = (value, root, label) => leakPointers(value, root).map(at
 
 function exact(value, fields) { return isObject(value) && Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field)); }
 
+const TOP_V2 = ['schema_version', 'kind', 'task_id', 'project_id', 'configuration', 'content', 'shell', 'shell_detail', 'decisions', 'selection',
+  'prior', 'execution_context', 'route', 'results', 'reused_results', 'review_only_results', 'manual', 'additional_checks', 'device'];
+
+/** Shape of verification evidence version 1 (unchanged) or version 2 (route, reuse per command, execution context, device). */
 export function evidenceShapeDiagnostics(evidence) {
+  if (isObject(evidence) && evidence.schema_version === 2) return evidenceShapeV2(evidence);
   const diagnostics = [];
   const add = (code, at, message) => diagnostics.push({ code, pointer: at, message });
   const top = ['schema_version', 'kind', 'task_id', 'project_id', 'configuration', 'content', 'shell', 'shell_detail', 'decisions', 'selection',
@@ -277,6 +333,83 @@ export function evidenceShapeDiagnostics(evidence) {
     return diagnostics;
   }
   if (evidence.schema_version !== 1) add('evidence.schema-version', '/schema_version', 'schema_version must be 1');
+  commonShape(evidence, add);
+  const reuse = evidence.reuse;
+  if (reuse !== null) {
+    const delta = reuse?.content_delta;
+    const paths = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+    if (!exact(reuse, ['from', 'rationale', 'reviewer', 'content_delta']) || !taskRelative(reuse.from) ||
+        !exact(delta, ['added', 'removed', 'changed']) || !paths(delta.added) || !paths(delta.removed) || !paths(delta.changed)) {
+      add('evidence.reuse', '/reuse', 'reuse must be null or {from, rationale, reviewer, content_delta: {added, removed, changed}}');
+    } else {
+      if (!nonEmpty(reuse.rationale)) add('evidence.reuse', '/reuse/rationale', 'reuse needs a non-empty rationale');
+      if (!nonEmpty(reuse.reviewer, 200)) add('evidence.reuse', '/reuse/reviewer', 'reuse needs a non-empty reviewer');
+    }
+  }
+  return diagnostics;
+}
+
+/** Runner-reported tool versions: null or {name: version} with at most 50 entries. */
+function toolsDiagnostics(tools, at, add, code) {
+  if (tools === null) return;
+  if (!isObject(tools) || Object.keys(tools).length > MAX_TOOLS ||
+      Object.entries(tools).some(([name, version]) => !TOOL_NAME.test(name) || !nonEmpty(version, 200))) {
+    add(code, at, 'tools must be null or an object of at most ' + MAX_TOOLS + ' entries {name: version}; names match ' + TOOL_NAME.source + ', versions are text of at most 200 characters');
+  }
+}
+
+function evidenceShapeV2(evidence) {
+  const diagnostics = [];
+  const add = (code, at, message) => diagnostics.push({ code, pointer: at, message });
+  if (!exact(evidence, TOP_V2)) {
+    add('evidence.shape', '', 'version 2 evidence must have exactly the fields ' + TOP_V2.join(', '));
+    return diagnostics;
+  }
+  commonShape(evidence, add);
+  if (isObject(evidence.decisions) && evidence.decisions.schema_version !== 2) add('evidence.decisions', '/decisions/schema_version', 'version 2 evidence records decisions version 2, as printed by verify select');
+  const prior = evidence.prior;
+  if (prior !== null && (!exact(prior, ['path', 'sha256']) || !taskRelative(prior.path) || !/^evidence\/.+\.json$/.test(prior.path) || !hex64(prior.sha256))) {
+    add('evidence.prior', '/prior', 'prior must be null or {path, sha256} naming task-relative evidence/*.json');
+  }
+  const context = evidence.execution_context;
+  if (!exact(context, ['platform', 'shell', 'project_sha256', 'shared_sha256', 'tools', 'tools_source']) || !['windows', 'linux'].includes(context.platform) ||
+      !SHELLS.includes(context.shell) || !hex64(context.project_sha256) || !hex64(context.shared_sha256) ||
+      context.tools_source !== (context.tools === null ? null : 'runner-reported')) {
+    add('evidence.execution-context', '/execution_context', 'execution_context must be {platform, shell, project_sha256, shared_sha256, tools, tools_source} as printed by verify select');
+  } else toolsDiagnostics(context.tools, '/execution_context/tools', add, 'evidence.execution-context');
+  const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+  if (!Array.isArray(evidence.route)) add('evidence.route', '/route', 'route must be an array');
+  else {
+    evidence.route.forEach((item, index) => {
+      const at = pointer('route', index);
+      if (!exact(item, ['command_id', 'action', 'reason_codes', 'covered_by', 'covering_action', 'satisfies_rules', 'reuse']) || typeof item.command_id !== 'string' ||
+          !ROUTE_ACTIONS.includes(item.action) || !strings(item.reason_codes) || item.reason_codes.length === 0 || (item.covered_by !== null && typeof item.covered_by !== 'string') ||
+          ![null, 'run', 'reused'].includes(item.covering_action) || !strings(item.satisfies_rules)) {
+        add('evidence.route', at, 'each route entry must be {command_id, action, reason_codes, covered_by, covering_action, satisfies_rules, reuse} as printed by verify select');
+        return;
+      }
+      const reuse = item.reuse;
+      if (reuse !== null && (!exact(reuse, ['basis', 'ran_in', 'ran_in_sha256', 'ran_in_manifest_path', 'delta', 'reviewer', 'rationale']) || !['automatic', 'reviewed'].includes(reuse.basis) ||
+          !taskRelative(reuse.ran_in) || !hex64(reuse.ran_in_sha256) || !taskRelative(reuse.ran_in_manifest_path) || !exact(reuse.delta, ['neutral', 'affecting']) ||
+          !strings(reuse.delta.neutral) || !strings(reuse.delta.affecting) || !optionalText(reuse.reviewer, 200) || !optionalText(reuse.rationale, 2000))) {
+        add('evidence.route', at + '/reuse', 'reuse must be null or {basis, ran_in, ran_in_sha256, ran_in_manifest_path, delta: {neutral, affecting}, reviewer, rationale}');
+      }
+    });
+  }
+  if (!Array.isArray(evidence.reused_results)) add('evidence.reused-results', '/reused_results', 'reused_results must be an array');
+  else {
+    evidence.reused_results.forEach((item, index) => {
+      if (!exact(item, ['command_id', 'ran_in', 'result']) || typeof item.command_id !== 'string' || !taskRelative(item.ran_in) || !isObject(item.result)) {
+        add('evidence.reused-results', pointer('reused_results', index), 'each entry must be exactly {command_id, ran_in, result}');
+      }
+    });
+  }
+  diagnostics.push(...deviceShapeDiagnostics(evidence.device));
+  return diagnostics;
+}
+
+/** Fields shared by evidence versions 1 and 2 (in the version 1 order). */
+function commonShape(evidence, add) {
   if (evidence.kind !== EVIDENCE_KIND) add('evidence.kind', '/kind', 'kind must be ' + EVIDENCE_KIND);
   if (!nonEmpty(evidence.task_id, 200)) add('evidence.task-id', '/task_id', 'task_id must be the task ID');
   if (!nonEmpty(evidence.project_id, 200)) add('evidence.project-id', '/project_id', 'project_id must be the project ID');
@@ -332,19 +465,6 @@ export function evidenceShapeDiagnostics(evidence) {
     if (!OUTCOMES.includes(item.outcome)) add('evidence.additional-checks', at + '/outcome', 'outcome must be one of ' + OUTCOMES.join(', '));
     if (!optionalText(item.note)) add('evidence.additional-checks', at + '/note', 'note must be null or text');
   });
-  const reuse = evidence.reuse;
-  if (reuse !== null) {
-    const delta = reuse?.content_delta;
-    const paths = value => Array.isArray(value) && value.every(item => typeof item === 'string');
-    if (!exact(reuse, ['from', 'rationale', 'reviewer', 'content_delta']) || !taskRelative(reuse.from) ||
-        !exact(delta, ['added', 'removed', 'changed']) || !paths(delta.added) || !paths(delta.removed) || !paths(delta.changed)) {
-      add('evidence.reuse', '/reuse', 'reuse must be null or {from, rationale, reviewer, content_delta: {added, removed, changed}}');
-    } else {
-      if (!nonEmpty(reuse.rationale)) add('evidence.reuse', '/reuse/rationale', 'reuse needs a non-empty rationale');
-      if (!nonEmpty(reuse.reviewer, 200)) add('evidence.reuse', '/reuse/reviewer', 'reuse needs a non-empty reviewer');
-    }
-  }
-  return diagnostics;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -388,7 +508,7 @@ function selectionBasis(env, evidence, entry) {
   return { effective: entry.resolution.effective, argvVerified: false };
 }
 
-function consistency(env, evidence, entry, base = '') {
+function consistency(env, evidence, entry, base = '', { v2 = false } = {}) {
   const diagnostics = [];
   const add = (code, at, message) => diagnostics.push({ code, pointer: base + at, message });
   const { effective, argvVerified } = selectionBasis(env, evidence, entry);
@@ -400,7 +520,7 @@ function consistency(env, evidence, entry, base = '') {
   }
   const { diagnostics: decisionIssues, decisions } = validateDecisions(evidence.decisions, effective, base + '/decisions');
   diagnostics.push(...decisionIssues);
-  if (!decisions || decisionIssues.length) return { diagnostics, decisions, selection: null };
+  if (!decisions || decisionIssues.length) return { diagnostics, decisions, selection: null, effective };
   const { diagnostics: selectionIssues, selection } = computeSelection(decisions, effective, base + '/decisions');
   diagnostics.push(...selectionIssues);
   if (!argvVerified && Array.isArray(evidence.selection?.commands)) {
@@ -411,18 +531,9 @@ function consistency(env, evidence, entry, base = '') {
     }
   }
   if (!isDeepStrictEqual(evidence.selection, selection)) add('evidence.selection-mismatch', '/selection', 'the selection differs from the one recomputed from the decisions and the referenced resolution');
-  const selected = selection.commands.map(command => command.command_id);
-  const results = evidence.results;
-  const resultIds = results.map(item => item.command_id);
-  if (resultIds.length !== selected.length || new Set(resultIds).size !== resultIds.length || selected.some(id => !resultIds.includes(id))) {
-    add('evidence.results-coverage', '/results', 'results need exactly one entry per selected command');
-  }
-  results.forEach((item, index) => {
-    const position = selected.indexOf(item.command_id);
-    if (position !== -1 && item.sequence !== position + 1) {
-      add('evidence.results-sequence', pointer('results', index, 'sequence'), 'the sequence must equal the command\'s position in the selection (one sequential runner, in the printed order)');
-    }
-  });
+  // Version 2: results cover the route's run entries; checked after the route is recomputed (inspectV2).
+  if (!v2) resultsDiagnostics(evidence.results, selection.commands.map(command => command.command_id), add, 'selected command',
+    'the sequence must equal the command\'s position in the selection (one sequential runner, in the printed order)');
   const reviewIds = evidence.review_only_results.map(item => item.rule_id);
   if (reviewIds.length !== selection.review_only.length || new Set(reviewIds).size !== reviewIds.length || selection.review_only.some(id => !reviewIds.includes(id))) {
     add('evidence.review-only-coverage', '/review_only_results', 'review_only_results need exactly one entry per applicable review-only rule');
@@ -443,12 +554,36 @@ function consistency(env, evidence, entry, base = '') {
     }
   });
   for (const id of applicable) if (!seen.has(id)) add('evidence.manual', '/manual', 'applicable manual acceptance ' + JSON.stringify(id) + ' has no entry');
-  return { diagnostics, decisions, selection, argvVerified };
+  return { diagnostics, decisions, selection, argvVerified, effective };
 }
 
-function inspect(env, rel, depth, visited) {
+/** Exactly one result per expected command, with sequence equal to its 1-based position in `expected`. */
+function resultsDiagnostics(results, expected, add, noun, sequenceMessage) {
+  const resultIds = results.map(item => item.command_id);
+  if (resultIds.length !== expected.length || new Set(resultIds).size !== resultIds.length || expected.some(id => !resultIds.includes(id))) {
+    add('evidence.results-coverage', '/results', 'results need exactly one entry per ' + noun);
+  }
+  results.forEach((item, index) => {
+    const position = expected.indexOf(item.command_id);
+    if (position !== -1 && item.sequence !== position + 1) add('evidence.results-sequence', pointer('results', index, 'sequence'), sequenceMessage);
+  });
+}
+
+/**
+ * Full inspection of one evidence file. depth counts reuse hops (version 1 reuse.from, version 2 prior); visited holds
+ * the files on the current chain (cycle detection). Successful inspections are cached per file (env.cache) and reused
+ * while the remaining depth allows their own chain height.
+ */
+function inspect(env, rel, depth, visited, at = depth ? '/reuse' : '') {
+  const cached = env.cache?.get(rel);
+  if (cached && !visited.has(rel) && depth + cached.height <= MAX_REUSE_DEPTH) return cached;
+  const result = inspectFile(env, rel, depth, visited, at);
+  if (!result.diagnostics.length && env.cache) env.cache.set(rel, result);
+  return result;
+}
+
+function inspectFile(env, rel, depth, visited, at) {
   const diagnostics = [];
-  const at = depth ? '/reuse' : '';
   if (!taskRelative(rel) || !/^evidence\/.+\.json$/.test(rel)) {
     return { diagnostics: [{ code: 'evidence.path', pointer: at, message: 'verification evidence must be a task-relative evidence/*.json file' }] };
   }
@@ -469,6 +604,9 @@ function inspect(env, rel, depth, visited) {
   const entry = env.configuration.history.find(item => item.sequence === evidence.configuration.record_sequence &&
     item.resolution_path === evidence.configuration.resolution_path && item.evidence_sha256 === evidence.configuration.resolution_sha256);
   if (!entry) diagnostics.push({ code: 'evidence.configuration-unknown', pointer: '/configuration', message: 'the configuration reference matches no verified config-resolution record of this task' });
+  else if (evidence.schema_version === 2 && entry.resolution?.effective?.schema_version !== 2) {
+    diagnostics.push({ code: 'evidence.schema-version', pointer: '/schema_version', message: 'version 2 evidence needs a referenced resolution of a version 2 configuration' });
+  }
   const manifest = readManifest(env, evidence.content.manifest_path, '/content/manifest_path', diagnostics);
   if (manifest && manifest.fingerprint !== evidence.content.fingerprint) {
     diagnostics.push({ code: 'evidence.fingerprint', pointer: '/content/fingerprint', message: 'the fingerprint does not match the content manifest' });
@@ -480,6 +618,7 @@ function inspect(env, rel, depth, visited) {
     }
   }
   if (diagnostics.length) return { diagnostics, sha };
+  if (evidence.schema_version === 2) return inspectV2(env, rel, depth, visited, { evidence, entry, manifest, sha });
   // Step 4: consistency against the referenced resolution.
   const checked = consistency(env, evidence, entry);
   if (checked.diagnostics.length) return { diagnostics: checked.diagnostics, sha };
@@ -500,8 +639,102 @@ function inspect(env, rel, depth, visited) {
       issues.push(['content_delta', 'content_delta differs from the comparison of the two content manifests']);
     }
     if (issues.length) return { diagnostics: issues.map(([field, message]) => ({ code: 'evidence.reuse-mismatch', pointer: '/reuse/' + field, message })), sha };
+    return { diagnostics: [], sha, rel, evidence, entry, manifest, decisions: checked.decisions, selection: checked.selection, argvVerified: checked.argvVerified,
+      origin: from.origin ?? from, height: from.height + 1 };
   }
-  return { diagnostics: [], sha, evidence, entry, manifest, decisions: checked.decisions, selection: checked.selection, argvVerified: checked.argvVerified };
+  const result = { diagnostics: [], sha, rel, evidence, entry, manifest, decisions: checked.decisions, selection: checked.selection, argvVerified: checked.argvVerified, height: 0 };
+  result.origin = result;
+  return result;
+}
+
+const deltaSpec = effective => ({
+  neutralPaths: effective?.verification?.neutral_paths ?? [],
+  procedures: (effective?.manual_acceptance ?? []).map(item => item?.procedure).filter(item => typeof item === 'string'),
+});
+
+/** Facts of one command that ran in an inspected evidence file (the input computeRoute compares against). */
+function ranHere(inspected, id, action, context) {
+  const command = inspected.evidence.selection.commands.find(item => item?.command_id === id);
+  return {
+    action, ran_in: inspected.rel, ran_in_sha256: inspected.sha, ran_in_manifest_path: inspected.evidence.content.manifest_path,
+    ran_in_manifest: inspected.manifest, ran_in_context: context, result: inspected.evidence.results.find(item => item.command_id === id),
+    argv_sha256: command?.argv_sha256 ?? null, cwd: command?.cwd ?? null, extra_args: [...(inspected.decisions.extra_args?.[id] ?? [])],
+  };
+}
+
+/**
+ * The prior structure computeRoute reads, from an inspected prior. Version 2: each run or reused route entry, already
+ * resolved to the evidence it actually ran in (a verified prior's reuse.ran_in is that file). Version 1: every selected
+ * command with a result, in the evidence at the end of the whole-evidence reuse chain; no tool versions are recorded,
+ * so a version 1 prior can be reused only through a review.
+ */
+function priorStructure(inspected) {
+  if (inspected.evidence.schema_version === 2) {
+    return { path: inspected.rel, sha256: inspected.sha, version: 2, context: inspected.evidence.execution_context, entries: inspected.ranIn };
+  }
+  const origin = inspected.origin;
+  // A version 1 file whose whole-evidence reuse names version 2 evidence: the commands ran where that route says.
+  if (origin.evidence.schema_version === 2) return { path: inspected.rel, sha256: inspected.sha, version: 1, context: origin.evidence.execution_context, entries: origin.ranIn };
+  const ev = origin.evidence;
+  const context = { platform: ev.configuration.platform, shell: ev.shell, project_sha256: ev.configuration.project_sha256,
+    shared_sha256: ev.configuration.shared_sha256, tools: null, tools_source: null };
+  const entries = new Map();
+  for (const item of ev.results) entries.set(item.command_id, ranHere(origin, item.command_id, 'run', context));
+  return { path: inspected.rel, sha256: inspected.sha, version: 1, context, entries };
+}
+
+const wrapped = (diagnostics, label) => diagnostics.map(item => ({ ...item, message: label + ': ' + item.message }));
+
+/** Version 2 inspection: consistency, prior, execution context, recomputed route and reused results, results, device. */
+function inspectV2(env, rel, depth, visited, { evidence, entry, manifest, sha }) {
+  const ancestors = new Set(visited);
+  const checked = consistency(env, evidence, entry, '', { v2: true });
+  if (checked.diagnostics.length) return { diagnostics: checked.diagnostics, sha };
+  const effective = checked.effective;
+  const context = executionContext({ reference: evidence.configuration, shell: evidence.shell, tools: evidence.execution_context.tools });
+  if (!isDeepStrictEqual(evidence.execution_context, context)) {
+    return { diagnostics: [{ code: 'evidence.execution-context', pointer: '/execution_context', message: 'execution_context must match the configuration reference and shell of this evidence' }], sha };
+  }
+  let prior = null, priorInspected = null;
+  if (evidence.prior !== null) {
+    if (depth + 1 > MAX_REUSE_DEPTH) return { diagnostics: [{ code: 'evidence.reuse-depth', pointer: '/prior', message: 'a reuse chain may be at most ' + MAX_REUSE_DEPTH + ' deep' }], sha };
+    priorInspected = inspect(env, evidence.prior.path, depth + 1, visited, '/prior');
+    if (priorInspected.diagnostics.length) return { diagnostics: wrapped(priorInspected.diagnostics, 'prior evidence ' + evidence.prior.path), sha };
+    if (priorInspected.sha !== evidence.prior.sha256) {
+      return { diagnostics: [{ code: 'evidence.prior-mismatch', pointer: '/prior/sha256', message: 'the prior evidence hash differs from the recorded sha256' }], sha };
+    }
+    prior = priorStructure(priorInspected);
+  }
+  const computed = computeRoute({ selection: checked.selection, decisions: checked.decisions, effective, context, current: { manifest }, prior });
+  if (computed.diagnostics.length) return { diagnostics: computed.diagnostics, sha };
+  const diagnostics = [];
+  const add = (code, at, message) => diagnostics.push({ code, pointer: at, message });
+  if (!isDeepStrictEqual(evidence.route, computed.route)) add('evidence.route-mismatch', '/route', 'the route differs from the one recomputed from the decisions, the prior, the content manifest and the execution context');
+  if (!isDeepStrictEqual(evidence.reused_results, computed.reused_results)) add('evidence.reused-result-mismatch', '/reused_results', 'reused_results must equal, for each reused command, its result in the evidence it ran in');
+  const runIds = computed.route.filter(item => item.action === 'run').map(item => item.command_id);
+  resultsDiagnostics(evidence.results, runIds, add, 'run entry of the route', 'the sequence must equal the command\'s position among the run entries of the route');
+  if (diagnostics.length) return { diagnostics, sha };
+  // Device section: the change since the prior and since each reused case's source.
+  const spec = deltaSpec(effective);
+  const reusedFrom = path => {
+    if (depth + 1 > MAX_REUSE_DEPTH) return null;
+    const source = inspect(env, path, depth + 1, new Set(ancestors), '/device');
+    if (source.diagnostics.length || source.evidence.schema_version !== 2) return null;
+    return { evidence: source.evidence, manifest: source.manifest, delta: classifyDelta(source.manifest, manifest, spec) };
+  };
+  const device = checkDevice(evidence.device, {
+    fingerprint: evidence.content.fingerprint, retryLimit: effective.device_acceptance?.environment_retry_limit ?? null,
+    sharedPaths: effective.device_acceptance?.shared_paths ?? [], priorDelta: priorInspected ? classifyDelta(priorInspected.manifest, manifest, spec) : null, reusedFrom,
+  });
+  if (device.diagnostics.length) return { diagnostics: device.diagnostics, sha };
+  const result = { diagnostics: [], sha, rel, evidence, entry, manifest, decisions: checked.decisions, selection: checked.selection, argvVerified: checked.argvVerified,
+    route: computed.route, deviceStatus: device.status, height: priorInspected ? priorInspected.height + 1 : 0 };
+  result.ranIn = new Map();
+  for (const item of computed.route) {
+    if (item.action === 'run') result.ranIn.set(item.command_id, ranHere(result, item.command_id, 'run', evidence.execution_context));
+    else if (item.action === 'reused') result.ranIn.set(item.command_id, { ...prior.entries.get(item.command_id), action: 'reused' });
+  }
+  return result;
 }
 
 /**
@@ -513,10 +746,11 @@ export async function checkEvidence(taskPath, file, deps, { configuration } = {}
   const current = configuration ?? deps.taskConfiguration(deps.root, taskPath);
   if (!current.configured) return { output: { kind: 'kordrun-verification-check', configured: false, configuration: NOT_RECORDED, guidance: GUIDANCE }, exitCode: 0 };
   if (current.state === 'changed-unresolved') return changedUnresolved(current);
-  const env = { deps, taskPath, configuration: current };
+  const env = { deps, taskPath, configuration: current, cache: new Map() };
   const rel = evidenceRelative(taskPath, file);
   const inspected = inspect(env, rel, 0, new Set());
   if (inspected.diagnostics.length) return diagnosticsResult(inspected.diagnostics);
+  if (inspected.evidence.schema_version === 2) return checkedV2(env, rel, inspected);
   const { evidence, entry, manifest } = inspected;
   const staleReasons = [];
   let configDelta = null, contentDelta = null;
@@ -552,6 +786,77 @@ export async function checkEvidence(taskPath, file, deps, { configuration } = {}
   };
 }
 
+/** Staleness against the latest record, the current platform and the live content (shared by both evidence versions). */
+function staleness(env, inspected) {
+  const { deps, configuration: current } = env;
+  const { evidence, entry, manifest } = inspected;
+  const staleReasons = [];
+  let configDelta = null, contentDelta = null;
+  const latest = current.history.at(-1);
+  if (entry.sequence !== latest.sequence) {
+    configDelta = { from: entry.sequence, to: latest.sequence, changed_sources: deps.changedSources(entry.resolution, latest.resolution) };
+    staleReasons.push({ code: 'config-newer-record', details: configDelta });
+  }
+  if (evidence.configuration.platform !== current.platform) {
+    staleReasons.push({ code: 'platform-differs', details: { evidence: evidence.configuration.platform, current: current.platform, argv_verified: inspected.argvVerified } });
+  }
+  const now = deps.manifest({ exclude: current.tasksRoot });
+  const compared = deps.compareManifests(manifest, now, { exclude: current.tasksRoot });
+  if (!compared.unchanged) {
+    contentDelta = { from_fingerprint: compared.before_fingerprint, to_fingerprint: compared.after_fingerprint, added: compared.added, removed: compared.removed, changed: compared.changed };
+    staleReasons.push({ code: 'content-delta', details: contentDelta });
+  }
+  return { staleReasons, configDelta, contentDelta };
+}
+
+/** Route summary and one fixed explanation per route entry. */
+function routeExplanations(route) {
+  const summary = { run: 0, covered: 0, reused_automatic: 0, reused_reviewed: 0 };
+  const explanations = route.map(item => {
+    if (item.action === 'run') summary.run += 1;
+    else if (item.action === 'covered') summary.covered += 1;
+    else if (item.reuse?.basis === 'reviewed') summary.reused_reviewed += 1;
+    else summary.reused_automatic += 1;
+    const sentences = item.reason_codes.map(code => REASON_TEXT[code] ?? code);
+    if (item.action === 'covered') sentences.unshift('Covered by ' + item.covered_by + '.');
+    if (item.action === 'reused') sentences.push('The result was recorded in ' + item.reuse.ran_in + '.');
+    return { command_id: item.command_id, action: item.action, reason_codes: [...item.reason_codes], text: sentences.join(' ') };
+  });
+  return { summary, explanations };
+}
+
+/**
+ * Version 2 verdict: every run must pass, reused results are passes and a covered command is satisfied by its covering
+ * command. A non-empty route without runs is passed, never review-only. Exit 0 needs status current, a passing verdict
+ * (or reviewed review-only) and device_status not-applicable or passed.
+ */
+function checkedV2(env, rel, inspected) {
+  const { evidence } = inspected;
+  const { staleReasons, configDelta, contentDelta } = staleness(env, inspected);
+  const route = inspected.route;
+  const outcomes = [...evidence.results.map(item => item.outcome), ...evidence.reused_results.map(item => item.result.outcome),
+    ...evidence.additional_checks.map(item => item.outcome)];
+  const verdict = route.length === 0 && outcomes.length === 0 ? 'review-only'
+    : outcomes.includes('failed') ? 'failed' : outcomes.includes('not-run') ? 'incomplete' : 'passed';
+  const status = staleReasons.length ? 'stale' : 'current';
+  const pendingReview = evidence.review_only_results.filter(item => item.outcome !== 'reviewed').map(item => item.rule_id);
+  const { summary, explanations } = routeExplanations(route);
+  const deviceStatus = inspected.deviceStatus;
+  const verdictOk = verdict === 'passed' || (verdict === 'review-only' && pendingReview.length === 0);
+  return {
+    output: {
+      kind: 'kordrun-verification-check', configured: true, evidence_path: rel, status, verdict, evidence_sha256: inspected.sha,
+      stale_reasons: staleReasons, config_delta: configDelta, content_delta: contentDelta,
+      pending: {
+        manual: evidence.manual.filter(item => item.status === 'pending').map(item => item.id),
+        review_only: pendingReview,
+      },
+      route_summary: summary, explanations, device_status: deviceStatus,
+    },
+    exitCode: status === 'current' && verdictOk && (deviceStatus === 'not-applicable' || deviceStatus === 'passed') ? 0 : 1,
+  };
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // context and select
 
@@ -563,10 +868,12 @@ function contextOutput(configuration) {
   const commands = {};
   for (const [id, command] of Object.entries(effective.resolved_commands ?? {})) {
     commands[id] = { description: command.description ?? null, argv: [...command.argv], cwd: command.cwd, exclusive_group: command.exclusive_group ?? null, extra_args: Boolean(command.extra_args) };
+    if (effective.schema_version === 2) Object.assign(commands[id], { covers: [...(command.covers ?? [])], expected_minutes: command.expected_minutes ?? null, reads_neutral_paths: command.reads_neutral_paths === true });
   }
   const docs = (effective.docs ?? []).map(doc => ({ path: doc.path, when: doc.when, auto_applies: doc.when === 'always' }));
   const manual = (effective.manual_acceptance ?? []).map(item => ({ id: item.id, applies_when: item.applies_when, requirement: item.requirement, procedure: item.procedure ?? null }));
-  return {
+  const v2 = effective.schema_version === 2;
+  const output = {
     kind: 'kordrun-verification-context', configured: true, task: configuration.taskPath,
     configuration: configurationReference(entry, configuration.platform),
     recorded_platform: entry.resolution.platform ?? null,
@@ -576,15 +883,51 @@ function contextOutput(configuration) {
     extra_verification: [...(effective.task?.extra_verification ?? [])],
     runner: 'single-sequential',
     decisions_template: {
-      schema_version: 1,
+      schema_version: v2 ? 2 : 1,
       rules: rules.map(rule => ({ id: rule.id, applies: null, reason: '' })),
       manual_acceptance: manual.map(item => ({ id: item.id, applies: null, reason: '' })),
       docs: docs.filter(doc => !doc.auto_applies).map(doc => ({ path: doc.path, applies: null, reason: '' })),
-      additional_commands: [], extra_args: {},
+      additional_commands: [], extra_args: {}, ...(v2 ? { reuse_reviews: [] } : {}),
     },
     notes: ['Record why each rule, conditional document and manual acceptance entry applies or not; applies_when is descriptive guidance, not a glob language.',
       'Configuration supplements project instructions and acceptance criteria; it never waives an applicable gate.'],
   };
+  if (v2) {
+    output.neutral_paths = (effective.verification?.neutral_paths ?? []).map(item => ({ ...item }));
+    output.device_acceptance = effective.device_acceptance ?? null;
+    output.notes.push('Version 2: verify select --prior <evidence> reuses earlier passing runs only when the route allows it; --context <file> records runner-reported tool versions. Recorded argv, extra arguments and tool versions do not prove what ran.');
+  }
+  return output;
+}
+
+/** --context <file>: {"tools": {"<name>": "<version>"}}; returns { tools, diagnostics }. */
+function readContextFile(deps, file) {
+  let input;
+  try { input = readDecisionsFile(deps, file); } catch (error) {
+    return { tools: null, diagnostics: [{ code: 'context.read', pointer: '', message: 'the execution context file cannot be read as JSON (' + errorCode(error) + ')' }] };
+  }
+  const diagnostics = [...leakDiagnostics(input, deps.root, 'context')];
+  if (!exact(input, ['tools']) || input.tools === null) {
+    diagnostics.push({ code: 'context.shape', pointer: '', message: 'the execution context must be exactly {"tools": {"<name>": "<version>"}}' });
+    return { tools: null, diagnostics };
+  }
+  toolsDiagnostics(input.tools, '/tools', (code, at, message) => diagnostics.push({ code, pointer: at, message }), 'context.shape');
+  return { tools: diagnostics.length ? null : input.tools, diagnostics };
+}
+
+/** Evidence files already recorded for this content fingerprint (top-level evidence/*.json); unreadable files are skipped. */
+function evidenceForSnapshot(deps, taskPath, fingerprint) {
+  let names;
+  try { names = readdirSync(resolve(deps.root, taskPath, 'evidence')); } catch { return []; }
+  const found = [];
+  for (const name of names.filter(item => item.endsWith('.json')).sort()) {
+    const rel = 'evidence/' + name;
+    try {
+      const evidence = parseJsonBuffer(deps.readTaskFile(taskPath, rel, { maxBytes: MAX_INPUT * 2 }));
+      if (evidence?.kind === EVIDENCE_KIND && evidence?.content?.fingerprint === fingerprint) found.push(rel);
+    } catch { /* not readable verification evidence */ }
+  }
+  return found;
 }
 
 function readDecisionsFile(deps, file) {
@@ -595,8 +938,12 @@ function readDecisionsFile(deps, file) {
   return JSON.parse(decodeText(readFileSync(path)));
 }
 
-async function select(configuration, deps, { decisions: file, shell }) {
+async function select(configuration, deps, { decisions: file, shell, prior: priorFile, context: contextFile }) {
   const fail = (code, at, message) => diagnosticsResult([{ code, pointer: at, message }]);
+  const v2 = configuration.resolution.effective?.schema_version === 2;
+  if (!v2 && (priorFile !== undefined || contextFile !== undefined)) {
+    return fail('usage.v2-only', '', '--prior and --context need a version 2 configuration (schema_version 2 in kordrun.config.json)');
+  }
   if (!SHELLS.includes(shell)) return fail('usage.shell', '', '--shell must be one of ' + SHELLS.join(', '));
   if (!file) return fail('usage.decisions', '', '--decisions <file> is required');
   let input;
@@ -613,6 +960,7 @@ async function select(configuration, deps, { decisions: file, shell }) {
   const computed = computeSelection(decisions, effective);
   if (computed.diagnostics.length) return diagnosticsResult(computed.diagnostics);
   const { selection } = computed;
+  if (v2) return selectV2(configuration, deps, { decisions, selection, effective, shell, priorFile, contextFile });
   // Executable argv comes only from the live, loader-validated configuration; never from resolution evidence.
   const run = [];
   const renderIssues = [];
@@ -649,17 +997,98 @@ async function select(configuration, deps, { decisions: file, shell }) {
   return { output: { kind: 'kordrun-verification-selection', configured: true, selection, evidence_template: template, run, warnings }, exitCode: 0 };
 }
 
-const USAGE = 'verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix | verify check <task-dir> --evidence <file>';
+/**
+ * Version 2 select: the route for the current snapshot (coverage, then reuse against --prior), rendered lines for run
+ * entries only, reused results pre-filled, and a warning when evidence already records the current fingerprint.
+ */
+function selectV2(configuration, deps, { decisions, selection, effective, shell, priorFile, contextFile }) {
+  const entry = configuration.latest;
+  const diagnostics = [];
+  let tools = null;
+  if (contextFile !== undefined) {
+    const read = readContextFile(deps, contextFile);
+    if (read.diagnostics.length) return diagnosticsResult(read.diagnostics);
+    tools = read.tools;
+  }
+  let prior = null;
+  if (priorFile !== undefined) {
+    const env = { deps, taskPath: configuration.taskPath, configuration, cache: new Map() };
+    const rel = evidenceRelative(configuration.taskPath, priorFile);
+    // Depth 1: the new evidence will sit one hop above its prior, exactly as verify check inspects it.
+    const inspected = inspect(env, rel, 1, new Set(), '');
+    if (inspected.diagnostics.length) {
+      return diagnosticsResult([{ code: 'prior.invalid', pointer: '', message: 'the prior evidence ' + (taskRelative(rel) ? rel : '(invalid path)') + ' does not pass verify check inspection' },
+        ...wrapped(inspected.diagnostics, 'prior evidence')]);
+    }
+    prior = priorStructure(inspected);
+  }
+  const manifest = deps.manifest({ exclude: configuration.tasksRoot });
+  const reference = configurationReference(entry, configuration.platform);
+  const context = executionContext({ reference, shell, tools });
+  const computed = computeRoute({ selection, decisions, effective, context, current: { manifest }, prior });
+  if (computed.diagnostics.length) return diagnosticsResult(computed.diagnostics);
+  const route = computed.route;
+  // Executable argv comes only from the live, loader-validated configuration; every selected command's extra arguments
+  // are validated, and only run entries are rendered.
+  const run = [];
+  const runIds = route.filter(item => item.action === 'run').map(item => item.command_id);
+  for (const command of selection.commands) {
+    const resolved = resolveCommandArgv(configuration.config, command.command_id, decisions.extra_args[command.command_id] ?? []);
+    if (!resolved.ok) {
+      for (const item of resolved.diagnostics) diagnostics.push({ code: item.code, pointer: pointer('extra_args', command.command_id), message: item.message });
+      continue;
+    }
+    if (!runIds.includes(command.command_id)) continue;
+    try {
+      run.push({ command_id: command.command_id, sequence: runIds.indexOf(command.command_id) + 1,
+        line: renderCommand({ argv: resolved.argv, cwd: resolved.cwd, repositoryRoot: deps.root, platform: configuration.platform, shell }) });
+    } catch (error) {
+      if (error.code !== 'ERR_KORDRUN_RENDER') throw error;
+      diagnostics.push({ code: 'render', pointer: pointer('commands', command.command_id), message: error.message });
+    }
+  }
+  if (diagnostics.length) return diagnosticsResult(diagnostics);
+  const applicableManual = new Set(decisions.manual_acceptance.filter(item => item.applies).map(item => item.id));
+  const template = {
+    schema_version: 2, kind: EVIDENCE_KIND, task_id: configuration.task.id, project_id: entry.resolution.project_id,
+    configuration: reference,
+    content: { manifest_path: null, fingerprint: null, after_manifest_path: null },
+    shell, shell_detail: null, decisions, selection,
+    prior: prior ? { path: prior.path, sha256: prior.sha256 } : null,
+    execution_context: context,
+    route,
+    results: runIds.map((id, index) => ({ command_id: id, sequence: index + 1, exit_status: null, outcome: 'not-run', summary: null, counts: null })),
+    reused_results: computed.reused_results,
+    review_only_results: selection.review_only.map(id => ({ rule_id: id, outcome: 'pending', reviewer: null, note: null })),
+    manual: decisions.manual_acceptance.map(item => ({ id: item.id, status: applicableManual.has(item.id) ? 'pending' : 'not-applicable', evidence_path: null })),
+    additional_checks: [], device: null,
+  };
+  const warnings = [];
+  if (entry.resolution.platform && entry.resolution.platform !== configuration.platform) {
+    warnings.push('the latest resolution was recorded on ' + entry.resolution.platform + '; its sources are unchanged, so the selection uses the live configuration for ' + configuration.platform);
+  }
+  const existing = evidenceForSnapshot(deps, configuration.taskPath, manifest.fingerprint);
+  if (existing.length) warnings.push('existing-evidence-for-snapshot: ' + existing.join(', ') + ' already record(s) the current content fingerprint; consider --prior instead of running again');
+  const { summary, explanations } = routeExplanations(route);
+  return {
+    output: { kind: 'kordrun-verification-selection', configured: true, selection, route, route_summary: summary, explanations,
+      content_fingerprint: manifest.fingerprint, evidence_template: template, run, warnings },
+    exitCode: 0,
+  };
+}
+
+const USAGE = 'verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] | verify check <task-dir> --evidence <file>';
 
 /** CLI: verify context|select|check. Returns { output, exitCode }; usage errors are invalid input (exit 2). */
 export async function verifyMain(args, deps) {
   const [action, ...rest] = args;
   let parsed;
   try {
-    parsed = parseArgs({ args: rest, allowPositionals: true, strict: true, options: { decisions: { type: 'string' }, shell: { type: 'string' }, evidence: { type: 'string' } } });
+    parsed = parseArgs({ args: rest, allowPositionals: true, strict: true, options: {
+      decisions: { type: 'string' }, shell: { type: 'string' }, evidence: { type: 'string' }, prior: { type: 'string' }, context: { type: 'string' } } });
   } catch (error) { return diagnosticsResult([{ code: 'usage', pointer: '', message: String(error.message).split(/\r?\n/)[0] + '; usage: ' + USAGE }]); }
   const { values, positionals } = parsed;
-  const allowed = { context: [], select: ['decisions', 'shell'], check: ['evidence'] }[action];
+  const allowed = { context: [], select: ['decisions', 'shell', 'prior', 'context'], check: ['evidence'] }[action];
   if (!allowed || positionals.length !== 1 || Object.keys(values).some(key => !allowed.includes(key))) {
     return diagnosticsResult([{ code: 'usage', pointer: '', message: 'usage: ' + USAGE }]);
   }

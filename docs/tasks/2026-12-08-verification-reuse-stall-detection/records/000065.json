@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 65,
+  "recorded_at": "2026-12-08T22:44:14.124Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D029",
+    "outcome": "completed",
+    "result_path": "agents/029-check-runner-s3-result.md",
+    "runtime_id": "a7638048a2bc83986"
+  },
+  "evidence": {
+    "path": "agents/029-check-runner-s3-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "1945d3370a528f034b1d492f4d4b3bdabbc139bab08a6cb7ac734d0a4416a211"
+  }
+}

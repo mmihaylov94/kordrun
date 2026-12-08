@@ -237,6 +237,23 @@ fact without a decision keeps the decision unverified. For all three commands ex
 (run `resume`, fetch the head) and exit 2 invalid input. Readiness covers the whole PR, including
 earlier tasks' open items, and never merges.
 
+For a version 2 configuration `verify select` also accepts `[--prior <evidence>] [--context <file>]`. It prints a
+`route` with an action per command (`run`, `reused` or `covered`) and its explanations; the runner executes only the
+`run` lines and quotes the route in the result. The version 2 evidence template carries `route` and `reused_results`
+unchanged and a `device` section when device acceptance applies; `verify check` also prints `device_status` and
+`route_summary`. `ci-readiness` reads `device_status`: `device-failed`, `device-blocked-environment` and
+`device-unknown-status` are blocked, `device-incomplete` is pending. These are fixture-tested only.
+
+### Progress
+
+`runtime progress <task-dir>` is a read-only live view (`--record` appends `progress-state` records under the task
+lock; exit 1 is `probable-stall`). Record `progress` events through `runtime record` only at phase changes and when
+a command, device, agent, user, CI or usage-limit wait starts or ends, with `ref` a command ID or head SHA. Declare a
+usage-limit pause when it begins or, if noticed later, with `declared_after_fact` and `started_at`. A `probable-stall`
+is advice: Kordrun never stops, signals or starts a process. Stop work in your own shell and continue with
+`runtime resume <task-dir>`. Tasks with progress records need the minimum runtime named in the user workflows guide;
+older runtimes cannot read them. See AUDIT.md for the record rules.
+
 ## Audit and scheduling
 
 Read AUDIT.md for record schemas. The coordinator is the sole audit writer. Use runtime record (with --adopt-legacy on the first record to preserve the handwritten launcher status of an unconfigured bootstrap task; configured tasks start with generated views) for

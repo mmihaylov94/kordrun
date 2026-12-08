@@ -229,6 +229,10 @@ These are tracked conditions for the named stages. Closing step 2 does not close
 Existing collector limits and manual coverage remain in [AGENT_AUDIT.md](AGENT_AUDIT.md#limits).
 The configuration design in step 3 must keep machine-local installation/settings separate from shared project configuration; it does not implement these collector follow-ups.
 
+## Delivery note (unnumbered): verification reuse and stall detection
+
+Task `2026-12-08-verification-reuse-stall-detection` adds configuration schema version 2 (`covers`, `expected_minutes`, `reads_neutral_paths`, `verification.neutral_paths`, `device_acceptance`, `progress.thresholds`), per-snapshot verification routes with automatic and reviewed reuse, scoped device evidence with `device_status` (also read by `ci-readiness`) and `runtime progress` with recorded `progress-state` records. This is not a numbered step. It is fixture-tested only, with no live Dayflow or Claude acceptance, no package version bump and no process control. Hosted CI results are reported in the pull request. See [USER_WORKFLOWS.md](USER_WORKFLOWS.md#diagnostics-and-recovery).
+
 ## Current implementation references
 
 - [Claude workflows](CLAUDE_WORKFLOW.md)

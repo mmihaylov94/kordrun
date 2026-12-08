@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 23,
+  "recorded_at": "2026-12-08T20:56:51.134Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D011",
+    "outcome": "completed",
+    "result_path": "agents/011-tests-integrate-result.md",
+    "runtime_id": "a7638048a2bc83986"
+  },
+  "evidence": {
+    "path": "agents/011-tests-integrate-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "c4b1e02cc5a98152556229585368ba779a451baecdeba32870f0f3e3d132fd41"
+  }
+}

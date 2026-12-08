@@ -43,6 +43,16 @@ it; for config-changed-unresolved or config-not-adopted run runtime resume <task
    means no command or additional check ran: it is not "verification passed". Pending manual and
    review-only items stay listed as readiness gates.
 
+For a version 2 configuration, step 2 may add `[--prior <evidence>] [--context <file>]`; quote the printed
+`route` and explanations in the result and execute only the `run` lines (`reused` and `covered` commands do not
+run). In step 4 use the template's `reused_results` and `route` unchanged and fill `device` when device
+acceptance applies. In a project that declares `device_acceptance.shared_paths`, always write a device section
+(at least scope `none` with a reason), and add `baseline_review: {reviewer, rationale}` when there is no prior
+evidence to compare with; a missing section is checked like scope `none`. Choose the scope (`targeted` for a reproducible issue, `expanded` or `full` when shared paths
+changed) and rerun only the cases that scope requires. In step 5 also read `device_status` and `route_summary`.
+Argv and tool versions in the evidence are runner-reported. Record `progress` events only at phase changes and
+at the start and end of a command or device wait, with `ref` the command ID.
+
 If the task edits kordrun.config.json, commit that change first (or start from a commit containing it)
 so verification runs on committed configuration; this is stricter than verifying uncommitted edits.
 

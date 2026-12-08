@@ -118,6 +118,8 @@ local-complete and its actual verification evidence.
 
 The installed plugin runtime also writes an additive `config-resolution` event, never through `--input`, for repositories with a committed `kordrun.config.json`. It keeps the same hashed-evidence rules and changes no worker, follow-up or delivery state. Tasks without it are reported as "configuration not recorded". See [plugin/docs/AUDIT.md](../plugin/docs/AUDIT.md). This imported guide's commands use `tools/workflow/task-record.mjs` directly, which has no configuration awareness of its own.
 
+Two further additive record types exist. `progress` is an input-mode record (`phase`, optional `step`, `note` and a `wait` with `kind`, `action`, `ref`) limited to phase changes and wait start/end, with at most one open wait per kind and ref. `progress-state` is written only by the runtime (`runtime progress --record`, resume) and refused by `record --input`; neither stores session IDs, agent IDs or models. Generated views show the last recorded state only, and tasks without these records render unchanged. Older recorders cannot read tasks that contain them. Details are in [plugin/docs/AUDIT.md](../plugin/docs/AUDIT.md); the behavior is fixture-tested only.
+
 ## Generated views and recovery
 
 The helper generates agents/execution.md and status.md from the immutable records. Do not edit these

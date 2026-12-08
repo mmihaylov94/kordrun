@@ -238,7 +238,7 @@ test('AT-07/AC1-AC8 configured verification flow: context, selection, rendering,
       'decisions.unknown-command': { ...dec0, additional_commands: ['ghost'] },
       'decisions.docs-always': { ...dec0, docs: [...dec0.docs, { path: 'README.md', applies: true, reason: 'always applies' }] },
       'decisions.unknown-field': { ...dec0, surprise: true },
-      'decisions.schema-version': { ...dec0, schema_version: 2 }
+      'decisions.schema-version': { ...dec0, schema_version: 3 } // 2 is a supported decisions version since the verification-route change
     };
     const pure = value => validateDecisions(value, effective).diagnostics.map(item => item.code);
     for (const [code, value] of Object.entries(cases)) assert.ok(pure(value).includes(code), `${code}: ${pure(value)}`);
@@ -354,7 +354,7 @@ test('AT-07/AC1-AC8 configured verification flow: context, selection, rendering,
       assert.ok(evidenceShapeDiagnostics(copy).some(item => item.code === code), `${code} was not reported`);
     };
     shape('evidence.kind', e => { e.kind = 'other'; });
-    shape('evidence.schema-version', e => { e.schema_version = 2; });
+    shape('evidence.schema-version', e => { e.schema_version = 3; }); // 2 is a supported evidence version since the verification-route change
     shape('evidence.shell', e => { e.shell = 'cmd'; });
     shape('evidence.shape', e => { e.surprise = true; });
     shape('evidence.shape', e => { delete e.results; });
@@ -699,7 +699,8 @@ else registerHooks({ resolve(specifier, context, next) { const result = next(spe
 `);
     const options = { nodeArgs: ['--import', pathToFileURL(preload).href], env: { KORDRUN_LOAD_LOG: logFile } };
     const loaded = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8') : '');
-    const forbidden = ['verification.mjs', 'ci-readiness.mjs', 'delivery.mjs', 'command-render.mjs', 'config-loader.mjs', 'project-context.mjs'];
+    const forbidden = ['verification.mjs', 'ci-readiness.mjs', 'delivery.mjs', 'command-render.mjs', 'config-loader.mjs', 'project-context.mjs',
+      'verification-route.mjs', 'device-scope.mjs', 'progress.mjs'];
     const hook = p.run(['hook'], { ...options, input: JSON.stringify({ hook_event_name: 'SubagentStart', cwd: p.root, session_id: 'isolation-session', agent_id: 'isolation-agent', agent_type: 'kordrun:planner' }) });
     assert.equal(hook.status, 0, hook.out);
     const seen = loaded();
@@ -717,6 +718,7 @@ else registerHooks({ resolve(specifier, context, next) { const result = next(spe
     const after = loaded();
     for (const name of ['verification.mjs', 'command-render.mjs', 'config-loader.mjs']) assert.ok(after.includes('/' + name), `verify did not load ${name}`);
     assert.ok(!after.includes('/ci-readiness.mjs') && !after.includes('/delivery.mjs'), 'a command loads only its own module');
+    assert.ok(!after.includes('/progress.mjs'), 'verify never loads the progress classifier');
   });
 
   await step('AT-12 no execution: verify and delivery-context leave the working tree and permission files untouched (G-03)', async () => {
@@ -966,11 +968,48 @@ test('AT-12 static guard: codeOnly blanks comments and literal text but keeps co
   assert.equal(uses('const { process: p } = globalThis;'), true);
 });
 
+/**
+ * The module specifiers a source file really imports: `import ... from '...'` and `export ... from '...'` statements (single or
+ * multi-line, starting a line), side-effect `import '...'`, dynamic `import('...')` and `require('...')`. Comments are removed
+ * first; text inside a string that merely contains `from '` is not an import (repair round 1: no reworded strings are needed).
+ */
+const importsOf = text => {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '').replace(/([^:'"`])\/\/.*$/gm, '$1');
+  const found = [];
+  for (const pattern of [/^[ \t]*(?:import|export)\s[^;'"`]*?\bfrom\s*['"]([^'"]+)['"]/gm, /^[ \t]*import\s*['"]([^'"]+)['"]/gm,
+    /(?<![\w.$])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g, /(?<![\w.$])require\s*\(\s*['"]([^'"]+)['"]\s*\)/g]) {
+    for (const match of code.matchAll(pattern)) found.push([match.index, match[1]]);
+  }
+  return found.sort((a, b) => a[0] - b[0]).map(item => item[1]);
+};
+
+test('AT-12 static guard: the import scanner finds real imports and ignores text that only looks like one', () => {
+  const real = [
+    ["import { a } from './a.mjs';", ['./a.mjs']], ["import x from 'node:fs';", ['node:fs']], ["export { a } from './b.mjs';", ['./b.mjs']], ["export * from './c.mjs';", ['./c.mjs']],
+    ['import {\n  a,\n  b\n} from "./d.mjs";', ['./d.mjs']], ["import './side.mjs';", ['./side.mjs']], ["const m = await import('./e.mjs');", ['./e.mjs']],
+    ['const m = await import( "./f.mjs" );', ['./f.mjs']], ["const c = require('node:child_process');", ['node:child_process']],
+    ["import { a } from './a.mjs';\nimport { b } from './b.mjs';", ['./a.mjs', './b.mjs']], ["  import * as ns from 'node:path';", ['node:path']]
+  ];
+  for (const [source, expected] of real) assert.deepEqual(importsOf(source), expected, source);
+  const lookalikes = [
+    "const a = 'imported from \\'./x.mjs\\' by the caller';", 'const b = "(from \'./y.mjs\')";', "const c = `the file comes from './z.mjs'`;",
+    "throw new Error('refused (from \\'./w.mjs\\')');", "// import { q } from './comment.mjs';", "/* import './block.mjs'; */",
+    "const d = 'a string with import(\\'./nope.mjs\\') inside';", "const e = x.from('./method.mjs'); const f = Array.from('abc');"
+  ];
+  for (const source of lookalikes) assert.deepEqual(importsOf(source), [], source);
+  // Real imports next to such text are still found.
+  assert.deepEqual(importsOf("import { a } from './a.mjs';\nconst s = 'text from \\'./not.mjs\\'';\n// from './not-either.mjs'\nexport { b } from './b.mjs';"), ['./a.mjs', './b.mjs']);
+});
+
 test('AT-12 static guard: the new modules never import child_process and only delivery-neutral dependencies', () => {
-  const importsOf = text => [...text.matchAll(/(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]/g)].map(match => match[1]);
   const expected = {
     'command-render.mjs': [],
-    'verification.mjs': ['./config-loader.mjs', './command-render.mjs'],
+    'verification.mjs': ['./config-loader.mjs', './command-render.mjs', './verification-route.mjs', './device-scope.mjs'],
+    // The route classifier and the device rules are pure: node:crypto at most, no local import (plan 005 section 7.1).
+    'verification-route.mjs': [],
+    'device-scope.mjs': [],
+    // The progress classifier has no import at all and no process object (plan 005 section 7.2).
+    'progress.mjs': [],
     // The derived workflow inventory is pure: the caller passes git output in.
     'ci-readiness.mjs': ['./ci-inventory.mjs'],
     'ci-inventory.mjs': [],
@@ -985,12 +1024,17 @@ test('AT-12 static guard: the new modules never import child_process and only de
     assert.ok(!imports.some(item => /child_process/.test(item)), `${file} imports child_process`);
     assert.ok(!/\b(?:execFileSync|execSync|spawnSync|spawn|fork)\s*\(/.test(text.replace(/\/\/.*$/gm, '')), `${file} calls a process API`);
     // The evaluator is loaded on the hook path and must stay pure: no process object at all (the environment is injected).
-    if (file === 'dispatch-profile.mjs') assert.ok(!/\bprocess\b/.test(codeOnly(text)), `${file} refers to the process object`);
+    if (file === 'progress.mjs') assert.deepEqual(imports, [], 'progress.mjs has no import at all');
+    if (file === 'verification-route.mjs' || file === 'device-scope.mjs') for (const item of imports) assert.equal(item, 'node:crypto', `${file} imports ${item}`);
+    if (file === 'dispatch-profile.mjs' || file === 'progress.mjs') assert.ok(!/\bprocess\b/.test(codeOnly(text)), `${file} refers to the process object`);
     for (const item of imports.filter(entry => entry.startsWith('.'))) assert.ok(allowedLocal.includes(item), `${file} imports ${item}`);
     for (const item of imports.filter(entry => entry.startsWith('node:'))) assert.ok(!/child_process|worker_threads|cluster|net|http|https/.test(item), `${file} imports ${item}`);
   }
   const cli = readFileSync(join(REPO, 'tools/workflow/plugin-runtime.mjs'), 'utf8');
   for (const name of ['verification', 'delivery', 'ci-readiness']) assert.match(cli, new RegExp(`import\\(\\s*['"]\\./${name}\\.mjs['"]\\s*\\)`), `${name}.mjs is imported dynamically`);
+  assert.match(cli, /import\(\s*['"]\.\/progress\.mjs['"]\s*\)/, 'progress.mjs is imported dynamically');
+  assert.ok(!/^\s*import\b[^\n]*progress\.mjs/m.test(cli), 'progress.mjs has no static import in the runtime');
+  for (const name of ['task-record.mjs', 'audit-report.mjs']) assert.ok(!/progress\.mjs/.test(readFileSync(join(REPO, 'tools/workflow', name), 'utf8')), `${name} never refers to progress.mjs (hook-path isolation)`);
   assert.ok(!existsSync(join(REPO, 'kordrun.config.json')), 'this repository still has no active configuration (AC-17)');
 });
 
@@ -998,11 +1042,12 @@ test('AC14 the artifact contains the new modules and no tests or audits', t => {
   const dir = tempDir(t, 'kordrun-runtime-');
   const artifact = buildPlugin({ output: join(dir, 'artifact') });
   const meta = verifyPlugin(artifact.destination);
-  for (const name of ['command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile']) assert.ok(meta.files[`tools/workflow/${name}.mjs`], name);
+  for (const name of ['command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile', 'verification-route', 'device-scope', 'progress']) assert.ok(meta.files[`tools/workflow/${name}.mjs`], name);
+  assert.ok(meta.files['docs/workflow-config/project-config.v2.schema.json'], 'the version 2 schema ships');
   const names = Object.keys(meta.files);
   assert.equal(names.some(name => name.startsWith('tests/') || name.startsWith('docs/tasks') || /fixtures/.test(name)), false);
-  for (const name of ['verification', 'delivery', 'ci-readiness', 'command-render', 'dispatch-profile']) {
+  for (const name of ['verification', 'delivery', 'ci-readiness', 'command-render', 'dispatch-profile', 'verification-route', 'device-scope', 'progress']) {
     const text = readFileSync(join(artifact.destination, 'tools/workflow', name + '.mjs'), 'utf8');
-    for (const match of text.matchAll(/(?:from\s*|import\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) assert.ok(meta.files['tools/workflow/' + match[1].replace(/^\.\//, '')], `${name} imports ${match[1]}`);
+    for (const specifier of importsOf(text).filter(item => /^\.{1,2}\//.test(item))) assert.ok(meta.files['tools/workflow/' + specifier.replace(/^\.\//, '')], `${name} imports ${specifier}`);
   }
 });

@@ -1,0 +1,24 @@
+{
+  "id": "2026-12-08-verification-reuse-stall-detection",
+  "created_at": "2026-12-08T19:31:09.825Z",
+  "workflow": "feature",
+  "branch": "feat/2026-12-08-verification-reuse-stall-detection",
+  "branch_mode": "new",
+  "base_ref": "origin/main",
+  "base_commit": "1b76cfce20be57aa18f052a593aa01691cd90d97",
+  "session_id": null,
+  "delivery": "pull-request",
+  "initial_state": "initialized",
+  "runtime": "kordrun-bootstrap-v1",
+  "runtime_artifact": {
+    "version": "0.2.0-dev.0.2c26b796b737",
+    "source_hash": "2c26b796b737d402cc9ccf82694aa622a96264c83a6f296c48c5c43a133e4528"
+  },
+  "default_branch": "main",
+  "launch_arguments": {
+    "slug": "verification-reuse-stall-detection",
+    "workflow": "feature",
+    "branch": null,
+    "base": "origin/main"
+  }
+}

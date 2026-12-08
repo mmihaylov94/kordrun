@@ -62,7 +62,7 @@ Pointer is the offending field (JSON Schema reports a missing key at its parent;
 | --- | --- | --- | --- | --- | --- |
 | R-01 | P | `schema_version` missing | error | pointer `/schema_version`; fix: add `"schema_version": 1` | executed (scratch); wording documented |
 | R-02a-d | P | `"1"`, `1.5`, `null`, `true` | error | expected integer; no coercion | executed (scratch); wording documented |
-| R-03a-c | P | `2` (newer), `0` (older), `-1` | error | unsupported version; supported set stated (1); no migration guessed; fix: use a workflow package that supports it | executed (scratch, schema part); wording documented |
+| R-03a-c | P | `3` (newer; `2` is supported since schema version 2), `0` (older), `-1` | error | unsupported version; supported set stated (1, 2); no migration guessed; fix: use a workflow package that supports it | executed (scratch, schema part); wording documented |
 | R-04 | P | missing or unsupported version plus other invalid fields | error | the version diagnostic is the sole diagnostic (contract section 8); other fields are not validated | documented (needs step 5 loader) |
 | R-05 | P | JSON text `1.0` | valid | parses to integer 1 and cannot be told apart | documented (needs step 5 loader) |
 
@@ -420,3 +420,15 @@ Test titles carry the IDs. Fixture results run in `npm run check`; tests marked 
 | Windows and Linux; relocated artifact | `npm run check` on both hosts; `tests/plugin.test.mjs`, `tests/package.test.mjs` | Local full checks on the final content: [evidence 015](../tasks/2026-12-06-step5-generalization-closeout/evidence/015-final-checks.md); relocated artifact run live in [evidence 012](../tasks/2026-12-06-step5-generalization-closeout/evidence/012-dayflow-live-cli-s4.md) and [evidence 014](../tasks/2026-12-06-step5-generalization-closeout/evidence/014-c4-live-sessions-final.md); hosted results are reported in the pull request |
 
 Deviations and known limits: a default-tier value is a `resolution.sources` label only, never an applied override (F-10). The cap diagnostics keep the wording above. A broken machine file at the default location stops hook capture even with `KORDRUN_AUDIT_HOME` set (intended). `report` refuses an existing user-store folder without `layout.json` (pre-existing, unchanged). HR-02 fails when the shared defaults file changes, not on a package version bump (the label `shared:<package version>` is informational); that failure is the intended signal to decide whether the change must stay compatible with tasks recorded earlier (`tests/fixtures/README.md`); the fixture is never edited by hand. The task write lock has the known limits listed in the contract (section 15, "Task write lock").
+
+## 19. Schema version 2 cases (verification routes, device acceptance, progress)
+
+Coverage only; fixture-tested, no live Dayflow or Claude result and no CI result claimed. Schema version 2 is described in contract section 16. R-03 now uses `3` as the unsupported newer version, because `2` is supported.
+
+| Area | Cases | Covered by | Fixture or live |
+| --- | --- | --- | --- |
+| Loader rules | `covers.unknown-command`, `covers.self`, `covers.cycle`, `neutral.path-rule`, `device.path-rule`, `neutral.inside-tasks-root`, `neutral.never-neutral`, `progress.threshold-order`; v2 effective fields; v1 byte-identical resolution; v1-schema-only loader copy | `tests/config-v2.test.mjs`, `tests/config-loader.test.mjs` (R-03a to R-03c with `3`) | Fixture |
+| Route | coverage, automatic and reviewed reuse, each `run` reason, never-neutral paths, chains, forged routes | `tests/verification-route.test.mjs`, `tests/verification.test.mjs` | Fixture |
+| Dayflow-shaped comparison | route counts for recorded Dayflow-shaped snapshots | `tests/verification-dayflow-shape.test.mjs` (a temporary git repository; the Dayflow checkout is not read) | Fixture; time savings not established |
+| Device | each `device.*` rule and the five `device_status` values; CI-readiness device reasons | `tests/device-scope.test.mjs`, `tests/ci-readiness.test.mjs` | Fixture |
+| Progress | the eight states, precedence, measures, recording after the fact, resume integration, no process control | `tests/progress-classifier.test.mjs`, `tests/progress-runtime.test.mjs` | Fixture; default thresholds are untested starting points |

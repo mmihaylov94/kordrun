@@ -175,7 +175,7 @@ The audit records the source label (for example `env:DAYFLOW_AUDIT_HOME`) with t
 
 ## 8. Versioning, unknown fields and diagnostics
 
-- A missing, non-integer or unsupported `schema_version` (newer or older) refuses the whole file; no migration is guessed. Because unknown keys are errors, any change to the accepted field set needs a new `schema_version` and schema file.
+- A missing, non-integer or unsupported `schema_version` (newer or older) refuses the whole file; no migration is guessed. Because unknown keys are errors, any change to the accepted field set needs a new `schema_version` and schema file. Supported versions are 1 and 2 (section 16); the version 2 schema is read only for a document that declares version 2, and version 1 files resolve exactly as before.
 - Diagnostics use the form `<source>:<json-pointer>: <problem>; expected <x>; fix <y>`, with `<source>` from the label set in section 5.
 - **Order and short-circuits.** A file that is not valid UTF-8 or JSON, or has a duplicate key, reports only its parse diagnostics. A project file whose `schema_version` is missing or unsupported reports only that one diagnostic. Otherwise all errors are collected before reporting, in this order: the project file, the machine-local sources (file, environment, flags), the task override record, then the cross-field rules in section 6 in their listed order. Within one source, errors follow document order (the position of the offending key or value in the text).
 - Diagnostics never echo machine-local values or credential-shaped values; they print `<redacted>`.
@@ -391,4 +391,25 @@ Choices made when closing step 5 (task `2026-12-06-step5-generalization-closeout
 - **Dayflow hooks (C1).** The user chose to migrate Dayflow's old hooks in the Dayflow PR (so Dayflow's `.claude/settings.json` carries none). The Kordrun refusal for a project that still enables legacy hooks is unchanged.
 - **Known limits.** A broken machine file at the default location stops hook capture even when `KORDRUN_AUDIT_HOME` is set (section 5; intended, never silent). `report` refuses an existing user-store folder that has no `layout.json` ("The user audit store has no layout.json."); this is pre-existing behavior at `1a044c8`, unchanged here.
 - **Equality checks.** V-07 equality is a fixture result against the Dayflow example; the Dayflow checkout checks (E-01 to E-10, `DE-L1` to `DE-L4`) are opt-in and read-only. Live results are recorded in the task audit, not in this document.
+
+## 16. Schema version 2: verification routes, device acceptance and progress
+
+Delivered by task `2026-12-08-verification-reuse-stall-detection`; fixture-tested only, with no live Dayflow or Claude acceptance. Supported `schema_version` values are 1 and 2. A version 2 document is validated against `docs/workflow-config/project-config.v2.schema.json`, which is read only when a document declares version 2; the version 1 schema is unchanged and a loader copy that has only the v1 schema still loads v1 files. In a version 1 file the fields below remain unknown keys and errors. Version 1 files resolve byte-identically.
+
+Fields added in version 2 (not part of the section 3 catalogue, which describes version 1):
+
+- `commands.<id>.covers`: unique list of command IDs, at least one. Coverage is transitive. Selected command K covers selected command C only when neither has extra arguments; the exclusive group is only a concurrency lock and is unrelated. Kordrun never adds a command to the selection. If K fails, C is not satisfied.
+- `commands.<id>.expected_minutes`: integer 1 to 1440, the declared expected duration used by progress classification.
+- `commands.<id>.reads_neutral_paths`: boolean, default false. A command that reads neutral files is rerun when any neutral path changed. This also applies through coverage: a covering command runs if it, or any command it covers, reads neutral paths.
+- `verification.neutral_paths`: list of `{path, kind: file|directory, extensions?}`. Paths whose change does not affect results, so earlier passing results may be reused.
+- `device_acceptance`: `{shared_paths?, full_suite_policy?, environment_retry_limit?}` (retry limit 0 to 3, default 2 in the consumer module).
+- `progress.thresholds`: any of `quiet_minutes`, `long_running_minutes`, `agent_long_running_minutes`, `probable_stall_minutes`, `usage_limit_grace_minutes`, `ci_long_running_minutes` (integers 1 to 1440) and `stall_multiple` (2 to 10).
+
+Loader rules (load-time errors, section 8 format): `covers.unknown-command`, `covers.self`, `covers.cycle`, `neutral.path-rule` and `device.path-rule` (the lexical path rules; the path need not exist), `neutral.inside-tasks-root`, `neutral.never-neutral` and `progress.threshold-order` (`quiet_minutes` must be below `probable_stall_minutes` after merging defaults).
+
+Never-neutral paths (a neutral entry may not name them, and a change to them is never neutral): `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` and `SKILL.md` at any depth; folders `.claude`, `.claude-plugin` and `.github` at any depth; `kordrun.config.json` at the root; `.gitattributes`, `.gitignore`, `.gitmodules` and `.editorconfig`; every `manual_acceptance[].procedure`; and any mode, type or link-target change. Matching is case-insensitive.
+
+Effective resolution (version 2 only): `effective.schema_version: 2`; `resolved_commands[id]` gains `covers`, `expected_minutes` (number or null) and `reads_neutral_paths`; `effective.verification` gains `neutral_paths`; `effective.device_acceptance` and `effective.progress` (`{thresholds: {declared keys only}}`) are added. The resolution record keeps `schema_version: 1`. Defaults live in the consumers (`progress.mjs`, `device-scope.mjs`), not in `config-defaults.v1.json`.
+
+Evidence and consumers: version 2 evidence adds `route`, `prior`, `execution_context`, `reused_results` and `device`; `verify check` adds `route_summary`, `explanations` and `device_status`, and exits 0 only when the device status is `not-applicable` or `passed`. `ci-readiness` treats a `device_status` of `failed` or `blocked-environment` as blocked, `incomplete` as pending, and any unknown value as blocked (`device-unknown-status`). Recorded argv, extra arguments and tool versions are runner-reported and do not prove what ran. Operating guidance: [USER_WORKFLOWS.md](USER_WORKFLOWS.md#diagnostics-and-recovery).
 
