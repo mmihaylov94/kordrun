@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 52,
+  "recorded_at": "2026-12-08T18:37:49.909Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D025",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "ad18b8663b6918fe0",
+    "profile": null,
+    "phase": "repair",
+    "group": "G19",
+    "dependencies": [
+      "D017"
+    ],
+    "ownership": [
+      "tests/kordrun-permissions.test.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/025-test-writer-ci-repair-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/025-test-writer-ci-repair-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "72728731b28d6b92fffce477f867f4b096e312699506a857d6c79936cde755fd"
+  }
+}

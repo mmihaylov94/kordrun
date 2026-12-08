@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 53,
+  "recorded_at": "2026-12-08T18:45:59.765Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D025",
+    "outcome": "completed",
+    "result_path": "agents/025-test-writer-ci-repair-result.md",
+    "runtime_id": "ad18b8663b6918fe0"
+  },
+  "evidence": {
+    "path": "agents/025-test-writer-ci-repair-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "48ad91c936d556d0d80ca1997ba120e8498df9f7be5542facde893ade7311c00"
+  }
+}

@@ -51,3 +51,5 @@ Full dispositions: [plan/003](003-critique-dispositions.md). Review findings and
   real collector processes with fixed timing and failed under load in full local runs while passing in isolation
   (evidence 004, 010, 011); `tools/workflow/collector.test.mjs` also hung once on a test collector (evidence 010).
   Not changed in step 8.
+- FU-3: optional hardening of the D025 "no path" test helpers (review D026): on win32 also match lowercase and
+  forward-slash forms, and require `details.permissions.target` to be present where the refusal follows the details.

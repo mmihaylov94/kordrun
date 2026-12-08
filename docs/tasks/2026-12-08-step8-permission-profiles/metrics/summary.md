@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-08T18:20:58.846Z. Report: f982f100-dc3b-4ec2-81f1-2b7dbf35f47a. **Provisional.**
+Generated: 2026-12-08T18:47:49.667Z. Report: 3f4dc20d-2329-4368-9f08-3c56925b6c99. **Provisional.**
 
-Observed API requests: 652. Total tokens with all fields present: 107683049.
+Observed API requests: 712. Total tokens with all fields present: 118908667.
 
-Observed event span: 31257785 ms. API-request time: 7687345 ms. These are not summed agent/task wall time.
+Observed event span: 32866722 ms. API-request time: 8104023 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -12,11 +12,11 @@ Observed event span: 31257785 ms. API-request time: 7687345 ms. These are not su
 | docs/tasks/2026-12-08-step8-permission-profiles / kordrun:plan-critic | claude-opus-5-5 | xhigh | unavailable | 31 | 64 | 41165 | 2813573 | 137213 | stopped | agent:custom |
 | docs/tasks/2026-12-08-step8-permission-profiles / kordrun:planner | claude-opus-5-5 | high | 570640 | 28 | 58 | 56296 | 1960681 | 257565 | stopped | agent:custom |
 | docs/tasks/2026-12-08-step8-permission-profiles / kordrun:docs-updater | claude-sonnet-5-5 | medium | 285452 | 35 | 82 | 38474 | 2964225 | 461032 | stopped | agent:custom |
-| docs/tasks/2026-12-08-step8-permission-profiles / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 77 | 160 | 66644 | 10445674 | 603282 | stopped | agent:custom |
-| docs/tasks/2026-12-08-step8-permission-profiles / kordrun:test-writer | claude-sonnet-5-5 | high | 2230375 | 98 | 2266 | 221499 | 18403024 | 868489 | stopped | agent:custom |
+| docs/tasks/2026-12-08-step8-permission-profiles / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 82 | 172 | 70070 | 11390373 | 845485 | stopped | agent:custom |
+| docs/tasks/2026-12-08-step8-permission-profiles / kordrun:test-writer | claude-sonnet-5-5 | high | 2681711 | 110 | 2292 | 226272 | 19537503 | 970626 | stopped | agent:custom |
 | docs/tasks/2026-12-08-step8-permission-profiles / claude-code-guide | claude-haiku-5-5 | medium | 86213 | 12 | 113898 | 20471 | 611607 | 117138 | stopped | agent:builtin:claude-code-guide |
 | docs/tasks/2026-12-08-step8-permission-profiles / compaction | claude-opus-5-5 | high | unavailable | 2 | 4805 | 16772 | 569668 | 1474 | request_observations | compact |
-| docs/tasks/2026-12-08-step8-permission-profiles / coordinator | claude-opus-5-5 | high | unavailable | 273 | 612 | 248744 | 45635904 | 656559 | request_observations | sdk |
+| docs/tasks/2026-12-08-step8-permission-profiles / coordinator | claude-opus-5-5 | high | unavailable | 316 | 704 | 275137 | 54339088 | 720753 | request_observations | sdk |
 | docs/tasks/2026-12-08-step8-permission-profiles / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 3449 | 281 | 0 | 0 | request_observations | generate_session_title |
 
 ## Unidentified lifecycle observations

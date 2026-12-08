@@ -31,6 +31,30 @@ const hashOf = run => { assert.ok(detail(run)?.plan_hash, 'no plan_hash in ' + r
 const canonical = value => JSON.stringify(value, null, 2) + '\n';
 const withoutEnvKey = (env, name) => { const copy = { ...env }; delete copy[name]; return copy; };
 
+// D025: the output of a run without the one field that shows the settings path by design (details.permissions.target), plus any
+// non-JSON output and stderr the runner captured. A value is tested raw and JSON-escaped (a Windows path is escaped in JSON output).
+function outputWithoutTarget(run) {
+  const parts = [];
+  if (run.result) {
+    const copy = JSON.parse(JSON.stringify(run.result));
+    if (copy.details?.permissions) delete copy.details.permissions.target;
+    parts.push(JSON.stringify(copy));
+  } else parts.push(...(run.out ?? []));
+  parts.push(...(run.err ?? []));
+  if (run.stderr) parts.push(run.stderr);
+  return parts.join('\n');
+}
+const showsValue = (output, value) => output.includes(value) || output.includes(JSON.stringify(value).slice(1, -1));
+function assertNoValues(run, values, label) {
+  const output = outputWithoutTarget(run);
+  for (const value of values) assert.equal(showsValue(output, value), false, label + ': no ' + value);
+}
+/** The intended exposure is pinned: the permissions target is the settings file. */
+function assertTargetIsSettings(run, world) {
+  const target = run.result?.details?.permissions?.target;
+  if (target !== undefined) assert.equal(norm(target), norm(world.settings));
+}
+
 const secretSettings = () => ({
   theme: 'dark', env: { API_TOKEN: SECRET }, apiKeyHelper: 'echo ' + SECRET,
   permissions: { allow: ['Bash(echo:*)', 'Bash', 'Read(' + SECRET + ')'], additionalDirectories: ['/some/where'] }, hooks: { Stop: [] },
@@ -954,7 +978,8 @@ test('repair 4: a non-Kordrun error before the settings rename is permissions-wr
     assertRefused(run, 'permissions-write-failed');
     const refusal = run.result.refusals.find(item => item.reason === 'permissions-write-failed');
     assert.match(refusal.message, /EIO/);
-    for (const forbidden of [world.settings, world.home, world.dir, SECRET, 'exploded']) assert.equal(run.text.includes(forbidden), false, seam + ': no ' + forbidden);
+    assertNoValues(run, [world.settings, world.home, world.dir, SECRET, 'exploded'], seam);
+    assertTargetIsSettings(run, world);
     assert.ok(run.result.next.some(item => item.startsWith('kordrun permissions preview')), JSON.stringify(run.result.next));
     assert.deepEqual(world.snapshot(), before, seam + ': nothing changed');
     assert.equal(readFileSync(world.settings, 'utf8'), text);
@@ -968,7 +993,8 @@ test('repair 4: a non-Kordrun error before the settings rename is permissions-wr
   for (const seam of ['afterPending', 'beforeRename']) {
     const run = await perm(world, pkg, ['remove', '--plan-hash', hashOf(removePreview)], { deps: failing(seam) });
     assertRefused(run, 'permissions-write-failed');
-    assert.equal(run.text.includes(world.settings), false);
+    assertNoValues(run, [world.settings, world.home, world.dir, SECRET, 'exploded'], seam + ' (remove)');
+    assertTargetIsSettings(run, world);
     assert.deepEqual(readFileSync(recordFile), recordBytes, seam + ': the previous record is back');
     assert.deepEqual(readFileSync(world.settings), settingsBytes);
   }
@@ -1136,7 +1162,8 @@ for (const seam of ['afterPending', 'beforeRename']) {
       assert.match(refusal.message, /pending/i, label + ': the record may still be pending');
       assert.match(refusal.message, /not (been )?changed|unchanged|left as/i, label + ': the settings file was not changed');
       assert.ok(run.result.next.some(item => item.startsWith('kordrun permissions status')), label + ': ' + JSON.stringify(run.result.next));
-      for (const forbidden of [world.settings, world.home, world.dir, SECRET, 'exploded']) assert.equal(run.text.includes(forbidden), false, label + ': no ' + forbidden);
+      assertNoValues(run, [world.settings, world.home, world.dir, SECRET, 'exploded'], label);
+      assertTargetIsSettings(run, world);
       assert.deepEqual(readFileSync(world.settings), settingsBytes, label + ': settings bytes unchanged');
     };
     check(apply, 'apply');
@@ -1152,7 +1179,8 @@ for (const seam of ['afterPending', 'beforeRename']) {
     const refusal = remove.result.refusals.find(item => item.reason === 'permissions-write-failed');
     assert.match(refusal.message, /pending/i);
     assert.ok(remove.result.next.some(item => item.startsWith('kordrun permissions status')), JSON.stringify(remove.result.next));
-    for (const forbidden of [world.settings, world.home, world.dir, SECRET, 'exploded']) assert.equal(remove.text.includes(forbidden), false, 'remove: no ' + forbidden);
+    assertNoValues(remove, [world.settings, world.home, world.dir, SECRET, 'exploded'], 'remove');
+    assertTargetIsSettings(remove, world);
     assert.deepEqual(readFileSync(world.settings), appliedBytes);
   });
 }

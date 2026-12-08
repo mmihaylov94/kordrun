@@ -56,5 +56,10 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-08T18:19:41.722Z | dispatch | D024 / W-docs | resume / kordrun:docs-updater / runtime a38bd01cb553969be [records/000049.json](../records/000049.json) · [agents/024-docs-row12-prompt.md](../agents/024-docs-row12-prompt.md) |
 | 2026-12-08T18:20:05.152Z | result | D024 | completed [records/000050.json](../records/000050.json) · [agents/024-docs-row12-result.md](../agents/024-docs-row12-result.md) |
 | 2026-12-08T18:20:41.887Z | outcome | — | task / completed [records/000051.json](../records/000051.json) · [outcomes/001.md](../outcomes/001.md) |
+| 2026-12-08T18:37:49.909Z | dispatch | D025 / W-tests | resume / kordrun:test-writer / runtime ad18b8663b6918fe0 [records/000052.json](../records/000052.json) · [agents/025-test-writer-ci-repair-prompt.md](../agents/025-test-writer-ci-repair-prompt.md) |
+| 2026-12-08T18:45:59.765Z | result | D025 | completed [records/000053.json](../records/000053.json) · [agents/025-test-writer-ci-repair-result.md](../agents/025-test-writer-ci-repair-result.md) |
+| 2026-12-08T18:46:02.952Z | dispatch | D026 / W-reviewer | resume / kordrun:code-reviewer / runtime a706421b23f9961ee [records/000054.json](../records/000054.json) · [agents/026-reviewer-ci-repair-prompt.md](../agents/026-reviewer-ci-repair-prompt.md) |
+| 2026-12-08T18:47:22.877Z | result | D026 | completed [records/000055.json](../records/000055.json) · [agents/026-reviewer-ci-repair-result.md](../agents/026-reviewer-ci-repair-result.md) |
+| 2026-12-08T18:47:39.307Z | outcome | — | task / completed [records/000056.json](../records/000056.json) · [outcomes/002.md](../outcomes/002.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
