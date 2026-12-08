@@ -102,6 +102,21 @@ export function otlpPayload(values = {}) {
 const unxml = text => text.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const xmlTag = (text, name) => text.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1];
 
+const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+/** The command line of a process, or null (Windows: CIM; elsewhere: /proc). */
+async function commandLineOf(pid) {
+  if (process.platform !== 'win32') { try { return readFileSync('/proc/' + pid + '/cmdline', 'utf8').split(String.fromCharCode(0)).join(' '); } catch { return null; } }
+  return new Promise(done => {
+    let out = '';
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.on('error', () => done(null));
+    child.on('exit', () => done(out.trim() || null));
+  });
+}
+const slashes = text => String(text).replace(/\\/g, '/').toLowerCase();
+const pathNamed = (line, dir) => slashes(line).includes(slashes(dir));
+
 function guardedRemove(target, prefix) {
   const part = relative(REAL_TMP, resolve(target));
   assert.ok(part.startsWith(prefix) && !part.includes(sep) && !part.includes('..'), 'refusing to remove ' + target);
@@ -752,13 +767,40 @@ export async function createWorld(t, { port, layout } = {}) {
     }
     await waitFor(async () => (await getHealth(world.port)) === null, { timeoutMs: 15000, what: 'the fixture collector to stop' }).catch(() => {});
   };
+  /** The processes this world spawned (live.json, pids.json) that are still alive. */
+  const spawnedAlive = () => {
+    const listed = new Set();
+    for (const file of ['live.json', 'pids.json']) { try { for (const pid of readJson(join(world.stateDir, file))) if (Number.isInteger(pid)) listed.add(pid); } catch { /* none */ } }
+    return [...listed].filter(pidAlive);
+  };
   world.cleanup = async () => {
     await world.killAll();
     try { guardedRemove(dir, 'kordrun-s7-world-'); } catch (error) {
       if (error?.code !== 'EPERM' && error?.code !== 'EBUSY') throw error;
-      await world.killAll(); // a collector that was still shutting down held a file
-      guardedRemove(dir, 'kordrun-s7-world-');
+      // A process of this world still holds a file or its working directory (hosted Windows: the supervisor of a restarted collector).
+      // Wait, boundedly, for the processes this world spawned to exit; a PID is only ever killed after its command line is seen to name this
+      // world's directory (PIDs are reused, also by other worlds' collectors), never by number alone.
+      await world.killAll();
+      const deadline = Date.now() + 30000;
+      while (spawnedAlive().length && Date.now() < deadline) await new Promise(done => setTimeout(done, 500));
+      const holders = [];
+      for (const pid of spawnedAlive()) {
+        const line = await commandLineOf(pid);
+        if (line && pathNamed(line, dir)) {
+          holders.push(pid);
+          if (process.platform === 'win32') await new Promise(done => { const kill = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); kill.on('error', done); kill.on('exit', done); });
+          else { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+        }
+      }
+      if (holders.length) await new Promise(done => setTimeout(done, 1500));
+      try { rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 500 }); } catch (again) {
+        // Never fail a test for a leftover temporary folder: say so, and try again when the process exits.
+        process.stderr.write('kordrun fixtures: could not remove ' + dir + ' (' + (again?.code ?? 'error') + '); holders still alive: ' + (spawnedAlive().join(', ') || 'none known') + '; it is removed at exit if possible' + String.fromCharCode(10));
+        process.once('exit', () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } });
+      }
     }
+    // A collector of this world that still answers on its port is a real failure, whatever happened to the folder.
+    assert.equal(await getHealth(world.port), null, 'a fixture collector still answers on port ' + world.port + ' after the cleanup');
   };
   t.after(() => world.cleanup());
   return world;

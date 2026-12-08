@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 92,
+  "recorded_at": "2026-12-08T06:55:05.204Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D043",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a52b689e5a54f7158",
+    "profile": null,
+    "phase": "deliver",
+    "group": "G16",
+    "dependencies": [
+      "D042"
+    ],
+    "ownership": [
+      "tests/kordrun-fixtures.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/043-tests-ci-cleanup-prompt.md",
+    "reason": "Hosted Windows CI teardown failure (evidence 021)."
+  },
+  "evidence": {
+    "path": "agents/043-tests-ci-cleanup-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "1935d6e34aa770131ba558c8babc69492327c916912db8dc11bbfd1e19ce4cdf"
+  }
+}
