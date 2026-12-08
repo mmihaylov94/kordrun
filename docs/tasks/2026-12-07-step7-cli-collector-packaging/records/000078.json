@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 78,
+  "recorded_at": "2026-12-08T05:39:15.249Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D037",
+    "outcome": "completed",
+    "result_path": "agents/037-tests-plugin-only-run-result.md",
+    "runtime_id": "a52b689e5a54f7158"
+  },
+  "evidence": {
+    "path": "agents/037-tests-plugin-only-run-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "cefa52588e379baa0739d563926086ffa5037cb9746fc9e0b6eac63d0c82a286"
+  }
+}

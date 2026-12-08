@@ -280,6 +280,18 @@ function installSchema(installDir) {
   try { const record = JSON.parse(readFileSync(path, 'utf8')); return { schema: Number.isInteger(record?.schema) ? record.schema : -1 }; } catch { return { schema: -1 }; }
 }
 
+/**
+ * Decision 010: the audit store whose layout a compatibility check reads. With a collector it is the recorded collector
+ * data directory (unchanged). Without one (plugin-only state, or no state yet) it is the store the plugin runtime and
+ * `kordrun project` use: --data-dir where the command accepts it (check, init), otherwise resolveAuditDataDir
+ * (KORDRUN_AUDIT_HOME, DAYFLOW_AUDIT_HOME, the machine-local file, the default; under the test guard null unless set).
+ * A resolution error throws audit-store-unresolved (component compat, exit 1). Read-only.
+ */
+function pluginStoreDir(ctx, state) {
+  if (state?.collector) return state.collector.data_dir ?? null;
+  return machineDir(ctx, '/machine/audit_data_dir', ctx.flags['data-dir']).dir ?? null;
+}
+
 function compatRefusals(ctx, candidateCompat, state, dataDir, installDir) {
   return checkCompatibility({ candidate: candidateCompat, state, store: storeInfo(dataDir), collectorInstall: installSchema(installDir), nodeVersion: ctx.nodeVersion }).refusals;
 }
@@ -485,7 +497,7 @@ function recoveryPreflight(ctx, home, result) {
   }
   result.active = activeOf(state);
   refuseMarker(ctx, state.collector?.install_dir);
-  const refusals = compatRefusals(ctx, ctx.manifest.compat, state, state.collector?.data_dir ?? null, state.collector?.install_dir ?? null);
+  const refusals = compatRefusals(ctx, ctx.manifest.compat, state, pluginStoreDir(ctx, state), state.collector?.install_dir ?? null);
   if (refusals.length) throw Object.assign(new Error('refused'), { refusals });
   return state;
 }
@@ -606,7 +618,7 @@ async function initPreflight(ctx, deps, home, result) {
   checkOwnTarball(ctx);
   const plan = initPlan(ctx, home);
   refuseMarker(ctx, plan.loc?.installDir);
-  const refusals = compatRefusals(ctx, ctx.manifest.compat, plan.state, plan.loc?.dataDir ?? null, plan.loc?.installDir ?? null);
+  const refusals = compatRefusals(ctx, ctx.manifest.compat, plan.state, plan.loc ? plan.loc.dataDir : pluginStoreDir(ctx, plan.state), plan.loc?.installDir ?? null);
   if (plan.loc) refusals.push(...overlapRefusals(ctx, home, plan.configHome.dir, plan.loc.installDir, plan.loc.dataDir));
   const plugin = inspectPlugin(plan.configHome.dir);
   if (plugin.state === 'installed' && plugin.source_hash !== ctx.manifest.plugin.source_hash) {
@@ -787,7 +799,7 @@ function switchPreflight(ctx, deps, home, targetManifest) {
   const state = installedState(home);
   guardState(ctx, state);
   refuseMarker(ctx, state.collector?.install_dir);
-  const refusals = compatRefusals(ctx, targetManifest.compat, state, state.collector?.data_dir ?? null, state.collector?.install_dir ?? null);
+  const refusals = compatRefusals(ctx, targetManifest.compat, state, pluginStoreDir(ctx, state), state.collector?.install_dir ?? null);
   const plugin = inspectPlugin(state.config_home);
   const recorded = state.releases[state.current]?.plugin_source_hash ?? null;
   if (plugin.state === 'installed' && plugin.source_hash !== recorded) {
@@ -1305,7 +1317,8 @@ export async function check(ctx, deps) {
     if (state.current !== candidate.version && compareVersions(stripRelease(candidate.version), stripRelease(state.current)) < 0) {
       refusals.push({ component: 'state', reason: 'use-rollback', message: 'Release ' + versionShown(candidate.version) + ' is older than the active release ' + versionShown(state.current) + '; its update would be refused (use kordrun rollback).' });
     }
-    refusals.push(...compatRefusals(ctx, candidate.compat, state, state.collector?.data_dir ?? null, state.collector?.install_dir ?? null));
+    try { refusals.push(...compatRefusals(ctx, candidate.compat, state, pluginStoreDir(ctx, state), state.collector?.install_dir ?? null)); }
+    catch (failure) { const refusal = refusalOf(failure); if (!refusal) throw failure; refusals.push(refusal); }
     if (!state.pending) {
       try {
         const plugin = inspectPlugin(state.config_home);
@@ -1340,7 +1353,7 @@ export async function check(ctx, deps) {
           if (home) refusals.push(...overlapRefusals(ctx, home, configHome.dir, loc.installDir, loc.dataDir));
           refusals.push(...await collectorPreflight(ctx, deps, loc, state, skip));
         }
-      } else refusals.push(...compatRefusals(ctx, candidate.compat, state, null, null));
+      } else refusals.push(...compatRefusals(ctx, candidate.compat, state, pluginStoreDir(ctx, state), null));
     } catch (failure) { const refusal = refusalOf(failure); if (!refusal) throw failure; refusals.push(refusal); }
   }
   if (refusals.length) {
@@ -1423,7 +1436,9 @@ export async function doctor(ctx, deps) {
   const state = readState(home);
   const problems = [];
   const problem = (reason, message) => { problems.push(reason); warn(result, reason, message); };
-  for (const refusal of compatRefusals(ctx, ctx.manifest?.compat ?? COMPAT, state, state.collector?.data_dir ?? null, state.collector?.install_dir ?? null)) problem(refusal.reason, refusal.message);
+  let storeDir = null;
+  try { storeDir = pluginStoreDir(ctx, state); } catch (failure) { const refusal = refusalOf(failure); if (!refusal) throw failure; problem(refusal.reason, refusal.message); }
+  for (const refusal of compatRefusals(ctx, ctx.manifest?.compat ?? COMPAT, state, storeDir, state.collector?.install_dir ?? null)) problem(refusal.reason, refusal.message);
   for (const version of new Set([state.current, ...state.previous])) {
     try { readRelease(home, version); } catch (error) { problem(error.reason ?? 'release-store-invalid', error.message ?? 'A retained release failed verification.'); }
   }

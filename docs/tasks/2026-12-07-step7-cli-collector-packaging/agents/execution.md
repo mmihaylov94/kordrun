@@ -68,5 +68,23 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-07T22:09:54.894Z | result | D029 | completed [records/000061.json](../records/000061.json) · [agents/029-impl-collector-marker-result.md](../agents/029-impl-collector-marker-result.md) |
 | 2026-12-07T22:09:56.223Z | dispatch | D030 / W-tests | resume / kordrun:test-writer / runtime a52b689e5a54f7158 [records/000062.json](../records/000062.json) · [agents/030-tests-repair2-run-prompt.md](../agents/030-tests-repair2-run-prompt.md) |
 | 2026-12-08T02:15:25.428Z | result | D030 | completed [records/000063.json](../records/000063.json) · [agents/030-tests-repair2-run-result.md](../agents/030-tests-repair2-run-result.md) |
+| 2026-12-08T02:17:13.263Z | dispatch | D031 / W-reviewer | resume / kordrun:code-reviewer / runtime ac345056d4cfbc572 [records/000064.json](../records/000064.json) · [agents/031-reviewer-s3-prompt.md](../agents/031-reviewer-s3-prompt.md) |
+| 2026-12-08T02:21:46.031Z | result | D031 | completed [records/000065.json](../records/000065.json) · [agents/031-reviewer-s3-result.md](../agents/031-reviewer-s3-result.md) |
+| 2026-12-08T02:38:34.663Z | dispatch | D032 / W-reviewer | resume / kordrun:code-reviewer / runtime ac345056d4cfbc572 [records/000066.json](../records/000066.json) · [agents/032-reviewer-s3-gate-prompt.md](../agents/032-reviewer-s3-gate-prompt.md) |
+| 2026-12-08T02:39:02.449Z | result | D032 | completed [records/000067.json](../records/000067.json) · [agents/032-reviewer-s3-gate-result.md](../agents/032-reviewer-s3-gate-result.md) |
+| 2026-12-08T02:50:41.666Z | dispatch | D033 / W-tests | resume / kordrun:test-writer / runtime a52b689e5a54f7158 [records/000068.json](../records/000068.json) · [agents/033-tests-acceptance-fix-prompt.md](../agents/033-tests-acceptance-fix-prompt.md) |
+| 2026-12-08T02:51:51.003Z | result | D033 | completed [records/000069.json](../records/000069.json) · [agents/033-tests-acceptance-fix-result.md](../agents/033-tests-acceptance-fix-result.md) |
+| 2026-12-08T02:54:15.358Z | dispatch | D034 / W-tests | resume / kordrun:test-writer / runtime a52b689e5a54f7158 [records/000070.json](../records/000070.json) · [agents/034-tests-acceptance-t4-prompt.md](../agents/034-tests-acceptance-t4-prompt.md) |
+| 2026-12-08T02:54:44.445Z | result | D034 | completed [records/000071.json](../records/000071.json) · [agents/034-tests-acceptance-t4-result.md](../agents/034-tests-acceptance-t4-result.md) |
+| 2026-12-08T02:58:09.851Z | checkpoint | — | verify [records/000072.json](../records/000072.json) |
+| 2026-12-08T05:32:45.826Z | dispatch | D035 / W-impl-collector | resume / kordrun:implementer / runtime a0cf44189ed0267df [records/000073.json](../records/000073.json) · [agents/035-impl-plugin-only-store-prompt.md](../agents/035-impl-plugin-only-store-prompt.md) |
+| 2026-12-08T05:32:46.234Z | dispatch | D036 / W-tests | resume / kordrun:test-writer / runtime a52b689e5a54f7158 [records/000074.json](../records/000074.json) · [agents/036-tests-plugin-only-store-prompt.md](../agents/036-tests-plugin-only-store-prompt.md) |
+| 2026-12-08T05:34:30.748Z | result | D036 | partial [records/000075.json](../records/000075.json) · [agents/036-tests-plugin-only-store-result.md](../agents/036-tests-plugin-only-store-result.md) |
+| 2026-12-08T05:35:35.587Z | result | D035 | completed [records/000076.json](../records/000076.json) · [agents/035-impl-plugin-only-store-result.md](../agents/035-impl-plugin-only-store-result.md) |
+| 2026-12-08T05:35:55.209Z | dispatch | D037 / W-tests | resume / kordrun:test-writer / runtime a52b689e5a54f7158 [records/000077.json](../records/000077.json) · [agents/037-tests-plugin-only-run-prompt.md](../agents/037-tests-plugin-only-run-prompt.md) |
+| 2026-12-08T05:39:15.249Z | result | D037 | completed [records/000078.json](../records/000078.json) · [agents/037-tests-plugin-only-run-result.md](../agents/037-tests-plugin-only-run-result.md) |
+| 2026-12-08T05:39:37.362Z | dispatch | D038 / W-docs | resume / kordrun:docs-updater / runtime a38c85bac72a702b0 [records/000079.json](../records/000079.json) · [agents/038-docs-round3-prompt.md](../agents/038-docs-round3-prompt.md) |
+| 2026-12-08T05:40:29.878Z | result | D038 | completed [records/000080.json](../records/000080.json) · [agents/038-docs-round3-result.md](../agents/038-docs-round3-result.md) |
+| 2026-12-08T05:40:39.922Z | checkpoint | — | verify [records/000081.json](../records/000081.json) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

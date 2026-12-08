@@ -25,6 +25,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -38,6 +39,38 @@ const WINDOWS = process.platform === 'win32';
 const VARIANT_ORDER = ['base', 'crlf', 't2', 't3', 't4'];
 const sleep = ms => new Promise(accept => setTimeout(accept, ms));
 const HEX64 = /^[0-9a-f]{64}$/;
+
+// One HTTP request on a FRESH connection (no agent, Connection: close), a 5 s timeout, no retries. The acceptance run talks to a collector that
+// was just started or stopped by the real Task Scheduler; a pooled connection of the global fetch can reuse a socket of a previous instance.
+function httpOnce(port, { method = 'GET', path, headers = {}, body = null }) {
+  return new Promise((accept, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method, agent: false, timeout: 5000, headers: { connection: 'close', ...headers } }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => accept({ status: response.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+      response.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(Object.assign(new Error('timed out after 5 s'), { code: 'ETIMEDOUT' })));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+/** The health object of the collector on `port`, or null (refused, timed out, not a 200 with JSON). */
+async function getHealth(port) {
+  try {
+    const response = await httpOnce(port, { path: '/health' });
+    return response.status === 200 ? JSON.parse(response.text) : null;
+  } catch { return null; }
+}
+/** POSTs an OTLP logs payload; returns the HTTP status, or throws an error whose message names the error code. */
+async function postLogs(port, payload) {
+  const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  try {
+    return (await httpOnce(port, { method: 'POST', path: '/v1/logs', headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) }, body })).status;
+  } catch (error) {
+    throw new Error('POST /v1/logs failed: ' + (error.code ?? error.name ?? 'error') + ' ' + String(error.message ?? '').split('\n')[0]);
+  }
+}
 
 // --------------------------------------------------------------------------------------------------
 // Environment, processes and paths
@@ -325,6 +358,8 @@ async function runPhase(values) {
   };
   const versionIs = name => { const json = expect(kordrun(['version']), 0, 'version'); if (json.cli.version !== releases[name].version) throw new Error('kordrun is ' + json.cli.version + ', expected ' + name); return json; };
   const initArgs = ['init', '--home', dirs.home, '--config-home', dirs.config, '--install-dir', dirs.install, '--data-dir', dirs.data, '--port', String(port), '--task-name', taskBase, '--wait-seconds', '40'];
+  // check before init has no installation record: it needs the collector location (windows-service) or no collector at all (portable).
+  const checkLocation = mode === 'windows-service' ? ['--install-dir', dirs.install] : ['--no-collector'];
   const manifestPlugin = name => releases[name].plugin_source_hash;
   const pluginHash = () => JSON.parse(readFileSync(join(dirs.config, 'skills', 'kordrun', 'kordrun-install.json'), 'utf8')).source_hash;
   const taskXml = name => { const result = run('schtasks.exe', ['/Query', '/TN', name, '/XML']); return result.status === 0 ? sha(result.stdout) : 'absent'; };
@@ -361,7 +396,7 @@ async function runPhase(values) {
     return result.json.details.api_request_count ?? 0;
   };
   const postEvent = async () => {
-    const status = await fixtures.postLogs(port, fixtures.otlpPayload({ 'session.id': sessionId }));
+    const status = await postLogs(port, fixtures.otlpPayload({ 'session.id': sessionId }));
     if (status < 200 || status >= 300) throw new Error('the collector answered ' + status + ' to a synthetic event');
     events += 1;
   };
@@ -403,8 +438,8 @@ async function runPhase(values) {
       expectRefusal(kordrun(['verify', '--release-hash', '0'.repeat(64)]), 'release-mismatch', 'wrong hash');
     });
     await evidence.check('check-sha256', 'AC-03', 'tarball', 'check <tarball> --sha256 passes; a wrong sha256 is tarball-sha256-mismatch', () => {
-      expect(kordrun(['check', tgz('base'), '--sha256', releases.base.tarball_sha256, '--data-dir', dirs.data]), 0, 'check');
-      expectRefusal(kordrun(['check', tgz('base'), '--sha256', 'f'.repeat(64), '--data-dir', dirs.data]), 'tarball-sha256-mismatch', 'wrong sha256');
+      expect(kordrun(['check', tgz('base'), '--sha256', releases.base.tarball_sha256, '--data-dir', dirs.data, ...checkLocation]), 0, 'check');
+      expectRefusal(kordrun(['check', tgz('base'), '--sha256', 'f'.repeat(64), '--data-dir', dirs.data, ...checkLocation]), 'tarball-sha256-mismatch', 'wrong sha256');
     });
     await evidence.check('content-changed', 'AC-03', 'tarball', 'an edited installed file gives content-changed and the file is restored afterwards', () => {
       const file = join(pkgDir, 'tools', 'workflow', 'fingerprint.mjs');
@@ -414,11 +449,6 @@ async function runPhase(values) {
         expectRefusal(kordrun(['verify']), 'content-changed', 'edited file');
       } finally { writeFileSync(file, original); }
       expect(kordrun(['verify']), 0, 'verify after restoring');
-    });
-    await evidence.check('check-t4', 'AC-05', 'tarball', 'check refuses T4 (audit layout 2) before npm install and kordrun version is unchanged', () => {
-      const refused = kordrun(['check', tgz('t4'), '--data-dir', dirs.data]);
-      expectRefusal(refused, 'incompatible-audit-layout', 'T4');
-      versionIs('base');
     });
     await evidence.check('foreign-plugin-refused', 'AC-08', 'tarball', 'a skills/kordrun that Kordrun did not write is refused and left untouched (separate temporary directories)', () => {
       const foreignConfig = join(dirs.foreign, 'claude'), foreignHome = join(dirs.foreign, 'home');
@@ -438,7 +468,7 @@ async function runPhase(values) {
       writeFileSync(join(target, 'kordrun-install.json'), JSON.stringify({ owner: 'kordrun', schema_version: 1, source_hash: '2c26b796b737'.padEnd(64, '0'), version: '0.2.0-dev.0.2c26b796b737',
         files: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha(text)])) }, null, 2) + '\n');
       const snapshot = treeHash(legacyConfig);
-      const result = kordrun(['check', tgz('t2'), '--home', legacyHome, '--data-dir', join(dirs.foreign, 'legacy-data')], { extraEnv: { CLAUDE_CONFIG_DIR: legacyConfig } });
+      const result = kordrun(['check', tgz('t2'), '--home', legacyHome, '--data-dir', join(dirs.foreign, 'legacy-data'), ...checkLocation], { extraEnv: { CLAUDE_CONFIG_DIR: legacyConfig } });
       if (result.code !== 1 || !result.json?.refusals?.some(item => item.component === 'plugin')) throw new Error('not refused: ' + brief(result));
       if (treeHash(legacyConfig) !== snapshot) throw new Error('the legacy plugin folder changed');
       if (existsSync(legacyHome)) throw new Error('a refused check created the home');
@@ -459,7 +489,7 @@ async function runPhase(values) {
         if (json.outcome !== 'installed' || !json.components.collector?.healthy) throw new Error('init: ' + brief(result));
         if (!json.components.collector.task_name.startsWith('DayflowTest-')) throw new Error('unexpected task name');
         if (pluginHash() !== manifestPlugin('base')) throw new Error('the installed plugin is not the release plugin');
-        t1Health = await fixtures.getHealth(port);
+        t1Health = await getHealth(port);
         if (t1Health?.service !== 'kordrun-agent-audit' || t1Health.collector_version !== releases.base.collector_version) throw new Error('health: ' + JSON.stringify(t1Health));
         if (!myTasks().length) throw new Error('the scheduled task does not exist');
         return { outcome: json.outcome, collector_version: t1Health.collector_version, tasks: myTasks().length };
@@ -471,7 +501,7 @@ async function runPhase(values) {
       await evidence.check('init-repeat', 'AC-07', 'real-service', 'a repeated init is unchanged and the same collector process keeps serving', async () => {
         const json = expect(kordrun(initArgs), 0, 'init again');
         if (json.outcome !== 'unchanged' || json.changed.length) throw new Error(JSON.stringify(json.changed));
-        if ((await fixtures.getHealth(port))?.instance_id !== t1Health.instance_id) throw new Error('the collector was restarted');
+        if ((await getHealth(port))?.instance_id !== t1Health.instance_id) throw new Error('the collector was restarted');
       });
       await evidence.check('status-doctor-service', 'AC-09', 'real-service', 'status, doctor and service status are healthy with exit 0', () => {
         for (const args of [['status'], ['doctor'], ['service', 'status']]) expect(kordrun([...args, '--home', dirs.home]), 0, args.join(' '));
@@ -480,6 +510,13 @@ async function runPhase(values) {
         expect(kordrun(['project', 'register', dirs.repo, '--home', dirs.home]), 0, 'register');
         const json = expect(kordrun(['project', 'list', '--home', dirs.home]), 0, 'list');
         if (json.details.projects.length !== 1) throw new Error('projects: ' + JSON.stringify(json.details.projects));
+      });
+      await evidence.check('check-t4', 'AC-05', 'tarball', 'check refuses T4 (audit layout 2) once the audit store exists, before npm install, and kordrun version is unchanged', () => {
+        // Without a store there is no layout to refuse (layout null): the refusal needs <data>/layout.json, which the project registration above created.
+        if (!existsSync(join(dirs.data, 'layout.json'))) throw new Error('the audit store does not exist yet: no layout.json');
+        const refused = kordrun(['check', tgz('t4'), '--home', dirs.home, '--data-dir', dirs.data, ...(mode === 'windows-service' ? [] : ['--no-collector'])]);
+        expectRefusal(refused, 'incompatible-audit-layout', 'T4');
+        versionIs('base');
       });
       await evidence.check('runtime-start-bind', 'AC-11', 'tarball', 'the installed plugin runtime starts a task in the unrelated repository and binds a session to the registered store', () => {
         runtimeCli(['prepare']);
@@ -517,7 +554,7 @@ async function runPhase(values) {
       await evidence.check('update-t2', 'AC-10', 'real-service', 'update --tarball T2: healthy at the T2 collector with a new instance_id and started_at, plugin replaced, T1 retained, the second task untouched', async () => {
         const json = expect(kordrun(['update', '--home', dirs.home, '--wait-seconds', '40', '--tarball', tgz('t2')]), 0, 'update');
         if (json.outcome !== 'upgraded' || !json.components.collector.healthy) throw new Error('update: ' + JSON.stringify(json.outcome));
-        t2Health = await fixtures.getHealth(port);
+        t2Health = await getHealth(port);
         if (t2Health?.collector_version !== releases.t2.collector_version) throw new Error('health version ' + t2Health?.collector_version);
         if (t2Health.instance_id === t1Health.instance_id || t2Health.started_at === t1Health.started_at) throw new Error('the instance did not change');
         if (pluginHash() !== manifestPlugin('t2')) throw new Error('the plugin was not replaced');
@@ -542,7 +579,7 @@ async function runPhase(values) {
         const json = expect(result, 5, 'update T3');
         if (json.outcome !== 'restored') throw new Error('outcome ' + json.outcome);
         let health = null;
-        for (let attempt = 0; attempt < 30 && health?.collector_version !== releases.t2.collector_version; attempt += 1) { await sleep(1000); health = await fixtures.getHealth(port); }
+        for (let attempt = 0; attempt < 30 && health?.collector_version !== releases.t2.collector_version; attempt += 1) { await sleep(1000); health = await getHealth(port); }
         if (health?.collector_version !== releases.t2.collector_version) throw new Error('T2 collector is not healthy: ' + JSON.stringify(health?.collector_version));
         if (pluginHash() !== manifestPlugin('t2')) throw new Error('the T2 plugin is not back');
         const command = printedCommand(json);
@@ -566,7 +603,7 @@ async function runPhase(values) {
         const result = kordrun(['rollback', '--home', dirs.home, '--wait-seconds', '40']);
         const json = expect(result, 0, 'rollback');
         if (json.outcome !== 'rolled-back' || !json.components.collector.healthy) throw new Error('rollback: ' + brief(result));
-        const health = await fixtures.getHealth(port);
+        const health = await getHealth(port);
         if (health?.collector_version !== releases.base.collector_version) throw new Error('collector version ' + health?.collector_version);
         if (pluginHash() !== manifestPlugin('base')) throw new Error('the T1 plugin is not back');
         const command = printedCommand(json);
@@ -585,7 +622,7 @@ async function runPhase(values) {
           await new Promise((accept, reject) => { holder.stdout.once('data', accept); holder.once('error', reject); holder.once('exit', () => reject(new Error('the lock holder exited'))); setTimeout(() => reject(new Error('the lock was not taken')), 15000).unref(); });
           expectRefusal(kordrun(['update', '--home', dirs.home]), 'kordrun-locked', 'update while locked');
           expectRefusal(kordrun(['service', 'stop', '--home', dirs.home]), 'kordrun-locked', 'service stop while locked');
-          if ((await fixtures.getHealth(port))?.collector_version !== releases.base.collector_version) throw new Error('the collector changed');
+          if ((await getHealth(port))?.collector_version !== releases.base.collector_version) throw new Error('the collector changed');
         } finally { holder.kill(); }
       });
       await evidence.check('remove', 'AC-15', 'real-service', 'remove deletes the managed task, install folder, plugin and home entries; keeps the data and registrations, foreign state and the second task', async () => {
@@ -596,7 +633,7 @@ async function runPhase(values) {
         if (existsSync(join(dirs.install, 'app'))) throw new Error('the install folder remains');
         if (existsSync(join(dirs.home, 'installation.json'))) throw new Error('the installation state remains');
         if (myTasks().some(name => name !== otherTask)) throw new Error('a managed task remains: ' + myTasks().join(', '));
-        if (await fixtures.getHealth(port)) throw new Error('the collector still answers');
+        if (await getHealth(port)) throw new Error('the collector still answers');
         if (!existsSync(join(dirs.data, 'layout.json')) || treeHash(join(dirs.data, 'projects')) !== dataBefore) throw new Error('data or registrations changed');
         if (readFileSync(join(dirs.config, 'settings.json'), 'utf8') !== foreignSettings) throw new Error('settings.json changed');
         if (treeHash(join(dirs.config, 'skills', 'other-plugin')) !== otherBefore) throw new Error('the other plugin changed');
@@ -622,13 +659,20 @@ async function runPhase(values) {
         expect(kordrun(['project', 'register', dirs.repo, '--home', dirs.home, '--data-dir', dirs.data]), 0, 'register');
         if (expect(kordrun(['project', 'list', '--home', dirs.home, '--data-dir', dirs.data]), 0, 'list').details.projects.length !== 1) throw new Error('not listed');
       });
+      await evidence.check('check-t4', 'AC-05', 'tarball', 'check refuses T4 (audit layout 2) once the audit store exists, before npm install, and kordrun version is unchanged', () => {
+        // Without a store there is no layout to refuse (layout null): the refusal needs <data>/layout.json, which the project registration above created.
+        if (!existsSync(join(dirs.data, 'layout.json'))) throw new Error('the audit store does not exist yet: no layout.json');
+        const refused = kordrun(['check', tgz('t4'), '--home', dirs.home, '--data-dir', dirs.data, ...(mode === 'windows-service' ? [] : ['--no-collector'])]);
+        expectRefusal(refused, 'incompatible-audit-layout', 'T4');
+        versionIs('base');
+      });
       await evidence.check('report', 'AC-19', 'tarball', 'the installed plugin runtime starts and binds a task and kordrun report runs (no collector: no events)', () => {
         runtimeCli(['prepare']);
         mkdirSync(join(dirs.repo, '.kordrun'), { recursive: true });
         writeFileSync(join(dirs.repo, '.kordrun', 'prompt.md'), 'Acceptance run task.');
         taskPath = JSON.parse(runtimeCli(['start', 'acceptance', '--prompt-file', '.kordrun/prompt.md'])).taskPath;
         runtimeCli(['bind', taskPath, '--session', 'dayflow-test-session-' + id]);
-        const json = expect(kordrun(['report', taskPath, '--data-dir', dirs.data]), 0, 'report');
+        const json = expect(kordrun(['report', taskPath]), 0, 'report');
         return { runtime: runtimeSource, api_request_count: json.details.api_request_count };
       });
       await evidence.check('plugin-update-rollback', 'AC-14', 'tarball', 'plugin-only update to T2 and rollback to T1 (no collector component)', () => {
@@ -652,11 +696,15 @@ async function runPhase(values) {
       });
     }
   } finally {
+    // The collector log of the run (last 60 lines, redacted) goes into the results: read before the cleanup stops the collector and the temp folder is deleted.
+    if (mode === 'windows-service') {
+      try { evidence.meta.collector_log_tail = redact.text(readFileSync(join(dirs.data, 'collector', 'collector.log'), 'utf8')).split(/\r?\n/).filter(Boolean).slice(-60); } catch (error) { evidence.meta.collector_log_tail = ['unavailable: ' + (error.code ?? 'error')]; }
+    }
     // Cleanup: every DayflowTest-<id> task this run created, and any test collector still bound to the run's port.
     await evidence.check('cleanup', 'AC-22', mode === 'windows-service' ? 'real-service' : 'fixture', 'every scheduled task and process this run created is removed', async () => {
       const removed = [];
       for (const name of myTasks()) { run('schtasks.exe', ['/Delete', '/TN', name, '/F']); removed.push(name); }
-      const health = await fixtures.getHealth(port);
+      const health = await getHealth(port);
       if (health) {
         for (const pid of new Set([health.pid, health.supervisor_pid].filter(Number.isInteger))) {
           if (WINDOWS) run('taskkill.exe', ['/PID', String(pid), '/T', '/F']); else { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
@@ -664,7 +712,7 @@ async function runPhase(values) {
         await sleep(1500);
       }
       if (myTasks().length) throw new Error('tasks remain: ' + myTasks().join(', '));
-      if (await fixtures.getHealth(port)) throw new Error('a test collector still answers on the run port');
+      if (await getHealth(port)) throw new Error('a test collector still answers on the run port');
       return { tasks_removed: removed.length };
     });
     const after = isolationSnapshot();

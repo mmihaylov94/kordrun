@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 75,
+  "recorded_at": "2026-12-08T05:34:30.748Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D036",
+    "outcome": "partial",
+    "result_path": "agents/036-tests-plugin-only-store-result.md",
+    "runtime_id": "a52b689e5a54f7158"
+  },
+  "evidence": {
+    "path": "agents/036-tests-plugin-only-store-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "6f7aaacdaaa228cb807f2d9862f9b216e4777c9c176953edd42a87a1ab26accc"
+  }
+}

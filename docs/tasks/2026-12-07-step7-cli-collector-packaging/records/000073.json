@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 73,
+  "recorded_at": "2026-12-08T05:32:45.826Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D035",
+    "worker_id": "W-impl-collector",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a0cf44189ed0267df",
+    "profile": null,
+    "phase": "implement",
+    "group": "G13",
+    "dependencies": [
+      "D034"
+    ],
+    "ownership": [
+      "tools/cli/**"
+    ],
+    "snapshot": "9cf6f556a7e19733362ea542405e449f2a7d756ce4349044c0c124515bc40055",
+    "prompt_path": "agents/035-impl-plugin-only-store-prompt.md",
+    "reason": "User-authorized repair round 3 (clarifications/002)."
+  },
+  "evidence": {
+    "path": "agents/035-impl-plugin-only-store-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "06a44d96e6d203b05c310dd35142b0346f7dc2a8bbfc8524650cb25c94bfa349"
+  }
+}

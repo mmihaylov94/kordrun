@@ -147,12 +147,21 @@ marker and `app.old`. Every step after the verified stop, including a thrown err
 failed step or an unhealthy start restores the previous copy and task: exit 5 (restored and healthy). If the
 restore fails the marker is kept and the CLI exits 6 (restore failed); `kordrun recover` retries. When `init`
 installed the plugin but the collector part failed, it exits 4 with outcome `installed` (run `kordrun init`
-again); it exits 1 only when nothing changed. A crash mid-switch is reconciled by `kordrun recover` from the
+again); it exits 1 only when nothing changed. A first `init` whose collector install throws has no previous
+collector to restore: it exits 6 with outcome `restore-failed`, collector state `install-failed` and
+`kordrun recover` in `next`. If `install.previous.json` is a folder or a link (`marker-not-file`), every changing
+command refuses with exit 1 and nothing changes; `status` warns, `doctor` counts it as a problem, and `next`
+gives the manual step. A crash mid-switch is reconciled by `kordrun recover` from the
 marker. Restores wait up to 30 seconds. Data and registrations are never touched, and `kordrun remove` keeps the
 data directory. An install directory inside the Kordrun home is allowed (the default layout). It is refused
 (`collector-location-overlap`) when it equals or contains the home or the home's `installation.json`,
-`kordrun.lock` or `releases/`, or overlaps the data directory or the Claude directory in either direction.
+`kordrun.lock` or `releases/`, lies inside `releases/`, or overlaps the data directory or the Claude directory in either direction.
 `collector.mjs uninstall` refuses an install directory that holds such files.
+
+A plugin-only installation (`--no-collector`) has no collector data directory, so `check`, `init`, `update`,
+`rollback` and `doctor` check the audit store that the plugin runtime uses (`--data-dir` for `check` and `init`,
+otherwise `KORDRUN_AUDIT_HOME`, the machine-local file or the default) and refuse an unsupported layout
+(`incompatible-audit-layout`) or an unresolvable store (`audit-store-unresolved`) with exit 1.
 
 At supervisor start the files in `app/` are hashed and compared with the version in `install.json`. A difference
 or a missing file makes it refuse to start and log `version-mismatch`; `kordrun status` and `doctor` report

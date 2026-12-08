@@ -193,8 +193,8 @@ without it never edits Claude settings. `init` is repeatable and finishes an int
 `--config-home`, `--install-dir`, `--data-dir`, `--port` (default 4320), `--task-name`, `--no-collector`,
 `--settings`, `--wait-seconds`. An install directory inside the Kordrun home is allowed (the default
 layout). `init` refuses one that equals or contains the home, or the home's `installation.json`, `kordrun.lock` or
-`releases/`, and one that overlaps the data directory or the Claude directory in either direction
-(`collector-location-overlap`). Then fully restart
+`releases/` or lies inside `releases/` (the release store is pruned), and one that overlaps the data
+directory or the Claude directory in either direction (`collector-location-overlap`). Then fully restart
 Claude and VS Code.
 
 Daily use:
@@ -245,8 +245,22 @@ machine is less likely to report a healthy collector as stopped.
 **Exit codes.** 0 ok; 1 refused, nothing changed; 2 usage (including a flag the command does not accept); 3 not
 installed; 4 installed but the collector is not healthy, or `init` installed the plugin but the collector part
 failed (outcome `installed`; run `kordrun init` again); 5 failed and the previous release was restored; 6 restore
-failed (run `kordrun recover`); 7 unsupported platform. `--json` prints one result object instead of text.
+failed (run `kordrun recover`), which also covers a first `init` whose collector install threw (outcome
+`restore-failed`, collector state `install-failed`); 7 unsupported platform. `--json` prints one result object instead of text.
 Messages replace absolute paths with `<path>`; only a `next` line may print a path.
+
+**A collector switch record that is not a file.** If `install.previous.json` in the collector install folder is a
+folder or a link, every command that changes the installation refuses (`marker-not-file`, exit 1) and nothing
+changes. `status` warns, `doctor` counts it as a problem, and `next` prints the manual step: remove it by hand
+once you have checked it, then run the command again.
+
+**Audit store of a plugin-only installation.** With `--no-collector` there is no collector data directory, so
+`check`, `init`, `update`, `rollback` and `doctor` check the audit store the plugin runtime uses: `--data-dir`
+(`check` and `init` only), otherwise `KORDRUN_AUDIT_HOME`, the machine-local file or the default. An unsupported
+layout is refused as `incompatible-audit-layout`, and a store that cannot be resolved (for example
+`KORDRUN_AUDIT_HOME` and `DAYFLOW_AUDIT_HOME` naming different stores) as `audit-store-unresolved`; both exit 1
+with nothing changed (`doctor` reports them as problems). Under the trial guard with nothing set there is no
+store to check.
 
 **Isolated trial.** Use this instead of a real account. While `KORDRUN_REQUIRE_OVERRIDES=1` the CLI refuses
 default locations, the default ports 4319 and 4320 and any task name that does not start with `DayflowTest-`.

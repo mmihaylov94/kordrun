@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sequence": 72,
+  "recorded_at": "2026-12-08T02:58:09.851Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Ask the user how to handle the plugin-only audit layout gap.",
+    "open_items": [
+      "User decision on the plugin-only audit layout gap (evidence 011)",
+      "Acceptance harness: report check passes --data-dir (harness defect)",
+      "Portable acceptance rerun",
+      "Post-acceptance docs update and docs-only manifest diff",
+      "Outcome report",
+      "Delivery and CI (MA5 hosted Windows duration)"
+    ],
+    "summary": "Acceptance on S3: Windows service mode 31/31 passed; portable mode found a product gap after the last repair round: plugin-only installations never check the audit store layout (AC-05 portable). Evidence 011. User decision needed: deliver with the gap reported, or authorize a bounded extra repair."
+  },
+  "evidence": null
+}

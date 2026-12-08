@@ -1,23 +1,23 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-08T02:15:25.428Z.
+Recorded through: 2026-12-08T05:40:39.922Z.
 
 Stage: verify
 
-Next: Dispatch D013 and D014.
+Next: Commit S4, fingerprint, run checks and dispatch the targeted review.
 
 Final outcome: not recorded for task.
 
-Writers joined; S1 frozen at 096eac8 (fingerprint 9978b039...). Coordinator runs npm run check (Windows, then WSL); independent review and docs draft in parallel; acceptance runs follow on the frozen candidate.
+User authorized repair round 3 (clarifications/002). D035 (plugin-only store compatibility), D036/D037 (tests, 60 pass; acceptance report fix) and D038 (docs for decisions 008 and 010) joined. Freezing S4.
 
 Recorded open items:
-- npm run check Windows and WSL on S1
-- Independent review D013
-- Docs draft D014
-- Acceptance build and runs (Windows service, WSL portable)
-- Repairs and re-review
-- Delivery and CI
+- npm run check Windows and WSL on S4
+- Targeted review of round 3 with S4 results
+- Rebuild and both acceptance modes on S4
+- Roadmap status update after acceptance and docs-only manifest diff
+- Outcome report
+- Delivery and CI (MA5 hosted Windows duration)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |
