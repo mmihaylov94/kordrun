@@ -1,15 +1,13 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-08T07:19:30.778Z.
+Recorded through: 2026-12-08T08:59:20.914Z.
 
-Stage: delivery
+Stage: Follow-up F001
 
-Next: Record outcome 002, commit the closure with explicit paths, push and verify hosted CI on the final head.
+Next: Reconcile scope, context and previous evidence before work.
 
-Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
-
-Hosted CI run 2 on 3f58339 passed on Linux and Windows (evidence 022). D044 review closed (decision 012); roadmap sentence fixed. Final release built from the closure working tree: 0.3.0-dev.0.r8023eb1ecce4 (evidence 023).
+Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
 Recorded open items:
 - Hosted CI on the closure commit
@@ -24,6 +22,14 @@ Recorded open items:
 | W-tests | kordrun:test-writer | a52b689e5a54f7158 | completed |
 | W-reviewer | kordrun:code-reviewer | ac345056d4cfbc572 | completed |
 | W-docs | kordrun:docs-updater | a38c85bac72a702b0 | completed |
+
+## Follow-ups
+
+| Round | Context | Recorded start | Recorded finish | Outcome |
+| --- | --- | --- | --- | --- |
+| F001 | continued | 2026-12-08T08:01:05.714Z | 2026-12-08T08:59:20.914Z | completed |
+
+Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
 
 Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.
 

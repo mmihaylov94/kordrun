@@ -8,8 +8,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
-  appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
-  rmSync, statSync, unlinkSync, writeFileSync,
+  appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
+  rmdirSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { request } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
@@ -39,6 +39,53 @@ const AUDIT_VARIABLES = 'KORDRUN_AUDIT_HOME or DAYFLOW_AUDIT_HOME';
 export const COLLECTOR_BASE_VERSION = '1.1.0';
 /** The crash-recovery marker of a collector switch, inside the install directory. */
 export const SWITCH_MARKER = 'install.previous.json';
+/** F001: the app copies Kordrun creates in an install directory; inside them only COLLECTOR_APP_FILES are owned. */
+export const COLLECTOR_APP_DIRS = Object.freeze(['app', 'app.new', 'app.old', 'app.failed']);
+// The temporary files writeTemporary leaves behind after a crash (a dot, a random UUID, .tmp).
+const OWNED_TEMP = /^\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+/**
+ * F001: whether a top-level entry of a collector install directory is one Kordrun owns and may delete. `stat` is the
+ * entry's lstat; a link (symbolic link or junction) is never owned. Owned: the COLLECTOR_APP_DIRS folders, and
+ * install.json, SWITCH_MARKER and writeTemporary leftovers as regular files.
+ */
+export function isOwnedInstallEntry(name, stat) {
+  if (!stat || stat.isSymbolicLink()) return false;
+  if (COLLECTOR_APP_DIRS.includes(name)) return stat.isDirectory();
+  if (name === 'install.json' || name === SWITCH_MARKER || OWNED_TEMP.test(name)) return stat.isFile();
+  return false;
+}
+
+/** F001: whether an entry inside an owned app copy is a collector file Kordrun may delete (`stat` is its lstat). */
+export function isOwnedAppFile(name, stat) {
+  return Boolean(stat) && !stat.isSymbolicLink() && stat.isFile() && COLLECTOR_APP_FILES.includes(name);
+}
+
+/**
+ * F001: the entries of an install directory that Kordrun does not own, as relative names with `/` (`notes.txt`,
+ * `app/extra.txt`); [] when the directory does not exist, ['.'] when the path exists but is not a directory.
+ */
+export function foreignInstallEntries(installDir) {
+  let top;
+  try { top = statSync(installDir); } catch {
+    try { lstatSync(installDir); } catch { return []; } // absent
+    return ['.']; // a dangling link
+  }
+  if (!top.isDirectory()) return ['.'];
+  const foreign = [];
+  for (const name of readdirSync(installDir)) {
+    let stat = null;
+    try { stat = lstatSync(join(installDir, name)); } catch { /* vanished */ continue; }
+    if (!isOwnedInstallEntry(name, stat)) { foreign.push(name); continue; }
+    if (!stat.isDirectory()) continue;
+    for (const inner of readdirSync(join(installDir, name))) {
+      let innerStat = null;
+      try { innerStat = lstatSync(join(installDir, name, inner)); } catch { continue; }
+      if (!isOwnedAppFile(inner, innerStat)) foreign.push(name + '/' + inner);
+    }
+  }
+  return foreign;
+}
 /**
  * How long a restore waits for the previous collector to report healthy (review m8). It is independent of the
  * caller's start wait (`--wait-seconds`): a restore that gives up too early leaves the service down (exit 6), so it
@@ -936,6 +983,17 @@ export async function installCollector(opts, deps = {}) {
   if (opts.expectedVersion && version !== opts.expectedVersion) return refuse('content-changed', `The collector source is version ${version}, not ${opts.expectedVersion}; nothing was installed.`);
   const installDir = resolve(opts.installDir);
   if (existsSync(join(installDir, '.git'))) return refuse('collector-in-git-checkout', 'Refusing to install into a git checkout.');
+  // F001: a first install (no install record and no interrupted switch) needs a new or empty install directory; only
+  // owned leftovers of an interrupted install (app copies with collector files, install.json, the marker, temporary
+  // files) are allowed. Checked before the data directory is opened, so a refusal changes nothing.
+  if (!readInstall(installDir) && !existsSync(join(installDir, SWITCH_MARKER))) {
+    const foreign = foreignInstallEntries(installDir);
+    if (foreign.length) {
+      return refuse('collector-dir-not-empty', foreign[0] === '.'
+        ? 'The collector install directory path exists but is not a directory; choose an empty or new directory. Nothing changed.'
+        : `The collector install directory is not empty (${foreign.length} unrelated entries) and holds no collector install; choose an empty or new directory. Nothing changed.`);
+    }
+  }
   let store;
   try { store = openStore(resolve(opts.dataDir), { create: true }); } catch (error) {
     if (error.code === 'LAYOUT_MISMATCH') return refuse('incompatible-audit-layout', 'The data directory layout is not supported (layout ' + LAYOUT_VERSION + ').', EXIT.LAYOUT_MISMATCH);
@@ -1434,7 +1492,7 @@ async function telemetryCommand(ctx, action, out, err) {
 // Files that mark a location that must survive an uninstall: an audit store, a Kordrun home, a Claude directory.
 const PROTECTED_MARKERS = [['layout.json', 'an audit data directory'], ['installation.json', 'a Kordrun home'], ['kordrun.lock', 'a Kordrun home'],
   ['settings.json', 'a Claude configuration directory'], ['skills', 'a Claude configuration directory']];
-const APP_COPIES = new Set(['app', 'app.new', 'app.old', 'app.failed']);
+const APP_COPIES = new Set(COLLECTOR_APP_DIRS);
 
 /**
  * Review MA2: a label when deleting `installDir` recursively would delete a protected location (the data directory,
@@ -1470,13 +1528,17 @@ function installOverlap(installDir, { dataDir = null, protect = [], around = [] 
 /**
  * Removes the per-user collector install and never its data: disables only the candidate tasks whose action runs this
  * install directory, stops the installed instance (verified), removes those tasks, reverts only the telemetry keys the
- * setup record says Kordrun wrote, and removes the install directory when it looks like a collector install.
+ * setup record says Kordrun wrote, and removes the collector's own files when the directory looks like a collector install.
  * opts: { installDir, installed (install.json record or null), candidates (task names to consider), dataDir|null,
  * protect? (paths that must survive and may not lie inside the install directory: the Kordrun home and its entries),
  * around? (paths checked in both directions, e.g. the Claude directory; the data directory always is) }.
  * deps: { scheduler (win32), platform, probe, exec, out, err, stopWaitMs }.
  * Returns { code, reason, message, removed_tasks, telemetry_reverted (removed key names, or null without a record),
- * install_removed }. A failed stop returns code 1 with reason collector-stop-failed: tasks disabled, nothing removed.
+ * install_removed, kept_entries }. Only owned entries are deleted (F001: the app copies' collector files, install.json,
+ * the switch marker, temporary files; never through a link); kept_entries lists the others as relative names, and
+ * install_removed is true only when the install directory itself was removed (nothing else was left in it). A linked
+ * install directory is never removed itself; it is listed as '.' (as is an emptied directory that could not be removed).
+ * A failed stop returns code 1 with reason collector-stop-failed: tasks disabled, nothing removed.
  * When the data directory, a protect path or a protected marker (installOverlap) lies inside the install directory,
  * nothing is changed and code 1 with reason collector-location-overlap is returned.
  */
@@ -1484,10 +1546,10 @@ export async function uninstallCollector(opts, deps = {}) {
   const { platform = process.platform, probe = probeHealth, exec = execFileSync, out = console.log, err = console.error, stopWaitMs = 10000 } = deps;
   const installDir = resolve(opts.installDir);
   const config = opts.installed ?? null;
-  const result = { code: EXIT.OK, reason: null, message: null, removed_tasks: [], telemetry_reverted: null, install_removed: false };
+  const result = { code: EXIT.OK, reason: null, message: null, removed_tasks: [], telemetry_reverted: null, install_removed: false, kept_entries: [] };
   // Review MA2: never a recursive delete that would take data, a Kordrun home or a Claude directory with it. Checked
   // before anything changes, so the refusal leaves tasks, telemetry and files as they are.
-  const overlap = existsSync(installDir) && (existsSync(join(installDir, 'install.json')) || existsSync(join(installDir, 'app')))
+  const overlap = existsSync(installDir) && looksLikeInstall(installDir)
     ? installOverlap(installDir, { dataDir: opts.dataDir ?? config?.data_dir ?? null, protect: opts.protect ?? [], around: opts.around ?? [] }) : null;
   if (overlap) {
     const message = 'The collector install directory was not removed because ' + overlap + ' lies inside it; nothing was changed. Remove the collector task and files (app/, install.json) yourself.';
@@ -1533,15 +1595,107 @@ export async function uninstallCollector(opts, deps = {}) {
     }
   }
   if (existsSync(installDir)) {
-    if (!existsSync(join(installDir, 'install.json')) && !existsSync(join(installDir, 'app'))) {
+    if (!looksLikeInstall(installDir)) {
       out(`${installDir} does not look like a collector install; it was left in place.`);
     } else {
-      rmSync(installDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-      result.install_removed = true;
-      out(`Removed ${installDir}.`);
+      // F001: only owned entries are deleted (isOwnedInstallEntry, isOwnedAppFile); everything else is kept and listed,
+      // and the install directory goes only when nothing else is left in it. A linked install directory (symbolic link
+      // or junction) is never removed itself: owned entries in its target go, the link stays and is reported as '.'.
+      const linked = lstatSync(installDir).isSymbolicLink();
+      const kept = removeOwnedInstallEntries(installDir);
+      if (linked) kept.unshift('.');
+      result.kept_entries = kept;
+      if (!linked && removeEmptyDir(installDir)) {
+        result.install_removed = true;
+        out(`Removed ${installDir}.`);
+      } else if (linked) {
+        out(`Removed the collector files; the install directory is a link and was left in place${kept.length > 1 ? `, with ${kept.length - 1} unrelated entries kept` : ''}.`);
+      } else {
+        if (!kept.length) kept.push('.'); // emptied but not removable: still reported, so the caller warns
+        out(`Removed the collector files; ${kept.length} unrelated entries were kept and the install directory was left in place.`);
+      }
     }
   }
   return result;
+}
+
+/** F001: whether a directory holds a collector install: an install.json, or an `app` that is a real directory (lstat). */
+function looksLikeInstall(installDir) {
+  if (existsSync(join(installDir, 'install.json'))) return true;
+  try {
+    const stat = lstatSync(join(installDir, 'app'));
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch { return false; }
+}
+
+// Windows can hold a just-stopped collector's files for a moment: bounded retries, like the earlier rmSync.
+// onError(error) runs before the next attempt (e.g. to clear a read-only attribute).
+const RETRY_ATTEMPTS = 10;
+function withRetry(action, onError = () => {}) {
+  for (let attempt = 1; ; attempt++) {
+    try { return action(); } catch (error) {
+      if (process.platform !== 'win32' || attempt >= RETRY_ATTEMPTS || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      try { onError(error); } catch { /* the next attempt reports the failure */ }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * attempt);
+    }
+  }
+}
+
+const entriesOf = dir => { try { return readdirSync(dir).length; } catch { return -1; } };
+
+// Removes a directory only when it is empty; false when entries remain (or it is already gone: true). ENOTEMPTY of a
+// folder that reads as empty (Windows still releasing a just-deleted file) is retried with the same bounded budget.
+function removeEmptyDir(dir) {
+  for (let attempt = 1; ; attempt++) {
+    try { withRetry(() => rmdirSync(dir)); return true; } catch (error) {
+      if (error.code === 'ENOENT') return true;
+      if (error.code === 'EPERM') return false; // still locked after withRetry's own attempts, or not empty (Windows)
+      if (error.code === 'ENOTEMPTY' || error.code === 'EEXIST') {
+        if (entriesOf(dir) !== 0 || attempt >= RETRY_ATTEMPTS) return false; // entries exist: stop at once
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * attempt);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+// Unlinks the owned entries of an install directory and returns the kept ones as relative names: foreign entries,
+// entries whose lstat failed (other than missing), and app copies that could not be removed.
+function removeOwnedInstallEntries(installDir) {
+  const kept = [];
+  const unlink = path => {
+    try {
+      withRetry(() => unlinkSync(path), error => { if (error.code === 'EPERM') chmodSync(path, 0o666); }); // read-only file
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  };
+  const lstatOrKeep = (path, label) => {
+    try { return lstatSync(path); } catch (error) {
+      if (error.code !== 'ENOENT') kept.push(label);
+      return null;
+    }
+  };
+  for (const name of readdirSync(installDir)) {
+    const path = join(installDir, name);
+    const stat = lstatOrKeep(path, name);
+    if (!stat) continue;
+    if (!isOwnedInstallEntry(name, stat)) { kept.push(name); continue; }
+    if (!stat.isDirectory()) { unlink(path); continue; }
+    const before = kept.length;
+    let inner = [];
+    try { inner = readdirSync(path); } catch { kept.push(name); continue; }
+    for (const entry of inner) {
+      const innerPath = join(path, entry);
+      const innerStat = lstatOrKeep(innerPath, name + '/' + entry);
+      if (!innerStat) continue;
+      if (isOwnedAppFile(entry, innerStat)) unlink(innerPath);
+      else kept.push(name + '/' + entry);
+    }
+    let removed = false;
+    try { removed = removeEmptyDir(path); } catch { removed = false; }
+    if (!removed && kept.length === before) kept.push(name); // not removable, and nothing inside explains it
+  }
+  return kept;
 }
 
 async function uninstallCommand(ctx, values, deps, out, err) {

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 114,
+  "recorded_at": "2026-12-08T08:39:00.396Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D052",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/052-docs-closure-result.md",
+    "runtime_id": "a38c85bac72a702b0"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/052-docs-closure-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "1534b41d8d2fadc55ae355da5ba525a59e41be0f6d90c8948bc10b62111c64da"
+  }
+}

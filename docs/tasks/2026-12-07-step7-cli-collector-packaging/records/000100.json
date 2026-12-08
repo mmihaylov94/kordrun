@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 100,
+  "recorded_at": "2026-12-08T08:07:51.540Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D045",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/045-tests-ownership-regression-result.md",
+    "runtime_id": "a52b689e5a54f7158"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/045-tests-ownership-regression-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "e495ea989e859b35f72890150d6f2e538f56284656c34bb6fec3c7df4855d20a"
+  }
+}

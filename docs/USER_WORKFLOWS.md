@@ -194,7 +194,10 @@ without it never edits Claude settings. `init` is repeatable and finishes an int
 `--settings`, `--wait-seconds`. An install directory inside the Kordrun home is allowed (the default
 layout). `init` refuses one that equals or contains the home, or the home's `installation.json`, `kordrun.lock` or
 `releases/` or lies inside `releases/` (the release store is pruned), and one that overlaps the data
-directory or the Claude directory in either direction (`collector-location-overlap`). Then fully restart
+directory or the Claude directory in either direction (`collector-location-overlap`). `check` and a first `init` also refuse a collector install
+directory that exists, is not managed by this installation and is not empty (`collector-dir-not-empty`, exit 1,
+nothing changed); one that holds `install.json` or an `app` folder is refused as `collector-unmanaged` (a file or link named `app` is refused as `collector-dir-not-empty`). An interrupted setup
+of this installation stays recoverable. Then fully restart
 Claude and VS Code.
 
 Daily use:
@@ -237,8 +240,13 @@ the command to restore it, `npm install -g --offline --ignore-scripts "<retained
 do, `status` warns that the CLI differs from the active release. When `update` fails and restores the previous
 release it exits 5 and prints the same command. If the collector step throws, the previous collector is verified:
 healthy gives exit 5, otherwise exit 6 with the interrupted record kept, and `kordrun recover` retries. Restores
-wait up to 30 seconds for health, whatever `--wait-seconds` says. `remove` deletes the managed plugin copy, collector task
-and install, and release store and keeps the audit data (`data-kept`); then run `npm uninstall -g kordrun`.
+wait up to 30 seconds for health, whatever `--wait-seconds` says. `remove` deletes the managed plugin copy, collector task,
+the collector's own entries in the install directory (`app`, `app.new`, `app.old`, `app.failed`, `install.json`,
+`install.previous.json` and Kordrun's temporary files) and the release store, and keeps the audit data
+(`data-kept`). It removes the install directory only if it is empty afterward; unrelated entries are kept and the
+directory with them. A linked install directory (symbolic link or junction) is never removed: its owned entries go
+and the link stays. The warning `collector-dir-kept` is shown whenever the directory is left in place (unrelated
+entries remain, or it cannot be removed because it is a link or still in use); the collector is still reported removed. Then run `npm uninstall -g kordrun`.
 Health waits make one final probe after their deadline, and `status` retries a missed probe once, so a loaded
 machine is less likely to report a healthy collector as stopped.
 

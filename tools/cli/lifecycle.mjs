@@ -3,7 +3,7 @@
 // object (R2 section 2); refusals are KordrunErrors converted by run(). Messages never print a path taken from the
 // environment or the machine-local file; only `next` may print the retained tarball path (accepted exception).
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, mkdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -308,10 +308,28 @@ function portBound(port) {
 async function collectorPreflight(ctx, deps, loc, state, skip = {}) {
   const refusals = [];
   const add = (reason, message) => refusals.push({ component: 'collector', reason, message });
-  if (existsSync(join(loc.installDir, '.git'))) add('collector-in-git-checkout', 'The collector install directory is a git checkout; choose another directory. Nothing changed.');
+  const gitCheckout = existsSync(join(loc.installDir, '.git'));
+  if (gitCheckout) add('collector-in-git-checkout', 'The collector install directory is a git checkout; choose another directory. Nothing changed.');
+  // A pending init records state.collector first, so an interrupted setup stays managed (and recoverable).
   const managed = Boolean(state?.collector && sameDir(state.collector.install_dir, loc.installDir));
-  if (!managed && (existsSync(join(loc.installDir, 'install.json')) || existsSync(join(loc.installDir, 'app')))) {
+  // An `app` counts as a collector only as a real directory (lstat); a file or link named app is a foreign entry.
+  const appDir = (() => { try { const stat = lstatSync(join(loc.installDir, 'app')); return stat.isDirectory() && !stat.isSymbolicLink(); } catch { return false; } })();
+  if (!managed && (existsSync(join(loc.installDir, 'install.json')) || appDir)) {
     add('collector-unmanaged', 'The collector install directory already holds a collector that this Kordrun installation does not manage; remove it with collector.mjs uninstall or choose another directory. Nothing changed.');
+  } else if (!managed && !gitCheckout) {
+    // F001-1: an unmanaged install directory must be new or empty; Kordrun never installs into, or later removes, a folder
+    // that holds other files. The more specific reasons above win for the same directory.
+    let stat = null;
+    try { stat = statSync(loc.installDir); } catch {
+      try { stat = lstatSync(loc.installDir); } catch { /* absent: init creates it */ } // a dangling link is not a directory
+    }
+    if (stat && !stat.isDirectory()) {
+      add('collector-dir-not-empty', 'The collector install directory path exists but is not a directory; choose an empty or new directory. Nothing changed.');
+    } else if (stat) {
+      let entries = [];
+      try { entries = readdirSync(loc.installDir); } catch { entries = ['(unreadable)']; }
+      if (entries.length) add('collector-dir-not-empty', 'The collector install directory is not empty and this Kordrun installation does not manage it; choose an empty or new directory. Nothing changed.');
+    }
   }
   for (const name of skip.tasks ? [] : loc.candidates) {
     const info = deps.scheduler.query(name);
@@ -1060,6 +1078,12 @@ async function removeForward(ctx, deps, home, state, result) {
         return refuse(result, [{ component: 'collector', reason: 'collector-stop-failed', message: removed.message }]);
       }
       if (removed.reason === 'telemetry-revert-failed') warn(result, 'telemetry-revert-failed', removed.message);
+      // F001: only the collector's own files were deleted; unrelated entries keep the install directory in place.
+      // '.' stands for the install directory itself (a link, or an emptied folder that could not be removed).
+      const keptList = removed.kept_entries ?? [];
+      const kept = keptList.filter(name => name !== '.').length;
+      if (kept) warn(result, 'collector-dir-kept', `The collector was removed; ${kept} unrelated ${kept === 1 ? 'entry was' : 'entries were'} kept in its install directory, which was left in place.`);
+      else if (keptList.length) warn(result, 'collector-dir-kept', 'The collector was removed; its install directory could not be removed (it is a link, or still in use) and was left in place.');
       result.components.collector = { ...collectorComponent(state, 'removed', null), healthy: false };
       result.changed.push('collector');
       if (removed.telemetry_reverted?.length) result.changed.push('telemetry');

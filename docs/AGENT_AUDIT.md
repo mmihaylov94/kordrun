@@ -159,6 +159,19 @@ data directory. An install directory inside the Kordrun home is allowed (the def
 `kordrun.lock` or `releases/`, lies inside `releases/`, or overlaps the data directory or the Claude directory in either direction.
 `collector.mjs uninstall` refuses an install directory that holds such files.
 
+Ownership of the install directory: `check` and a first `init` refuse an install directory that exists, is not
+managed by this installation and is not empty (`collector-dir-not-empty`, exit 1, nothing changed);
+`collector-unmanaged` still applies when it holds `install.json` or an `app` folder (a file or link named `app`
+is refused as `collector-dir-not-empty`), and an interrupted setup of this
+installation stays recoverable. `kordrun remove` and `collector.mjs uninstall` delete only Kordrun-owned entries:
+`app`, `app.new`, `app.old` and `app.failed` (only the collector's own files inside them), `install.json`,
+`install.previous.json` and Kordrun's temporary files. The install directory itself is removed only if it is empty
+afterward; unrelated entries are kept. A linked install directory (symbolic link or junction) is never removed: its
+owned entries go and the link stays. The warning `collector-dir-kept` is shown whenever the directory is left in
+place (unrelated entries remain, or it cannot be removed because it is a link or still in use), and the collector is
+still reported removed. Known limit: files placed by hand inside the collector's own `app*` folders are not
+protected during an update or recovery.
+
 A plugin-only installation (`--no-collector`) has no collector data directory, so `check`, `init`, `update`,
 `rollback` and `doctor` check the audit store that the plugin runtime uses (`--data-dir` for `check` and `init`,
 otherwise `KORDRUN_AUDIT_HOME`, then `DAYFLOW_AUDIT_HOME`, the machine-local file or the default) and refuse an
