@@ -1,20 +1,19 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-08T07:04:06.414Z.
+Recorded through: 2026-12-08T07:19:30.778Z.
 
-Stage: deliver
+Stage: delivery
 
-Next: Commit the audit closure, push the branch and open the draft pull request; see the pull request for CI and readiness.
+Next: Record outcome 002, commit the closure with explicit paths, push and verify hosted CI on the final head.
 
-Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
+Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
 
-All workers joined. S4 accepted (Windows service 31/31, portable 21/21); 9cc9bf8 checked on Windows and WSL; final review gate closed (D041); outcome 001 recorded. Delivering the branch as one draft pull request.
+Hosted CI run 2 on 3f58339 passed on Linux and Windows (evidence 022). D044 review closed (decision 012); roadmap sentence fixed. Final release built from the closure working tree: 0.3.0-dev.0.r8023eb1ecce4 (evidence 023).
 
 Recorded open items:
-- Hosted Linux and Windows checks on the pull request head, with the same release_hash on both jobs (AC-20)
-- Hosted Windows duration within the 15-minute timeout (MA5)
-- User review of the pull request
+- Hosted CI on the closure commit
+- User review of PR #12
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

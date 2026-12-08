@@ -98,5 +98,9 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-08T06:40:24.446Z | checkpoint | — | deliver [records/000091.json](../records/000091.json) |
 | 2026-12-08T06:55:05.204Z | dispatch | D043 / W-tests | resume / kordrun:test-writer / runtime a52b689e5a54f7158 [records/000092.json](../records/000092.json) · [agents/043-tests-ci-cleanup-prompt.md](../agents/043-tests-ci-cleanup-prompt.md) |
 | 2026-12-08T07:04:06.414Z | result | D043 | completed [records/000093.json](../records/000093.json) · [agents/043-tests-ci-cleanup-result.md](../agents/043-tests-ci-cleanup-result.md) |
+| 2026-12-08T07:04:34.972Z | dispatch | D044 / W-reviewer | resume / kordrun:code-reviewer / runtime ac345056d4cfbc572 [records/000094.json](../records/000094.json) · [agents/044-reviewer-ci-cleanup-prompt.md](../agents/044-reviewer-ci-cleanup-prompt.md) |
+| 2026-12-08T07:07:14.005Z | result | D044 | completed [records/000095.json](../records/000095.json) · [agents/044-reviewer-ci-cleanup-result.md](../agents/044-reviewer-ci-cleanup-result.md) |
+| 2026-12-08T07:19:30.288Z | checkpoint | — | delivery [records/000096.json](../records/000096.json) |
+| 2026-12-08T07:19:30.778Z | outcome | — | task / completed [records/000097.json](../records/000097.json) · [outcomes/002.md](../outcomes/002.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

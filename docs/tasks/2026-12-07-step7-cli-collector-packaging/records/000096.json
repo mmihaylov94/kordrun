@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "sequence": 96,
+  "recorded_at": "2026-12-08T07:19:30.288Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "delivery",
+    "next_action": "Record outcome 002, commit the closure with explicit paths, push and verify hosted CI on the final head.",
+    "open_items": [
+      "Hosted CI on the closure commit",
+      "User review of PR #12"
+    ],
+    "summary": "Hosted CI run 2 on 3f58339 passed on Linux and Windows (evidence 022). D044 review closed (decision 012); roadmap sentence fixed. Final release built from the closure working tree: 0.3.0-dev.0.r8023eb1ecce4 (evidence 023)."
+  },
+  "evidence": null
+}

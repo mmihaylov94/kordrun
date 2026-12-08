@@ -1,34 +1,35 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-08T06:40:15.847Z. Report: 6f031398-cd33-41f0-831b-4d189da03a5e. **Provisional.**
+Generated: 2026-12-08T07:19:33.658Z. Report: 50cb0c89-3bc5-4680-9940-d52a47196bdd. **Provisional.**
 
-Observed API requests: 1491. Total tokens with all fields present: 279895440.
+Observed API requests: 1548. Total tokens with all fields present: 292889561.
 
-Observed event span: 57258179 ms. API-request time: 14776089 ms. These are not summed agent/task wall time.
+Observed event span: 59681685 ms. API-request time: 15280212 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:implementer | claude-opus-5-5 | high | unavailable | 273 | 5067 | 289941 | 52390022 | 3005339 | stopped | unavailable |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:docs-updater | claude-sonnet-5-5 | medium | 422645 | 49 | 106 | 57651 | 6036690 | 841751 | stopped | agent:custom |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:planner | claude-opus-5-5 | high | 700627 | 28 | 58 | 67566 | 2211711 | 302668 | stopped | agent:custom |
-| docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 437 | 4920 | 477417 | 79975593 | 3827335 | stopped | agent:custom |
+| docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 445 | 4938 | 482628 | 81920509 | 4481947 | stopped | agent:custom |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:plan-critic | claude-opus-5-5 | xhigh | unavailable | 26 | 54 | 38155 | 2006327 | 126371 | stopped | agent:custom |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:implementer | claude-opus-5-5 | high | 2590650 | 93 | 188 | 109750 | 15023042 | 407727 | stopped | agent:custom |
-| docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 129 | 2957 | 136835 | 18137003 | 1297620 | stopped | agent:custom |
-| docs/tasks/2026-12-07-step7-cli-collector-packaging / compaction | claude-opus-5-5 | high | unavailable | 2 | 6409 | 18014 | 647504 | 660 | request_observations | compact |
-| docs/tasks/2026-12-07-step7-cli-collector-packaging / coordinator | claude-opus-5-5 | high | unavailable | 435 | 996 | 337857 | 87387502 | 1352489 | request_observations | sdk |
+| docs/tasks/2026-12-07-step7-cli-collector-packaging / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 133 | 2967 | 143226 | 18742846 | 1506092 | stopped | agent:custom |
+| docs/tasks/2026-12-07-step7-cli-collector-packaging / compaction | claude-opus-5-5 | high | unavailable | 3 | 8569 | 25751 | 1013571 | 768 | request_observations | compact |
+| docs/tasks/2026-12-07-step7-cli-collector-packaging / coordinator | claude-opus-5-5 | high | unavailable | 479 | 1090 | 362588 | 96458518 | 1449224 | request_observations | sdk |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging / unattributed | claude-haiku-5-5 | medium | unavailable | 1 | 2101 | 24 | 0 | 0 | request_observations | generate_session_title |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging / unattributed | claude-opus-5-5 | high | unavailable | 18 | 10484 | 168 | 3348082 | 3286 | request_observations | prompt_suggestion |
 
 ## Unidentified lifecycle observations
 
-25 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
+26 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
 
 | Task | Session | Observed agent ID | Last observed | Tokens / active duration |
 | --- | --- | --- | --- | --- |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging | 68b5e097-6477-48fa-98bf-9cf668513273 | a051c28c126effbc5 | 2026-12-07T17:14:01.417Z | unavailable |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging | 68b5e097-6477-48fa-98bf-9cf668513273 | a0902571778347f9e | 2026-12-07T20:29:25.004Z | unavailable |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging | 68b5e097-6477-48fa-98bf-9cf668513273 | a1d970251915a3565 | 2026-12-07T17:34:47.336Z | unavailable |
+| docs/tasks/2026-12-07-step7-cli-collector-packaging | 68b5e097-6477-48fa-98bf-9cf668513273 | a26be55cefd340ff8 | 2026-12-08T07:07:04.536Z | unavailable |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging | 68b5e097-6477-48fa-98bf-9cf668513273 | a2b006711d675005d | 2026-12-07T17:19:06.105Z | unavailable |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging | 68b5e097-6477-48fa-98bf-9cf668513273 | a32cf0feb4d088c19 | 2026-12-07T20:26:19.228Z | unavailable |
 | docs/tasks/2026-12-07-step7-cli-collector-packaging | 68b5e097-6477-48fa-98bf-9cf668513273 | a382cdaeb5321e0e1 | 2026-12-07T21:51:39.228Z | unavailable |
@@ -66,6 +67,8 @@ Missing token fields remain unavailable; known fields can be partial subtotals. 
 - a0cf44189ed0267df: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a1d970251915a3565: No per-request token telemetry captured; token values are unavailable.
 - a1d970251915a3565: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
+- a26be55cefd340ff8: No per-request token telemetry captured; token values are unavailable.
+- a26be55cefd340ff8: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a2b006711d675005d: No per-request token telemetry captured; token values are unavailable.
 - a2b006711d675005d: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a32cf0feb4d088c19: No per-request token telemetry captured; token values are unavailable.
