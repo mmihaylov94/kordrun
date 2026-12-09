@@ -67,5 +67,16 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-09T10:35:02.472Z | result | D026 | completed [records/000060.json](../records/000060.json) · [agents/026-check-runner-s3-result.md](../agents/026-check-runner-s3-result.md) |
 | 2026-12-09T10:37:11.596Z | outcome | — | task / completed [records/000061.json](../records/000061.json) · [outcomes/001.md](../outcomes/001.md) |
 | 2026-12-09T10:38:31.244Z | delivery | — | published [records/000062.json](../records/000062.json) · [evidence/004-publication.md](../evidence/004-publication.md) |
+| 2026-12-09T10:56:47.828Z | checkpoint | — | ci-fix [records/000063.json](../records/000063.json) |
+| 2026-12-09T10:56:48.250Z | dispatch | D028 / W-impl-b | resume / kordrun:implementer / runtime a68c3a960cf1fc832 [records/000064.json](../records/000064.json) · [agents/028-impl-b-ci-fix-prompt.md](../agents/028-impl-b-ci-fix-prompt.md) |
+| 2026-12-09T11:03:45.944Z | result | D028 | completed [records/000065.json](../records/000065.json) · [agents/028-impl-b-ci-fix-result.md](../agents/028-impl-b-ci-fix-result.md) |
+| 2026-12-09T11:07:11.633Z | dispatch | D029 / W-impl-b | resume / kordrun:implementer / runtime a68c3a960cf1fc832 [records/000066.json](../records/000066.json) · [agents/029-impl-b-label-fix-prompt.md](../agents/029-impl-b-label-fix-prompt.md) |
+| 2026-12-09T11:12:04.315Z | result | D029 | completed [records/000067.json](../records/000067.json) · [agents/029-impl-b-label-fix-result.md](../agents/029-impl-b-label-fix-result.md) |
+| 2026-12-09T11:19:35.112Z | checkpoint | — | verify-4 [records/000068.json](../records/000068.json) |
+| 2026-12-09T11:19:35.516Z | dispatch | D030 / W-tests | resume / kordrun:test-writer / runtime a39ceb39605385e8d [records/000069.json](../records/000069.json) · [agents/030-check-runner-s4-prompt.md](../agents/030-check-runner-s4-prompt.md) |
+| 2026-12-09T11:19:35.923Z | dispatch | D031 / W-reviewer | resume / kordrun:code-reviewer / runtime a41957c3dd5be2c52 [records/000070.json](../records/000070.json) · [agents/031-reviewer-ci-fix-prompt.md](../agents/031-reviewer-ci-fix-prompt.md) |
+| 2026-12-09T11:21:39.487Z | result | D031 | completed [records/000071.json](../records/000071.json) · [agents/031-reviewer-ci-fix-result.md](../agents/031-reviewer-ci-fix-result.md) |
+| 2026-12-09T11:46:47.481Z | result | D030 | completed [records/000072.json](../records/000072.json) · [agents/030-check-runner-s4-result.md](../agents/030-check-runner-s4-result.md) |
+| 2026-12-09T11:47:27.945Z | outcome | — | task / completed [records/000073.json](../records/000073.json) · [outcomes/002.md](../outcomes/002.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

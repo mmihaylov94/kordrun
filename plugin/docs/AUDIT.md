@@ -369,8 +369,8 @@ status to allow it, and the exit codes above are otherwise unchanged. Version 1 
 These rules are fixture-tested only; no live acceptance is recorded.
 
 `verify run` (WORKFLOW.md, verify run and ci wait) writes schema 3 evidence: version 2 plus an `execution`
-section: `runner`, `shell_executable` (a label: `pwsh`, `powershell.exe`, `bash.exe` or `/bin/sh`, never a
-path; null when nothing ran and no shell was found, like `shell_detail`), `started_at`, `finished_at`, `resumed`,
+section: `runner`, `shell_executable` (a label: `pwsh`, `powershell.exe`, `bash.exe` or `sh` (Linux
+`/bin/sh`), never a path; null when nothing ran and no shell was found, like `shell_detail`), `started_at`, `finished_at`, `resumed`,
 `run_dir` and per executed command `command_id`, `sequence`, `started_at`, `finished_at`, `duration_ms`,
 `exit_status` (null on a timeout), `timed_out` and `stdout`/`stderr` entries (`path`, `sha256` of the committed
 file with CRLF read as LF, `raw_sha256` and `bytes` of the raw output, `truncated` to the last 64 KiB, and

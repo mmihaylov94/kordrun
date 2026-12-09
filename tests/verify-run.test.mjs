@@ -8,11 +8,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir, hostname, userInfo } from 'node:os';
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RUNTIME } from './runtime-fixtures.mjs';
+import { resolveShell } from '../tools/workflow/process-runner.mjs';
 import { bootstrapProject, findAll, parsed, sha256, verificationProject, verificationConfig, decisionsFor } from './verification-fixtures.mjs';
 import {
   routeProject, routeConfig, routeProjectFiles, decisionsV2, selectV2, checkV2, copyEvidence, evidenceHash, review, reviewedCase, SHELL, diagnosticCodes
@@ -60,6 +61,30 @@ function runIn(env, applying, { patch = {}, shell = SHELL, prior = null, context
 const evidenceOf = (env, result) => readTaskJson(env.p, env.taskPath, result.out.evidence_path);
 const relOf = (env, result) => inTask(env.taskPath, result.out.evidence_path);
 const TOOLS = { tools: { node: '26.0.0' } };
+
+// ---------------------------------------------------------------------------------------------------------------
+// D028 regression: shell resolution follows symbolic links (Ubuntu's /bin/sh -> dash, /usr/bin/pwsh -> the install directory)
+
+test('verify run: shell resolution accepts an executable reached through a symbolic link (D028 regression)', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kordrun-shell-link-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = join(dir, 'pwsh-real');
+  writeFileSync(target, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const link = join(dir, 'pwsh');
+  try { symlinkSync(target, link, 'file'); } catch (error) {
+    // Only an unprivileged Windows account without developer mode cannot create a file symlink; nothing else skips.
+    if (error?.code === 'EPERM') { t.skip('creating a symbolic link is not permitted here (EPERM)'); return; }
+    throw error;
+  }
+  assert.ok(lstatSync(link).isSymbolicLink(), 'the fixture is a real symbolic link');
+  const resolved = resolveShell('powershell', { platform: 'linux', env: { PATH: dir } });
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  assert.equal(resolved.executable, link, 'the PATH entry itself is used, not the link target');
+  assert.equal(resolved.label, 'pwsh');
+  // A dangling link is still not an executable.
+  unlinkSync(target);
+  assert.equal(resolveShell('powershell', { platform: 'linux', env: { PATH: dir } }).ok, false, 'a dangling link is refused');
+});
 
 // ---------------------------------------------------------------------------------------------------------------
 // Criteria 15 and 16: the same selection as `verify select`, only `run` entries execute, schema 3 evidence passes `verify check`

@@ -261,7 +261,7 @@ a live pilot must show how often). Scrubbing also replaces the user name as a wh
 runners every word `runner` becomes `<user>`) and redacts the value (6 or more characters) of any environment
 variable whose name contains KEY, TOKEN, SECRET or PASSWORD wherever it appears; both are fail-safe but can make
 output harder to read. Evidence records the shell only by label (`pwsh`, `powershell.exe`,
-`bash.exe` or `/bin/sh`).
+`bash.exe` or `sh` for the Linux `/bin/sh`, which is resolved through symbolic links).
 
 Its JSON (`kordrun-verification-run`) has `configured`, `status`, `evidence_path`, `evidence_sha256`, `check`
 (`status`, `verdict`, `device_status`, `route_summary`, `pending`), `commands` (`command_id`, `action`,

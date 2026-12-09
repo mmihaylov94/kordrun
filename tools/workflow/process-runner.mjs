@@ -6,7 +6,7 @@
 // Nothing here builds a shell string from request text: the line is the runtime's own rendering of committed argv.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
 const DEFAULT_TAIL = 64 * 1024;
@@ -17,7 +17,17 @@ const GH_MAX_BUFFER = 32 * 1024 * 1024;
 /** Exit status recorded for a gh call that hit its timeout (a non-negative integer, as the CI bundle requires). */
 export const GH_TIMEOUT_EXIT = 124;
 
-const isFile = path => { try { return lstatSync(path).isFile(); } catch { return false; } };
+/**
+ * An executable candidate: a regular file, following symbolic links (D028: Ubuntu's /bin/sh is a link to dash and pwsh is
+ * usually /usr/bin/pwsh, a link into its install directory). Following links weakens nothing: the candidates are fixed
+ * system locations or PATH entries, spawn follows the link anyway, and a dangling link or a link to a directory is still
+ * refused. The lstat result is kept as a fallback for Windows reparse points that stat cannot open (for example app
+ * execution aliases), so nothing accepted before is refused now.
+ */
+const isFile = path => {
+  try { if (statSync(path).isFile()) return true; } catch { /* dangling link or unreadable: try lstat */ }
+  try { return lstatSync(path).isFile(); } catch { return false; }
+};
 const lower = value => String(value ?? '').toLowerCase();
 
 /** PATH lookup of a file name; `skip(dir)` excludes directories (for example the WSL launcher locations). */
@@ -35,7 +45,8 @@ function findOnPath(name, env, skip = () => false) {
  * The executable for a declared shell, or { ok: false, code: 'shell-unavailable', message }.
  * powershell: pwsh from PATH; on Windows only, powershell.exe (PATH, then %SystemRoot%) when pwsh is missing.
  * posix on Linux: /bin/sh. posix on Windows: bash.exe from PATH, skipping %SystemRoot%\System32 and WindowsApps (the WSL
- * launchers), then the Git for Windows default location. `label` is a short, path-free name written into evidence.
+ * launchers), then the Git for Windows default location. `label` is a short, path-free name written into evidence:
+ * pwsh, powershell.exe, bash.exe or sh (Linux /bin/sh).
  */
 export function resolveShell(shell, { platform = process.platform, env = process.env } = {}) {
   const windows = platform === 'win32';
@@ -51,7 +62,7 @@ export function resolveShell(shell, { platform = process.platform, env = process
     return unavailable(windows ? 'neither pwsh nor powershell.exe was found' : 'pwsh was not found on PATH');
   }
   if (shell === 'posix') {
-    if (!windows) return isFile('/bin/sh') ? { ok: true, shell, executable: '/bin/sh', label: '/bin/sh' } : unavailable('/bin/sh was not found');
+    if (!windows) return isFile('/bin/sh') ? { ok: true, shell, executable: '/bin/sh', label: 'sh' } : unavailable('/bin/sh was not found');
     const systemRoot = lower(env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows').replace(/[\\/]+$/, '');
     const skip = dir => {
       const value = lower(dir).replaceAll('/', '\\').replace(/[\\]+$/, '');
