@@ -91,6 +91,106 @@ function strings(value) { return value === undefined ? [] : value; }
 function validStrings(value) { return Array.isArray(value) && value.length <= 100 && value.every(item => text(item)); }
 const positiveInt = value => Number.isSafeInteger(value) && value >= 1;
 const nullableText = value => value === null || text(value, 200);
+// Progress records (plan 005 section 5.6). The vocabularies mirror the progress classifier module, which this module never imports.
+const PROGRESS_STATES = ['idle', 'active', 'quiet', 'long-running', 'waiting-user', 'waiting-ci', 'usage-limit-pause', 'probable-stall'];
+const PROGRESS_REASONS = ['no-pending-work', 'user-input-pending', 'usage-limit-declared', 'no-progress-after-usage-reset', 'ci-pending', 'ci-long-running',
+  'in-declared-wait', 'wait-past-expected', 'wait-exceeded', 'recent-progress', 'quiet-period', 'no-progress', 'recovered', 'reclassified-by-declaration'];
+const WAIT_KINDS = ['command', 'device', 'agent', 'user', 'ci', 'usage-limit'];
+const THRESHOLD_BOUNDS = { quiet_minutes: [1, 1440], long_running_minutes: [1, 1440], agent_long_running_minutes: [1, 1440], stall_multiple: [2, 10],
+  probable_stall_minutes: [1, 1440], usage_limit_grace_minutes: [1, 1440], ci_long_running_minutes: [1, 1440] };
+const MEASURE_FIELDS = ['elapsed_ms', 'wait_ms', 'declared_work_ms', 'observed_activity_ms', 'unobserved_ms'];
+const FREQUENCY_RULE = 'progress records are limited to phase changes and wait start/end';
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+/** A canonical UTC instant (toISOString) from an ISO 8601 date-time with an explicit offset; throws otherwise. */
+function instant(value, label) {
+  if (typeof value !== 'string' || !ISO_TIME.test(value) || !Number.isFinite(Date.parse(value))) throw new Error('Invalid progress record: ' + label + ' must be an ISO 8601 time with a time zone.');
+  return new Date(Date.parse(value)).toISOString();
+}
+const nonNegativeInt = value => Number.isSafeInteger(value) && value >= 0;
+const waitKey = wait => wait.kind + ' ' + (wait.ref ?? '(no ref)');
+/** Input-mode progress record: { type, phase, step?, counter?, wait?, note? } normalized with explicit nulls. */
+function progressEvent(input) {
+  keys(input, ['type', 'phase', 'step', 'counter', 'wait', 'note'], ['type', 'phase']);
+  const fail = message => { throw new Error('Invalid progress record: ' + message + '.'); };
+  const event = { type: 'progress', phase: input.phase, step: optionalText(input.step), counter: null, wait: null, note: optionalText(input.note) };
+  if (!text(event.phase, 200)) fail('phase must be text of at most 200 characters');
+  if (event.step !== null && !text(event.step, 400)) fail('step must be null or text of at most 400 characters');
+  if (event.note !== null && !text(event.note, 400)) fail('note must be null or text of at most 400 characters');
+  if (input.counter !== undefined && input.counter !== null) {
+    keys(input.counter, ['done', 'total'], ['done', 'total']);
+    if (!nonNegativeInt(input.counter.done) || !positiveInt(input.counter.total) || input.counter.done > input.counter.total) fail('counter needs 0 <= done <= total and total >= 1');
+    event.counter = { done: input.counter.done, total: input.counter.total };
+  }
+  if (input.wait !== undefined && input.wait !== null) {
+    const wait = input.wait;
+    keys(wait, ['kind', 'action', 'ref', 'expected_minutes', 'resets_at', 'declared_after_fact', 'started_at'], ['kind', 'action']);
+    if (!WAIT_KINDS.includes(wait.kind)) fail('wait.kind must be one of ' + WAIT_KINDS.join(', '));
+    if (!['start', 'end'].includes(wait.action)) fail('wait.action must be start or end');
+    const normalized = { kind: wait.kind, action: wait.action, ref: wait.ref ?? null, expected_minutes: wait.expected_minutes ?? null,
+      resets_at: wait.resets_at ?? null, declared_after_fact: wait.declared_after_fact ?? false, started_at: wait.started_at ?? null };
+    // A command ID or a head SHA; never a session ID, agent ID or model.
+    if (normalized.ref !== null && (!text(normalized.ref, 200) || (!id(normalized.ref) && !sha(normalized.ref)))) fail('wait.ref must be null, a command ID or a head SHA');
+    if (typeof normalized.declared_after_fact !== 'boolean') fail('wait.declared_after_fact must be a boolean');
+    const starting = normalized.action === 'start';
+    if (normalized.expected_minutes !== null) {
+      if (!starting || !['command', 'device'].includes(normalized.kind)) fail('wait.expected_minutes is declared only when a command or device wait starts');
+      if (!Number.isSafeInteger(normalized.expected_minutes) || normalized.expected_minutes < 1 || normalized.expected_minutes > 1440) fail('wait.expected_minutes must be an integer from 1 to 1440');
+    }
+    if (normalized.resets_at !== null) {
+      if (!starting || normalized.kind !== 'usage-limit') fail('wait.resets_at is declared only when a usage-limit wait starts');
+      normalized.resets_at = instant(normalized.resets_at, 'wait.resets_at');
+    }
+    if (normalized.declared_after_fact && (!starting || normalized.kind !== 'usage-limit')) fail('only a usage-limit wait start can be declared after the fact');
+    if (normalized.declared_after_fact !== (normalized.started_at !== null)) fail('wait.started_at is required with, and allowed only with, declared_after_fact');
+    if (normalized.started_at !== null) normalized.started_at = instant(normalized.started_at, 'wait.started_at');
+    event.wait = normalized;
+  }
+  return event;
+}
+/** Stored-mode progress-state record (runtime only). Exact keys: no session IDs, agent IDs or models can be stored. */
+function progressStateEvent(input) {
+  const fields = ['type', 'state', 'previous_state', 'phase', 'reason_code', 'reason', 'recovery_action', 'last_progress', 'interval', 'detected_at',
+    'detected_after_fact', 'supersedes', 'thresholds', 'thresholds_source', 'collector', 'measures'];
+  keys(input, fields, fields);
+  const fail = message => { throw new Error('Invalid progress-state record: ' + message + '.'); };
+  if (!PROGRESS_STATES.includes(input.state) || (input.previous_state !== null && !PROGRESS_STATES.includes(input.previous_state))) fail('state');
+  if (input.phase !== null && !text(input.phase, 200)) fail('phase');
+  if (!PROGRESS_REASONS.includes(input.reason_code) || !text(input.reason) || (input.recovery_action !== null && !text(input.recovery_action))) fail('reason');
+  let lastProgress = null;
+  if (input.last_progress !== null) {
+    keys(input.last_progress, ['sequence', 'at', 'source', 'timestamp_source'], ['sequence', 'at', 'source', 'timestamp_source']);
+    const item = input.last_progress;
+    if ((item.sequence !== null && !positiveInt(item.sequence)) || !['record', 'progress', 'collector'].includes(item.source) ||
+        !['recorded', 'event', 'received'].includes(item.timestamp_source)) fail('last_progress');
+    lastProgress = { sequence: item.sequence, at: instant(item.at, 'last_progress.at'), source: item.source, timestamp_source: item.timestamp_source };
+  }
+  let interval = null;
+  if (input.interval !== null) {
+    keys(input.interval, ['from', 'to'], ['from', 'to']);
+    interval = { from: instant(input.interval.from, 'interval.from'), to: instant(input.interval.to, 'interval.to') };
+    if (Date.parse(interval.from) > Date.parse(interval.to)) fail('interval must not end before it starts');
+  }
+  if (typeof input.detected_after_fact !== 'boolean' || (input.detected_after_fact && interval === null)) fail('a state detected after the fact needs its interval');
+  if (input.supersedes !== null && !positiveInt(input.supersedes)) fail('supersedes');
+  keys(input.thresholds, Object.keys(THRESHOLD_BOUNDS), Object.keys(THRESHOLD_BOUNDS));
+  keys(input.thresholds_source, Object.keys(THRESHOLD_BOUNDS), Object.keys(THRESHOLD_BOUNDS));
+  for (const [key, [min, max]] of Object.entries(THRESHOLD_BOUNDS)) {
+    const value = input.thresholds[key];
+    if (!Number.isSafeInteger(value) || value < min || value > max || !['default', 'project'].includes(input.thresholds_source[key])) fail('thresholds');
+  }
+  if (!['available', 'unbound', 'unavailable'].includes(input.collector)) fail('collector');
+  keys(input.measures, MEASURE_FIELDS, MEASURE_FIELDS);
+  if (MEASURE_FIELDS.some(key => !nonNegativeInt(input.measures[key])) ||
+      input.measures.elapsed_ms !== input.measures.wait_ms + input.measures.declared_work_ms + input.measures.observed_activity_ms + input.measures.unobserved_ms) {
+    fail('measures must be non-negative integers whose parts add up to elapsed_ms');
+  }
+  return { type: 'progress-state', state: input.state, previous_state: input.previous_state, phase: input.phase, reason_code: input.reason_code, reason: input.reason,
+    recovery_action: input.recovery_action, last_progress: lastProgress, interval, detected_at: instant(input.detected_at, 'detected_at'),
+    detected_after_fact: input.detected_after_fact, supersedes: input.supersedes,
+    thresholds: Object.fromEntries(Object.keys(THRESHOLD_BOUNDS).map(key => [key, input.thresholds[key]])),
+    thresholds_source: Object.fromEntries(Object.keys(THRESHOLD_BOUNDS).map(key => [key, input.thresholds_source[key]])),
+    collector: input.collector, measures: Object.fromEntries(MEASURE_FIELDS.map(key => [key, input.measures[key]])) };
+}
 // Canonical JSON (sorted keys) for the deep-equality check between supplied and recomputed profile evidence.
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
@@ -242,6 +342,11 @@ function normalize(input, mode = 'input') {
     if (event.state !== 'local-complete') {
       if (!sha(event.head_sha) || typeof event.pr_url !== 'string' || !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d*$/.test(event.pr_url)) throw new Error('Remote delivery needs the observed head SHA and GitHub PR URL.');
     } else if (event.head_sha !== null || event.pr_url !== null) throw new Error('Local completion must not imply publication.');
+  } else if (type === 'progress') {
+    event = progressEvent(input);
+  } else if (type === 'progress-state') {
+    if (mode !== 'stored') throw new Error('Progress states are written only by the runtime (runtime progress --record or resume).');
+    event = progressStateEvent(input);
   } else throw new Error('Unknown audit event type.');
   return event;
 }
@@ -279,9 +384,44 @@ function evidence(task, event) {
 }
 function stateFor(records) {
   const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [],
-    config_records: [], overrides: [] };
+    config_records: [], overrides: [], progress: { phase: null, open: new Map(), states: [] } };
   for (const record of records) {
     const event = record.event;
+    if (event.type === 'progress') {
+      // Progress only (no worker, follow-up, checkpoint or delivery transition; valid during active work).
+      const wait = event.wait, key = wait ? waitKey(wait) : null;
+      if (!wait && state.progress.phase === event.phase) throw new Error(FREQUENCY_RULE);
+      if (wait?.action === 'start') {
+        if (state.progress.open.has(key)) throw new Error('A ' + key + ' wait is already open; record its end first (at most one open wait per kind and ref).');
+        if (wait.declared_after_fact && (Date.parse(wait.started_at) > Date.parse(record.recorded_at) ||
+            (wait.resets_at !== null && Date.parse(wait.resets_at) < Date.parse(wait.started_at)))) {
+          throw new Error('A usage-limit wait declared after the fact must start before it is recorded and reset after it starts.');
+        }
+        // A pause declared after the fact whose reset had already passed is complete and never stays open.
+        if (!(wait.declared_after_fact && wait.resets_at !== null && Date.parse(wait.resets_at) <= Date.parse(record.recorded_at))) {
+          state.progress.open.set(key, { kind: wait.kind, ref: wait.ref, since: wait.declared_after_fact ? wait.started_at : record.recorded_at,
+            declared_after_fact: wait.declared_after_fact, resets_at: wait.resets_at, sequence: record.sequence });
+        }
+      } else if (wait?.action === 'end') {
+        if (!state.progress.open.has(key)) throw new Error('A wait end needs an open wait of the same kind and ref (' + key + ').');
+        state.progress.open.delete(key);
+      }
+      state.progress.phase = event.phase;
+      continue;
+    }
+    if (event.type === 'progress-state') {
+      // Runtime evaluations only: a chained previous_state, and supersedes names an earlier recorded probable stall.
+      const last = state.progress.states.at(-1);
+      if (event.previous_state !== (last?.event.state ?? null)) throw new Error('A progress state must name the previous recorded state.');
+      if (event.supersedes !== null) {
+        const target = state.progress.states.find(item => item.sequence === event.supersedes);
+        if (!target || target.event.state !== 'probable-stall' || event.reason_code !== 'reclassified-by-declaration') {
+          throw new Error('A progress state may supersede only an earlier recorded probable stall, as a reclassification by declaration.');
+        }
+      } else if (event.reason_code === 'reclassified-by-declaration') throw new Error('A reclassification must name the probable stall it supersedes.');
+      state.progress.states.push({ sequence: record.sequence, recorded_at: record.recorded_at, event });
+      continue;
+    }
     if (event.type === 'follow-up') {
       if (state.delivery?.state === 'merged') throw new Error('Merged work needs a new linked task and branch.');
       if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before a follow-up transition.');
@@ -643,6 +783,42 @@ function settingsInEffect(worker) {
   if (anchor?.legacy_profile) return 'profile (coordinator-reported, legacy): model ' + (anchor.legacy_profile.model ?? 'unavailable') + ', effort ' + (anchor.legacy_profile.effort ?? 'unavailable');
   return 'not recorded';
 }
+function progressDetail(e) {
+  const parts = [e.phase];
+  if (e.step) parts.push(e.step);
+  if (e.counter) parts.push(e.counter.done + '/' + e.counter.total);
+  if (e.wait) {
+    parts.push('wait ' + e.wait.kind + ' ' + e.wait.action + (e.wait.ref ? ' ' + e.wait.ref : '') +
+      (e.wait.expected_minutes ? ' (expected ' + e.wait.expected_minutes + ' min)' : '') + (e.wait.resets_at ? ' (resets ' + e.wait.resets_at + ')' : '') +
+      (e.wait.declared_after_fact ? ' (declared after the fact; started ' + e.wait.started_at + ')' : ''));
+  }
+  return parts.join(' / ');
+}
+function progressStateDetail(e) {
+  return e.state + ' / ' + e.reason_code + (e.detected_after_fact ? ' / after the fact ' + e.interval.from + ' to ' + e.interval.to : '') +
+    (e.supersedes ? ' / supersedes record ' + e.supersedes : '');
+}
+/** Status section: the last recorded state and the declared waits still open. Never a live classification. */
+function progressStatus(state) {
+  const lines = ['', '## Progress (recorded)', '', 'Recorded state, not live; run `runtime progress <task>`.', ''];
+  const last = state.progress.states.at(-1);
+  if (last) {
+    const e = last.event;
+    lines.push('Last recorded state: ' + md(e.state) + ' (' + md(e.reason_code) + '), evaluated at ' + md(e.detected_at) + ' in record ' + last.sequence +
+      (e.detected_after_fact ? '; detected after the fact for ' + md(e.interval.from) + ' to ' + md(e.interval.to) : '') + '. Collector: ' + md(e.collector) + '.');
+    if (e.last_progress) lines.push('', 'Last progress: ' + md(e.last_progress.at) + ' (' + md(e.last_progress.source) + ', ' + md(e.last_progress.timestamp_source) + ' time).');
+    const m = e.measures;
+    lines.push('', 'Recorded measures: elapsed ' + m.elapsed_ms + ' ms = wait ' + m.wait_ms + ' + declared work ' + m.declared_work_ms + ' + observed activity ' +
+      m.observed_activity_ms + ' + unobserved ' + m.unobserved_ms + ' ms.');
+  } else lines.push('Last recorded state: none.');
+  const open = [...state.progress.open.values()];
+  lines.push('', open.length ? 'Open declared waits:' : 'Open declared waits: none.');
+  for (const wait of open) {
+    lines.push('- ' + md(wait.kind) + (wait.ref ? ' ' + md(wait.ref) : '') + ' since ' + md(wait.since) +
+      (wait.declared_after_fact ? ' (declared after the fact)' : ' (recording time)') + (wait.resets_at ? '; declared reset ' + md(wait.resets_at) : '') + ' — record ' + wait.sequence);
+  }
+  return lines;
+}
 function views(records) {
   const state = stateFor(records);
   const last = records.at(-1);
@@ -656,6 +832,7 @@ function views(records) {
     let detail = e.type === 'dispatch' ? [e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable'), ...(configured ? profileDetail(e) : [])].join(' · ')
       : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
         : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
+        : e.type === 'progress' ? progressDetail(e) : e.type === 'progress-state' ? progressStateDetail(e)
         : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none')
           : e.type === 'task-override' ? e.override_id + ' / ' + e.pointer + ' / user instruction' + (e.supersedes ? ' / supersedes ' + e.supersedes : '') : e.state;
     ledger.push('| ' + [record.recorded_at, e.type, [e.dispatch_id, e.worker_id].filter(Boolean).join(' / ') || '—', detail].map(md).join(' | ') +
@@ -702,6 +879,8 @@ function views(records) {
       round.start.recorded_at, round.finish?.recorded_at, round.finish?.event.outcome ?? 'in progress'].map(md).join(' | ') + ' |');
     status.push('', 'Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.');
   }
+  // Only tasks with progress records get this section, so every other status view stays byte-identical.
+  if (records.some(record => record.event.type === 'progress' || record.event.type === 'progress-state')) status.push(...progressStatus(state));
   status.push('', 'Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.', '');
   return { ledger: ledger.join('\n') + '\n', status: status.join('\n') };
 }
@@ -730,7 +909,15 @@ export function renderTask(root, taskPath, { adoptLegacy = false, tasksRoot } = 
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
   return { records, ...writeViews(task, records, viewTargets(task, adoptLegacy)) };
 }
-export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles } = {}) {
+/** The recording time; `now` (a Date, epoch milliseconds or an ISO time) is for tests with fixed clocks only. */
+function recordingTime(now) {
+  if (now === undefined || now === null) return new Date().toISOString();
+  const value = now instanceof Date ? now.getTime() : typeof now === 'number' ? now : Date.parse(now);
+  if (!Number.isFinite(value)) throw new Error('Invalid recording time.');
+  return new Date(value).toISOString();
+}
+export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now } = {}) {
+  const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task), event = normalize(input);
   if (event.type === 'delivery' && !Object.hasOwn(event, 'open_items')) {
     throw new Error('New delivery records require explicit open_items; use [] only when no gates remain.');
@@ -738,7 +925,7 @@ export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRo
   enforceRuntimeIdentity(records, event);
   if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles);
   enforceConfiguredRules(task, records, event);
-  const record = { schema_version: 1, sequence: records.length + 1, recorded_at: new Date().toISOString(), event, evidence: evidence(task, event) };
+  const record = { schema_version: 1, sequence: records.length + 1, recorded_at: fixedTime ?? new Date().toISOString(), event, evidence: evidence(task, event) };
   stateFor([...records, record]);
   const targets = viewTargets(task, adoptLegacy);
   directory(task, 'records', true);
@@ -1174,6 +1361,39 @@ function appendTaskOverrideLocked(root, taskPath, { override, resolution, warnin
     ...writeViews(task, records, targets) };
 }
 
+/**
+ * Append runtime-computed progress-state records (runtime `progress --record` and resume) under the task write lock
+ * (withTaskLock; a held lock throws ERR_KORDRUN_TASK_LOCKED and nothing is written). `events` is an array of progress-state
+ * events, or a function that receives the verified records read under the lock and returns them, so the plan is computed
+ * from exactly the records it extends. Nothing is written for an empty list. `now` (tests only) fixes the recording time.
+ * Returns { appended: [records], records: [all records], staleLock } (plus the regenerated views when something was written).
+ */
+export function appendProgressStates(root, taskPath, events, options = {}) {
+  taskDirectory(root, taskPath, options.tasksRoot);
+  return withTaskLock(root, taskPath, () => appendProgressStatesLocked(root, taskPath, events, options));
+}
+function appendProgressStatesLocked(root, taskPath, events, { tasksRoot, now } = {}) {
+  const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
+  const planned = typeof events === 'function' ? events(records.map(record => structuredClone(record))) : events;
+  if (!Array.isArray(planned)) throw new Error('Supply a list of progress-state events.');
+  if (!planned.length) return { appended: [], records };
+  const fixedTime = now === undefined || now === null ? null : recordingTime(now);
+  const appended = planned.map((input, index) => {
+    if (input?.type !== 'progress-state') throw new Error('Only progress-state events are appended here.');
+    const event = normalize(input, 'stored');
+    return { schema_version: 1, sequence: records.length + index + 1, recorded_at: fixedTime ?? new Date().toISOString(), event, evidence: null };
+  });
+  if (records.length + appended.length > 10000) throw new Error('Audit record limit exceeded.');
+  stateFor([...records, ...appended]);
+  const targets = viewTargets(task, false);
+  const folder = directory(task, 'records', true);
+  for (const record of appended) {
+    writeFileSync(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    records.push(record);
+  }
+  return { appended, records, ...writeViews(task, records, targets) };
+}
+
 /** Every resolution, with all record evidence, ordinals and project/task identities verified. */
 export function configResolutions(root, taskPath, { tasksRoot } = {}) {
   const task = taskDirectory(root, taskPath, tasksRoot);
@@ -1198,8 +1418,9 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
   } });
   if (values.help) {
     console.log('node tools/workflow/task-record.mjs <docs/tasks/task-id> (--input <event.json> | --render) [--adopt-legacy]');
-    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome. Clock times are recording times, not execution measurements.');
+    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome, progress. Clock times are recording times, not execution measurements.');
     console.log('config-resolution and task-override records are written only by the runtime (runtime override). Configured tasks live under tasks.root.');
+    console.log('progress records only at phase changes and wait start/end; progress-state records are written only by the runtime (runtime progress --record, resume).');
     return;
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');

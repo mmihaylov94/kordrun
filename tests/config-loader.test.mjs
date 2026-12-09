@@ -101,7 +101,7 @@ function withProcessEnv(values, fn) {
 
 test('AC-1 exports the settled constants and helpers', () => {
   assert.equal(PROJECT_CONFIG_FILE, 'kordrun.config.json');
-  assert.deepEqual([...SUPPORTED_SCHEMA_VERSIONS], [1]);
+  assert.deepEqual([...SUPPORTED_SCHEMA_VERSIONS], [1, 2]);
   assert.deepEqual([...SUPPORTED_PLATFORMS], ['windows', 'linux']);
   assert.ok(Object.isFrozen(SUPPORTED_SCHEMA_VERSIONS) && Object.isFrozen(SUPPORTED_PLATFORMS));
   assert.equal(platformFromNode('win32'), 'windows');
@@ -475,12 +475,12 @@ for (const [id, literal] of [['R-02a', '"1"'], ['R-02b', '1.5'], ['R-02c', 'null
   });
 }
 
-for (const [id, literal] of [['R-03a', '2'], ['R-03b', '0'], ['R-03c', '-1']]) {
+for (const [id, literal] of [['R-03a', '3'], ['R-03b', '0'], ['R-03c', '-1']]) {
   test(`${id} schema_version ${literal} is unsupported; no migration is guessed`, () => {
     const text = JSON.stringify({ ...minimal(), ...NOISE }).replace('"schema_version":1', `"schema_version":${literal}`);
     const result = run(text);
     assert.equal(result.diagnostics.length, 1, 'R-04: other invalid fields are not validated');
-    expectDiagnostic(result, { code: 'version.unsupported', pointer: '/schema_version', source: LABEL, contains: ['unsupported', 'supported: 1', 'no migration', 'fix use a workflow package that supports it'] });
+    expectDiagnostic(result, { code: 'version.unsupported', pointer: '/schema_version', source: LABEL, contains: ['unsupported', 'supported: 1, 2', 'no migration', 'fix use a workflow package that supports it'] });
   });
 }
 

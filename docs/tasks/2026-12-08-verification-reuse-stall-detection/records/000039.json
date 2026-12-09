@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sequence": 39,
+  "recorded_at": "2026-12-08T21:33:01.032Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "repair-1",
+    "next_action": "Dispatch D019 (A), D020 (B), D021 (tests).",
+    "open_items": [
+      "Repair round 1: Impl A (M1, M2/C11, minors 1, 2, 7, nit)",
+      "Repair round 1: Impl B (minor 4)",
+      "Repair round 1: tests for all items, AT-12 regex, never-neutral agreement",
+      "Diagnose AC-13 kordrun-recovery failure in the next check run",
+      "Targeted re-review by W-reviewer with actual check results",
+      "Apply docs (W-docs APPLY)"
+    ],
+    "summary": "S1 verification failed (npm run check exit 1: AC-13 kordrun-recovery). Review D018: no blocker, M1 bug and M2 gap plus minors; all dispositions in plan/007-review-dispositions-r1.md. Repair round 1 of 2 starts."
+  },
+  "evidence": null
+}

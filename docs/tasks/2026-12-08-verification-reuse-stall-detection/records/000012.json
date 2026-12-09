@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "sequence": 12,
+  "recorded_at": "2026-12-08T20:06:27.487Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D006",
+    "worker_id": "W-impl-a",
+    "mode": "new",
+    "role": "kordrun:implementer",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D005"
+    ],
+    "ownership": [
+      "tools/workflow/config-loader.mjs",
+      "tools/workflow/config-schema.mjs",
+      "docs/workflow-config/project-config.v2.schema.json",
+      "tools/workflow/verification-route.mjs",
+      "tools/workflow/device-scope.mjs",
+      "tools/workflow/verification.mjs",
+      "scripts/plugin-package.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/006-impl-a-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/006-impl-a-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "d8d58753ce2f0f540eb8b9dd1107775e87ceac7675a7e39d6565f3ec935cf151"
+  }
+}

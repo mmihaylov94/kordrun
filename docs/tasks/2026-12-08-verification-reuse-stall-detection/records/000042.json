@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "sequence": 42,
+  "recorded_at": "2026-12-08T21:33:03.813Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D021",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a7638048a2bc83986",
+    "profile": null,
+    "phase": "repair-1",
+    "group": "G8",
+    "dependencies": [
+      "D014",
+      "D018"
+    ],
+    "ownership": [
+      "tests/verification-route.test.mjs",
+      "tests/device-scope.test.mjs",
+      "tests/progress-runtime.test.mjs",
+      "tests/progress-classifier.test.mjs",
+      "tests/config-v2.test.mjs",
+      "tests/ci-readiness.test.mjs (new block)",
+      "tests/verification.test.mjs (AT-12 regex)"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/021-tests-repair1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/021-tests-repair1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "a4156ed26cb4c785fcdefbf3b7a791dd053c6c34785bb621182c1c594921a3f6"
+  }
+}

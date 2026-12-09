@@ -17,6 +17,7 @@ import {
   SAMPLES, utf16le, utf16be, utf8bom, ps51Stderr,
   ACTIONS_APP_ID, OTHER_APP_ID, providerRun, checkRunsPage, checkRunsPages
 } from './ci-fixtures.mjs';
+import { routeProject, routeConfig, routeProjectFiles, decisionsV2, selectV2, checkV2, recordEvidence, targetedDevice, noneDevice, deviceRun, caseResult, deviceCase } from './verification-v2-fixtures.mjs';
 import { verificationConfig, verificationProject, decisionsFor, standardDecisions, selectBuildCheck, ciReadinessIn, saveEvidence, writeTaskFile, recordLegacyDelivery, parsed, check as verifyCheck, idOf } from './verification-fixtures.mjs';
 
 // The inventory is derived from the workflow files at the intended head (ci-inventory.mjs). The default workflow derives
@@ -1128,4 +1129,138 @@ test('F001/R-2 applicable workflow results: skipped, neutral and unrecognised ru
     assert.deepEqual(decided.inventory.unresolved, []);
     assert.deepEqual(decided.inventory.workflows[0].expected_checks, [LINUX, WINDOWS]);
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Decision C9 (plan/006-decisions.md): the device acceptance status of a version 2 `verify check` output gates readiness.
+// failed and blocked-environment are blocked, incomplete is pending; passed, not-applicable and a check output without
+// device_status (version 1 evidence) leave the decision as before. The `verification` summary keeps its shape.
+
+/** A version 2 configured project (default branch main, declared check LINUX) with the workflow committed. */
+function deviceEnv(t, slug = 'ci-device') {
+  // No shared paths are declared: with them, decision C11 would refuse a none or targeted device scope on evidence that has no prior.
+  const config = routeConfig({ repository: { default_branch: 'main' }, ci: { required_checks: [LINUX] }, device_acceptance: { shared_paths: [] } });
+  // The route fixture's placeholder workflow (a never-neutral file for the route tests) is dropped: its applicability cannot be derived,
+  // and the inventory must be decidable from the one real workflow file.
+  const files = { ...routeProjectFiles(), [WORKFLOW_FILE]: WORKFLOW_YAML };
+  delete files['.github/workflows/ci.yml'];
+  const { p, taskPath } = routeProject(t, { config, files, slug, defaultBranch: 'main' });
+  return { p, taskPath, head: p.git('rev-parse', 'HEAD') };
+}
+/** Verification evidence (version 2) carrying `device` (null: no device section), every run bound to the evidence's own snapshot. */
+function deviceEvidence(env, name, device) {
+  const selected = selectV2(env.p, env.taskPath, decisionsV2(['documents']), { tools: { node: '22.0.0' } });
+  assert.equal(selected.status, 0, selected.raw);
+  const recorded = recordEvidence(env.p, env.taskPath, selected, { name, device: null, mutate: evidence => {
+    if (device === null) return;
+    evidence.device = structuredClone(device);
+    for (const item of evidence.device.runs) item.fingerprint = evidence.content.fingerprint;
+  } });
+  return recorded.rel;
+}
+const deviceCases = runs => targetedDevice({ cases: [deviceCase('c1')], runs });
+const offline = (id, extra = {}) => deviceRun(id, [caseResult('c1', 'invalid', { environment_issue: 'device-offline', counts: null })],
+  { status: 'environment-failure', environment_issue: 'device-offline', ...extra });
+const DEVICE_STATUS_CASES = [
+  // [device_status, device section, decision, reason code]
+  ['failed', deviceCases([deviceRun('R001', [caseResult('c1', 'failed')])]), 'blocked', 'device-failed'],
+  ['blocked-environment', deviceCases([offline('R001'), offline('R002', { retry_of: 'R001' }), offline('R003', { retry_of: 'R002' })]), 'blocked', 'device-blocked-environment'],
+  ['incomplete', deviceCases([deviceRun('R001', [caseResult('c1', 'intermittent')])]), 'pending', 'device-incomplete'],
+  ['passed', targetedDevice(), 'ready', null],
+  ['not-applicable', noneDevice(), 'ready', null]
+];
+
+test('C9 device acceptance status gates CI readiness: failed and blocked-environment block, incomplete is pending, the rest is unchanged', async t => {
+  const env = deviceEnv(t);
+  const evaluateWith = (id, verification) => evaluate(env, id, { verification });
+  // The settled effects, with the human-readable detail of each reason.
+  const detail = { 'device-failed': /device acceptance status is failed/, 'device-blocked-environment': /device acceptance status is blocked-environment/, 'device-incomplete': /device acceptance status is incomplete/ };
+
+  for (const [status, device, decision, code] of DEVICE_STATUS_CASES) {
+    await t.test(`device_status ${status} gives ${decision}${code ? ' with ' + code : ' and no device reason'}`, async () => {
+      const verification = deviceEvidence(env, `020-device-${status}.json`, device);
+      // The evidence itself is accepted by verify check and reports the status under test.
+      const checked = checkV2(env.p, env.taskPath, verification);
+      assert.equal(checked.out.device_status, status, checked.raw);
+      assert.equal(checked.out.verdict, 'passed', 'the command verdict is unchanged: the device status is what gates readiness');
+      const out = expectDecision(await evaluateWith('c9-' + status, verification), decision);
+      assert.equal(out.verification.status, 'current');
+      assert.equal(out.verification.verdict, 'passed');
+      if (code) {
+        const reason = reasonOf(out, code);
+        assert.ok(reason, JSON.stringify(out.reasons));
+        assert.match(reason.message, detail[code]);
+        assert.equal(reason.area, 'verification');
+        assert.equal(reason.effect, decision, 'the reason carries the effect it causes');
+        if (code === 'device-blocked-environment') assert.match(reason.message, /environment retry limit is reached; fix the device or emulator environment/);
+        // Exactly one device reason.
+        assert.equal(out.reasons.filter(item => item.code.startsWith('device-')).length, 1);
+      } else {
+        assert.deepEqual(out.reasons.filter(item => item.code.startsWith('device-')), [], JSON.stringify(out.reasons));
+      }
+      // The verification summary has the same members as before C9 (no device member was added).
+      assert.deepEqual(Object.keys(out.verification).sort(), ['evidence_path', 'evidence_sha256', 'pending', 'status', 'verdict']);
+    });
+  }
+
+  await t.test('a version 2 evidence without a device section (device null) reports not-applicable and is ready', async () => {
+    const verification = deviceEvidence(env, '021-device-null.json', null);
+    const checked = checkV2(env.p, env.taskPath, verification);
+    assert.equal(checked.out.device_status, 'not-applicable', checked.raw);
+    const out = expectDecision(await evaluateWith('c9-null', verification), 'ready');
+    assert.deepEqual(out.reasons.filter(item => item.code.startsWith('device-')), []);
+  });
+
+  await t.test('a device reason does not hide a stronger problem: a failed required check with failed device evidence is still blocked with both reasons', async () => {
+    const verification = deviceEvidence(env, '022-device-failed-again.json', DEVICE_STATUS_CASES[0][1]);
+    const out = expectDecision(await evaluate(env, 'c9-both', { verification, checks: [checkRun(LINUX, { conclusion: 'FAILURE' }), checkRun(WINDOWS)] }), 'blocked');
+    assert.ok(reasonOf(out, 'device-failed'), JSON.stringify(out.reasons));
+    assert.ok(out.reasons.length >= 2, 'the failing CI check is reported next to the device reason: ' + JSON.stringify(out.reasons));
+  });
+
+  await t.test('an incomplete device status next to a pending CI check is pending', async () => {
+    const verification = deviceEvidence(env, '023-device-incomplete-again.json', DEVICE_STATUS_CASES[2][1]);
+    expectDecision(await evaluate(env, 'c9-pending-ci', { verification, checks: [checkRun(LINUX, { status: 'QUEUED' }), checkRun(WINDOWS)], runs: [runEntry({ head: env.head, status: 'in_progress' })] }), 'pending');
+  });
+});
+
+test('C9 a check output without device_status (version 1 evidence) behaves exactly as before', async t => {
+  const env = await configuredEnv(t, { slug: 'ci-device-v1' });
+  const checked = checkV2(env.p, env.taskPath, env.verification);
+  assert.equal(Object.hasOwn(checked.out, 'device_status'), false, 'version 1 check output has no device_status: ' + checked.raw);
+  const out = expectDecision(await evaluate(env, 'c9-v1'), 'ready');
+  assert.deepEqual(out.reasons.filter(item => item.code.startsWith('device-')), []);
+  assert.deepEqual(Object.keys(out.verification).sort(), ['evidence_path', 'evidence_sha256', 'pending', 'status', 'verdict']);
+  assert.equal(out.verification.status, 'current');
+});
+
+// Review minor 7: any present device_status outside not-applicable and passed blocks readiness; an unknown value is device-unknown-status.
+// `verify check` cannot print an unknown status, so the consumer's check result is rewritten (fixture option transformCheck) to carry one.
+test('C9/minor 7 an unknown device_status value is blocked with device-unknown-status; the known statuses keep their codes', async t => {
+  const env = deviceEnv(t, 'ci-device-unknown');
+  const verification = deviceEvidence(env, '030-device-passed.json', targetedDevice());
+  let counter = 0;
+  const withStatus = async value => {
+    const written = writeGhCase(env.p, env.taskPath, 'c9-stub-' + (counter += 1), { head: env.head, verification });
+    const transformCheck = result => ({ ...result, output: { ...result.output, device_status: value } });
+    return ciReadinessIn(env.p, env.taskPath, written.arg, { transformCheck });
+  };
+  for (const value of ['mystery', 'skipped', 'PASSED']) {
+    const out = expectDecision(await withStatus(value), 'blocked');
+    const reason = reasonOf(out, 'device-unknown-status');
+    assert.ok(reason, JSON.stringify(out.reasons));
+    assert.equal(reason.effect, 'blocked');
+    assert.equal(reason.area, 'verification');
+    assert.ok(reason.message.includes('device acceptance status is'), reason.message);
+    assert.ok(!out.reasons.some(item => ['device-failed', 'device-incomplete', 'device-blocked-environment'].includes(item.code)), JSON.stringify(out.reasons));
+  }
+  // The known values keep their codes and effects; passed and not-applicable stay ready.
+  assert.ok(reasonOf(expectDecision(await withStatus('failed'), 'blocked'), 'device-failed'));
+  assert.ok(reasonOf(expectDecision(await withStatus('blocked-environment'), 'blocked'), 'device-blocked-environment'));
+  assert.ok(reasonOf(expectDecision(await withStatus('incomplete'), 'pending'), 'device-incomplete'));
+  for (const value of ['passed', 'not-applicable']) expectDecision(await withStatus(value), 'ready');
+  // An absent device_status (version 1 behavior) is unchanged.
+  const absent = await ciReadinessIn(env.p, env.taskPath, writeGhCase(env.p, env.taskPath, 'c9-stub-absent', { head: env.head, verification }).arg,
+    { transformCheck: result => { const { device_status: removed, ...rest } = result.output; return { ...result, output: rest }; } });
+  expectDecision(absent, 'ready');
 });

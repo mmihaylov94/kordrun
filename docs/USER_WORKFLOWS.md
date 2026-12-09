@@ -601,6 +601,204 @@ merge automatically. Default tool permissions still apply.
 - Repository-specific tools and manual acceptance come from its instructions, not inferred defaults.
 - The Dayflow configuration lands through its own linked pull request after this runtime; the two-project pilot and the full plugin acceptance remain future roadmap acceptance (steps 6 and 10).
 
+## Diagnostics and recovery
+
+This section covers verification routes (configuration schema version 2), device acceptance evidence and progress
+and stall detection. All of it is fixture-tested. No live Dayflow or Claude acceptance has been done.
+
+### Minimum runtime and upgrade order
+
+The minimum runtime is one whose `runtime help` lists `progress` and `verify select ... --prior`. The package
+version is not bumped. Upgrade in this order:
+
+1. Update the plugin and runtime on every machine that works on the project.
+2. Only then commit a version 2 `kordrun.config.json`, write version 2 evidence or record `progress` records.
+
+An older runtime refuses a version 2 configuration (`version.unsupported`, which stops start and resume) and
+version 2 evidence (`evidence.schema-version`). It cannot read a task that contains `progress` or
+`progress-state` records ("Unknown audit event type"), which breaks resume, render and report. There is no
+rollback for such a task, so keep the newer runtime until the task is finished. Version 1 configurations and
+evidence behave as before.
+
+### Reading the verification route (version 2 configurations)
+
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" verify select <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>]
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" verify check <task-dir> --evidence <file>
+
+`--prior` and `--context` with a version 1 configuration are refused (`usage.v2-only`, exit 2).
+
+`verify select` and `verify check` print `route`, `route_summary` and `explanations` (one fixed sentence per
+reason code). Each selected command gets one action:
+
+- **run**: the command must run. The printed run lines contain only `run` entries.
+- **covered**: another selected command declares it in `covers` (transitively), and neither has extra arguments.
+  Reasons: `covered-by-run`, `covered-by-reused`. The covering command must pass for the covered one to count.
+  Without `covers`, nothing is collapsed, whatever the names say.
+- **reused**: an earlier passing result is carried over. Reasons: `unchanged-snapshot`, `neutral-delta`,
+  `reviewed-reuse`.
+
+`route_summary` reads like `{run, covered, reused_automatic, reused_reviewed}`, for example "2 run, 2 covered,
+0 reused". A non-empty route with no runs has verdict `passed`, never `review-only`.
+
+Reasons for `run`: `no-prior`, `prior-not-passed`, `content-affecting`, `instruction-changed`,
+`mode-or-link-changed`, `reads-neutral-paths`, `argv-changed`, `platform-changed`, `shell-changed`,
+`config-sources-changed`, `tools-changed`, `tools-unrecorded` (the tool versions are missing on either side),
+and `coverage-blocked-extra-args` (informational, beside the primary code).
+
+`--prior <evidence>` is one task-relative `evidence/*.json`. It must pass full inspection and be version 2 for
+automatic reuse. An invalid prior stops select with `prior.invalid` (exit 2). Automatic reuse needs all of:
+
+- the earlier result is `passed`;
+- argv, cwd and extra arguments are equal;
+- platform, shell and configuration sources are equal;
+- tool versions are recorded on both sides and equal;
+- the only changes since the run are declared neutral paths (`verification.neutral_paths`);
+- the change list is empty, if the command has `reads_neutral_paths: true`. This also applies through coverage:
+  a covering command runs if it, or any command it covers, reads neutral paths.
+
+Reuse follows chains back to where the command actually ran. Every prior hop counts toward a depth limit of 10,
+not only hops that reused something, so a task with about 12 or more chained verify rounds must pick an earlier
+prior or none (`evidence.reuse-depth`). `--context <file>` is `{"tools": {"<name>": "<version>"}}` (at most 50
+entries). It records runner-reported tool versions, which automatic reuse needs.
+
+Never-neutral paths can never be declared neutral: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` and `SKILL.md`
+at any depth; `.claude`, `.claude-plugin` and `.github` folders; the root `kordrun.config.json`; `.gitattributes`,
+`.gitignore`, `.gitmodules` and `.editorconfig`; manual-acceptance procedure files; and any mode, type or link
+change. Matching is case-insensitive. Adding or removing a file is classified like a content change.
+
+**Reviewed reuse.** In decisions version 2, `reuse_reviews: [{command_id, reviewer, rationale}]` can override only
+`tools-unrecorded`, `content-affecting` and `reads-neutral-paths`. Any other reason is refused with
+`decisions.reuse-review-not-allowed`, as is a review of an unselected or covered command or one with no prior. A
+version 1 prior can be used only through a review.
+
+`select` warns `existing-evidence-for-snapshot` when evidence already records the current content fingerprint.
+Consider `--prior` instead of running again.
+
+`verify check` recomputes the route from the evidence and rejects a forged one (`evidence.route-mismatch`,
+`evidence.prior-mismatch`, `evidence.reused-result-mismatch`, `evidence.results-coverage`,
+`evidence.results-sequence`, `evidence.execution-context`, `evidence.reuse-depth`, `evidence.reuse-cycle`).
+Result `sequence` numbers count `run` entries only.
+
+**Limits.** Recorded argv, extra arguments and tool versions are reported by the runner. They do not prove what
+ran. Tool-level caching needs no forced rerun: a command marked `covered` or `reused` is not run, and for a command
+that runs Kordrun counts its exit status even if the tool reported tasks as up to date.
+
+### Device acceptance evidence
+
+Version 2 evidence has a `device` section: a scope (`none`, `targeted`, `expanded`, `full`) with reason codes,
+cases, reused cases and runs. `verify check` prints `device_status`:
+
+- `not-applicable`: no `device` section, or scope `none` (when the project declares
+  `device_acceptance.shared_paths`, a missing `device` section is checked like scope `none`, see below).
+- `passed`: every selected case's last valid outcome is `passed`.
+- `incomplete`: a case is `intermittent`, `precondition-unmet` or `not-run`, or has no valid result. `intermittent`
+  never counts as passed.
+- `failed`: a case's last valid outcome is `failed`.
+- `blocked-environment`: a retry chain of environment failures reached the retry limit (default 2,
+  `device_acceptance.environment_retry_limit`). A completed run that contains `invalid` results counts toward the
+  retries too. Fix the device or emulator environment.
+
+The `verify check` exit code is 0 only when the status is `current`, the verdict passes and `device_status` is
+`not-applicable` or `passed`. `ci-readiness` treats `failed` and `blocked-environment` as blocked
+(`device-failed`, `device-blocked-environment`), `incomplete` as pending (`device-incomplete`) and any other value
+as blocked (`device-unknown-status`). A pending device acceptance therefore keeps readiness from `ready`.
+
+When `device_acceptance.shared_paths` is declared, `device: null` is checked exactly like scope `none`: it is
+refused with `device.expansion-required` when a baseline shows a shared-path change, and with
+`device.expansion-unverifiable` when there is no baseline. So in such a project write a device section, at least
+scope `none` with a reason. The optional `baseline_review: {reviewer, rationale}` lets a `none` or `targeted` scope
+pass when no baseline exists. It never overrides an observed shared-path change.
+
+Device rules a check can report include the following (the full list is in `tools/workflow/device-scope.mjs`):
+
+- `device.expansion-required`: a `none` or `targeted` scope (or a missing `device` section where shared paths are
+  declared) when the change since the prior, or since a reused case's source evidence, touches
+  `device_acceptance.shared_paths`.
+- `device.expansion-unverifiable`: the same scopes when shared paths are declared but there is no baseline (no
+  `--prior` and no reused case from inspectable version 2 evidence). Remedy: choose a broader scope, pass
+  `--prior`, or record a `baseline_review`.
+- `device.targeted-needs-case`: a `targeted` scope needs at least one `reproduction` or `changed-behavior` case.
+- `device.scope-needs-case`: an `expanded` or `full` scope with no case.
+- `device.none-with-cases`: a `none` scope that lists cases, reused cases or runs.
+- `device.reuse-needs-review`: a reused case whose source is not inspectable version 2 evidence needs a recorded
+  reviewer and reason.
+- `device.reuse-case-unknown`, `device.reuse-automatic-not-neutral`: the reused case has no passed last outcome in
+  its source evidence, or an automatic reuse has affecting changes or a recorded delta that differs from the
+  recomputation.
+- `device.environment-issue-required`: an invalid or environment-failed run, or an `invalid` result, needs an
+  issue name (`other` also needs a note). A case result carries `environment_issue` only with `invalid` or
+  `precondition-unmet`.
+- `device.retry-unknown`, `device.retry-limit-exceeded`: a bad `retry_of`, or retries beyond the limit.
+- `device.run-fingerprint`: every run's fingerprint must equal the evidence's content fingerprint.
+
+Limits: the retry budget is counted per `retry_of` chain, and `retry_of` is runner-reported, so a runner can start
+a fresh chain. The shared paths are project configuration, not discovered.
+
+### Progress, stalls and recovery
+
+    node "<plugin-root>/tools/workflow/plugin-runtime.mjs" progress <task-dir> [--record] [--now <iso>]
+
+Without `--record` this is a read-only live view. It takes no lock and writes nothing, so it is safe from another
+shell while work is pending. `--record` appends `progress-state` records under the task lock, only when the state,
+reason code or open wait changed. It also records stalls that happened while nobody looked, with their interval and
+`detected_after_fact`. `--now` is for the live view only and is refused with `--record`. Exit codes: 0 for every
+state except `probable-stall`, 1 for `probable-stall`, 2 invalid input, 3 precondition (`task-locked`, unknown task,
+`config-changed-unresolved`). The JSON has `state`, `reason_code`, `reason`, `recovery_action`, `open_wait`,
+`last_progress`, `collector`, `thresholds`, `measures` and `would_record`.
+
+Kordrun never stops, signals or starts a process. A `probable-stall` is advice.
+
+| State | Meaning | What to do |
+| --- | --- | --- |
+| `idle` | No pending work: no dispatch awaits its result, the current scope has its final outcome, and no CI or user wait opened after that outcome is open | Nothing |
+| `active` | Recent progress, or inside a declared wait | Nothing |
+| `quiet` | No observation for longer than the quiet threshold (default 10 min) | Nothing yet. Records appear at the next phase change or wait |
+| `long-running` | Declared work past its expected time (`wait-past-expected`), or a CI wait past its threshold | Check the work is still running |
+| `waiting-user` | A user wait is open | Answer, then record the wait end |
+| `waiting-ci` | A CI wait is open | Check the CI run, then record the wait end |
+| `usage-limit-pause` | A usage-limit wait is open until its reset plus grace | After the reset, run `runtime resume <task-dir>` |
+| `probable-stall` | Nothing observed for the stall threshold (default 45 min) with no wait open; or a declared command, device or agent wait beyond the stall multiple (default 3) times its expected time and nothing observed for the stall threshold (`wait-exceeded`); or nothing observed after a usage-limit reset plus grace | Check whether the work is running. If you stop it yourself, continue with `runtime resume <task-dir>` |
+
+A CI or user wait declared after the final outcome (for example while waiting for the PR checks) keeps `runtime progress` at `waiting-ci` (then `long-running` past the CI threshold) or `waiting-user` until its end record. Waits opened before the outcome, and waits of other kinds, do not.
+
+Inside a user, CI or usage-limit wait the state is never `probable-stall`, except after a declared usage-limit
+reset plus grace with nothing observed (`no-progress-after-usage-reset`). Observations are task records,
+`progress` records and, when the collector store is readable and the task has bound sessions, collector events.
+Collector events only count as activity. A missing or unreadable collector is reported (`unavailable`, `unbound`
+or `available`) and never changes the state by itself. Hook times are receipt times. On Linux the collector is
+expected to be `unavailable`.
+
+Default thresholds are untested starting points. Version 2 projects can override them under `progress.thresholds`
+and a command's `expected_minutes`.
+
+**Recording waits.** Coordinators record `progress` events through `runtime record` only at phase changes and
+when a wait starts or ends. A repeated record in the same phase without a wait is rejected. Wait kinds are
+`command`, `device`, `agent`, `user`, `ci` and `usage-limit`. `ref` is a command ID or head SHA, never a session ID or
+agent ID. `expected_minutes` is accepted only when a command or device wait starts. Each dispatch without a
+result counts as an implicit agent wait. When several declared waits are open, the least alarming result wins, so
+an open agent wait can mask an overdue command wait.
+
+**Declaring a usage-limit pause, including after the fact.**
+
+```json
+{"type":"progress","phase":"verify","wait":{"kind":"usage-limit","action":"start","resets_at":"2026-12-08T22:00:00Z"}}
+```
+
+If you notice the pause only later, declare it with `"declared_after_fact": true` and `"started_at": "<ISO time>"`
+on the `start` record. The next `progress --record` or `runtime resume` appends a new `progress-state` with
+`supersedes` and the reason `reclassified-by-declaration`. The whole overlapping stall interval is reclassified,
+even when the pause covers only part of it. Older records are never edited. Only usage-limit starts can be declared
+after the fact.
+
+**Stopping a process yourself.** Stop it in your own shell, then run `runtime resume <task-dir>`. Resume
+re-resolves configuration. Only for tasks that already contain `progress` or `progress-state` records, it also
+appends the recorded state. Other tasks and their resume output are unchanged. A held lock is reported as
+`task-locked` and never fails the resume.
+
+`status.md` shows the last recorded state, labelled "Recorded state, not live; run `runtime progress <task>`". The
+audit report adds a "Progress measures" section built only from recorded states. `--record` and the resume
+integration need a git repository for the task lock.
+
 ## Audit and telemetry
 
 Prompts, actual answers, plans, decisions, exact worker handoffs/results and verification stay under

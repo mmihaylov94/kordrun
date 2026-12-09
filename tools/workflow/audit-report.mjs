@@ -384,6 +384,7 @@ export function toMarkdown(report) {
       row.last_observed_at, 'unavailable'].map(md).join(' | ') + ' |');
   }
   if (Array.isArray(report.dispatches) && report.dispatches.length) lines.push(...dispatchMarkdown(report.dispatches, Array.isArray(report.dispatch_shared_runtime) ? report.dispatch_shared_runtime : []));
+  if (report.progress && Array.isArray(report.progress.transitions) && report.progress.transitions.length) lines.push(...progressMarkdown(report.progress));
   lines.push('', 'Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.', '');
   for (const note of report.notes) lines.push('- ' + md(note));
   for (const row of report.agents) {
@@ -755,6 +756,39 @@ export function dispatchProfiles({ records, agents, events = [], bindings = [], 
   return { dispatches: items, shared };
 }
 
+/**
+ * "Progress measures" from recorded progress-state records only (never a live classification): every recorded transition
+ * and the measures of the last record. Null when the task has no progress-state record.
+ */
+export function progressSection(records) {
+  const states = (Array.isArray(records) ? records : []).filter(record => record?.event?.type === 'progress-state');
+  if (!states.length) return null;
+  const last = states.at(-1).event;
+  return {
+    source: 'recorded progress-state records only; not a live classification',
+    transitions: states.map(record => ({
+      sequence: record.sequence, recorded_at: record.recorded_at, state: record.event.state, previous_state: record.event.previous_state,
+      reason_code: record.event.reason_code, detected_at: record.event.detected_at, detected_after_fact: record.event.detected_after_fact,
+      interval: copy(record.event.interval), supersedes: record.event.supersedes, collector: record.event.collector,
+    })),
+    last_measures: { sequence: states.at(-1).sequence, detected_at: last.detected_at, ...copy(last.measures) },
+    thresholds: copy(last.thresholds), thresholds_source: copy(last.thresholds_source),
+  };
+}
+function progressMarkdown(progress) {
+  const lines = ['', '## Progress measures', '',
+    'From recorded progress-state records only; this is not a live classification. Times are recording and evaluation times, not measured work time.', '',
+    '| Record | Evaluated at | State | Previous | Reason | After the fact | Supersedes | Collector |', '| ---: | --- | --- | --- | --- | --- | ---: | --- |'];
+  for (const item of progress.transitions) {
+    lines.push('| ' + [item.sequence, item.detected_at, item.state, item.previous_state ?? 'none', item.reason_code,
+      item.detected_after_fact ? item.interval.from + ' to ' + item.interval.to : 'no', item.supersedes ?? '—', item.collector].map(md).join(' | ') + ' |');
+  }
+  const m = progress.last_measures;
+  lines.push('', 'Measures of record ' + m.sequence + ' (evaluated ' + md(m.detected_at) + '): elapsed ' + m.elapsed_ms + ' ms = wait ' + m.wait_ms +
+    ' + declared work ' + m.declared_work_ms + ' + observed activity ' + m.observed_activity_ms + ' + unobserved ' + m.unobserved_ms + ' ms.');
+  return lines;
+}
+
 function scrubRoot(root, message) {
   let value = String(message).split(/\r?\n/)[0];
   const forms = [root, resolve(root)];
@@ -831,6 +865,9 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
       report.dispatches = profiles.dispatches;
       report.dispatch_shared_runtime = profiles.shared;
     }
+    // Added only when progress-state records exist, so every other export keeps its exact previous shape.
+    const progress = records ? progressSection(records) : null;
+    if (progress) report.progress = progress;
   }
   atomicWrite(output, 'agents.json', JSON.stringify(report, null, 2) + '\n');
   atomicWrite(output, 'agents.csv', toCsv(report));

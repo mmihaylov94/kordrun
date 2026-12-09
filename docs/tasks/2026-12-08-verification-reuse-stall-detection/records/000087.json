@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 87,
+  "recorded_at": "2026-12-09T06:10:09.789Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D039",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/039-tests-run-f2-result.md",
+    "runtime_id": "a7638048a2bc83986"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/039-tests-run-f2-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "938811e5bb0d9d7f9f320fe94c39e42b78505432b8045e51293dc6e3483c53fb"
+  }
+}

@@ -366,7 +366,8 @@ function scrub(root, text) {
 }
 
 /** Run `verify|delivery-context|ci-readiness` args in this process. Resolves like `parsed(p.run(...))`: { status, out, raw, stdout }. */
-export async function consumerIn(p, command, args) {
+/** `transformCheck(result)` (optional) rewrites each `verify check` result the consumer reads (a stub for output no real check can print). */
+export async function consumerIn(p, command, args, { transformCheck = null } = {}) {
   const { runtime, startTask, fingerprint, context, verification, delivery, ci } = await load();
   const state = stateOf(p);
   const root = realpathSync(p.root);
@@ -382,7 +383,10 @@ export async function consumerIn(p, command, args) {
     manifest: ({ exclude } = {}) => fingerprint.manifest(root, { exclude }),
     compareManifests: fingerprint.compareManifests, validateManifest: fingerprint.validateManifest,
     changedSources: (previous, next) => context.changedSources(previous, next),
-    checkVerification: async (taskPath, rel, options) => verification.checkEvidence(taskPath, rel, deps, options)
+    checkVerification: async (taskPath, rel, options) => {
+      const result = await verification.checkEvidence(taskPath, rel, deps, options);
+      return transformCheck ? transformCheck(result) : result;
+    }
   };
   return withEnvironment(p, async () => {
     try {
@@ -424,4 +428,4 @@ export async function selectBuildCheck(p, taskPath, decisions, options = {}) {
   return { selected, ...built, rel, check: await check(p, taskPath, rel, options.run) };
 }
 export const deliverIn = (p, taskPath, extra = []) => consumerIn(p, 'delivery-context', [taskPath, ...extra]);
-export const ciReadinessIn = (p, taskPath, input) => consumerIn(p, 'ci-readiness', [taskPath, '--input', input]);
+export const ciReadinessIn = (p, taskPath, input, options) => consumerIn(p, 'ci-readiness', [taskPath, '--input', input], options);

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "sequence": 11,
+  "recorded_at": "2026-12-08T20:05:45.444Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "implement",
+    "next_action": "Dispatch D006 (W-impl-a), D007 (W-impl-b), D008 (W-tests).",
+    "open_items": [
+      "Implementer A: config v2, verification route, device scope, package list",
+      "Implementer B: progress module, records, runtime command, report",
+      "Test writer: new tests and named existing-assertion extensions",
+      "Join, then single check runner, independent review and docs draft"
+    ],
+    "summary": "Plan revision 005 accepted after critique (all findings accepted, Q3 re-confirmed). Implementation wave next: Implementer A, Implementer B and test writer in parallel with disjoint ownership."
+  },
+  "evidence": null
+}

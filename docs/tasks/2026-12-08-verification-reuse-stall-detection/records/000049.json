@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 49,
+  "recorded_at": "2026-12-08T21:44:07.511Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D022",
+    "outcome": "completed",
+    "result_path": "agents/022-docs-apply-result.md",
+    "runtime_id": "a3f239891a69707f8"
+  },
+  "evidence": {
+    "path": "agents/022-docs-apply-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "149e04c1ce9928c21504b4dbeb402ad856e145596c815df9baaa5b69f0f8ec25"
+  }
+}

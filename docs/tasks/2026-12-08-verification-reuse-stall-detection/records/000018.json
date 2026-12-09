@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 18,
+  "recorded_at": "2026-12-08T20:32:27.729Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D010",
+    "worker_id": "W-impl-a",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a93d32439d5d195f8",
+    "profile": null,
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D006"
+    ],
+    "ownership": [
+      "files owned in D006"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/010-impl-a-resume-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/010-impl-a-resume-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "1f62bcd4b2e4ee3efcab021e12c019facce1d881a1d1aa5bb05e23ec038fd1ac"
+  }
+}

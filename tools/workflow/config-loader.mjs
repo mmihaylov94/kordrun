@@ -1,4 +1,5 @@
-// Kordrun project configuration loader, resolver and validator (schema version 1).
+// Kordrun project configuration loader, resolver and validator (schema versions 1 and 2).
+// Version 1 documents resolve exactly as before; the version 2 schema file is read only when a document declares it.
 // Loads <repositoryRoot>/kordrun.config.json for an explicit root and platform, merges the shared defaults,
 // the project file, explicit machine-local inputs and a task-override record, and returns either a deep-frozen
 // effective configuration with safe resolution metadata or diagnostics only.
@@ -14,7 +15,7 @@ import {
 } from './config-schema.mjs';
 
 export const PROJECT_CONFIG_FILE = 'kordrun.config.json';
-export const SUPPORTED_SCHEMA_VERSIONS = Object.freeze([1]);
+export const SUPPORTED_SCHEMA_VERSIONS = Object.freeze([1, 2]);
 export const SUPPORTED_PLATFORMS = Object.freeze(['windows', 'linux']);
 
 const P = PROJECT_CONFIG_FILE;
@@ -43,6 +44,13 @@ const RELATIVE_PATH = /^(?![A-Za-z]:)(?!\.\.?(?:\/|$))[^/\\\u0000-\u001f\u007f]+
 // configuration platform.
 const HOST_WINDOWS = sep === '\\';
 const HOST_CASE_INSENSITIVE = HOST_WINDOWS;
+// Version 2: the loader's own copy of the never-neutral names (verification-route.mjs NEVER_NEUTRAL; the loader imports
+// only config-* modules) and of the two progress defaults the threshold-order rule compares (progress.mjs DEFAULT_THRESHOLDS).
+// All comparisons are case-insensitive, the safe direction on case-insensitive file systems.
+const NEVER_NEUTRAL_NAMES = new Set(['agents.md', 'claude.md', 'claude.local.md', 'skill.md', '.gitattributes', '.gitignore', '.gitmodules', '.editorconfig']);
+const NEVER_NEUTRAL_FOLDERS = new Set(['.claude', '.claude-plugin', '.github']);
+const NEVER_NEUTRAL_ROOT = 'kordrun.config.json';
+const PROGRESS_ORDER_DEFAULTS = Object.freeze({ quiet_minutes: 10, probable_stall_minutes: 45 });
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const own = (value, key) => isObject(value) && Object.hasOwn(value, key);
@@ -282,6 +290,16 @@ function loadAssets() {
   };
   return assets;
 }
+// The version 2 schema is read (and its keywords checked) only when a document declares version 2, so a loader copy that
+// ships only the version 1 schema keeps loading version 1 files.
+let schemaV2 = null;
+function loadSchemaV2() {
+  if (schemaV2) return schemaV2;
+  const schema = readAssetJson('../../docs/workflow-config/project-config.v2.schema.json').value;
+  checkSchemaKeywords(schema);
+  schemaV2 = schema;
+  return schemaV2;
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // Options
@@ -465,22 +483,24 @@ export function loadConfig(options) {
   // Version: sole diagnostic when missing, non-integer or unsupported.
   const versionDiagnostic = (code, problem, expected, fix) => failure([makeDiagnostic({ code, layer: 'project', source: P,
     segments: ['schema_version'], problem, expected, fix })], warnings);
+  const supported = SUPPORTED_SCHEMA_VERSIONS.join(', ');
   if (!Object.hasOwn(doc, 'schema_version')) {
-    return versionDiagnostic('version.missing', 'required key schema_version is missing', 'schema_version (supported: 1)', 'add "schema_version": 1');
+    return versionDiagnostic('version.missing', 'required key schema_version is missing', `schema_version (supported: ${supported})`, 'add "schema_version": 1');
   }
   const version = doc.schema_version;
   if (!Number.isInteger(version)) {
     return versionDiagnostic('version.type', version === null ? 'null is invalid; no coercion' : `schema_version has type ${typeName(version)}; no coercion`,
-      'integer (supported: 1)', 'set "schema_version": 1');
+      `integer (supported: ${supported})`, 'set "schema_version": 1');
   }
   if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
     return versionDiagnostic('version.unsupported', `unsupported schema_version ${version}; no migration is guessed`,
-      'a supported version (supported: 1)', 'use a workflow package that supports it');
+      `a supported version (supported: ${supported})`, 'use a workflow package that supports it');
   }
+  const versionSchema = version === 2 ? loadSchemaV2() : schema;
 
   const state = {
-    opts, platform, schema, defaults, sharedLabel, git, rootReal, doc, positions, warnings,
-    schemaErrors: validateAgainstSchema(schema, doc, positions), bad: [],
+    opts, platform, schema: versionSchema, version, defaults, sharedLabel, git, rootReal, doc, positions, warnings,
+    schemaErrors: validateAgainstSchema(versionSchema, doc, positions), bad: [],
   };
   const projectDiagnostics = projectPhase(state);
   const machine = machinePhase(state);
@@ -735,8 +755,112 @@ function projectPhase(state) {
     }
   }
 
+  if (state.version === 2) versionTwoRules(state, add, ok);
+
   items.sort((a, b) => a.offset - b.offset || a.seq - b.seq || (a.pointer < b.pointer ? -1 : a.pointer > b.pointer ? 1 : 0));
   return items.map(item => item.diagnostic);
+}
+
+/** True when a repository-relative path is never neutral (the loader's copy of verification-route.mjs isNeverNeutral). */
+function neverNeutralPath(path, procedures) {
+  const lower = path.toLowerCase();
+  const segments = lower.split('/');
+  if (lower === NEVER_NEUTRAL_ROOT) return true;
+  if (NEVER_NEUTRAL_NAMES.has(segments[segments.length - 1])) return true;
+  if (segments.some(segment => NEVER_NEUTRAL_FOLDERS.has(segment))) return true;
+  return procedures.some(procedure => procedure.toLowerCase() === lower);
+}
+
+/** Version 2 load-time rules (plan revision 005 section 2.3): covers references and cycles, neutral and shared paths, threshold order. */
+function versionTwoRules(state, add, ok) {
+  const { doc } = state;
+  const commands = valueAt(doc, ['commands']);
+  if (isObject(commands) && !isInvalidExact(state, '/commands')) {
+    const ids = Object.keys(commands).filter(id => id !== '$comment');
+    const edges = new Map();
+    for (const id of ids) {
+      edges.set(id, []);
+      const segments = ['commands', id, 'covers'];
+      if (!ok(segments) || !Array.isArray(valueAt(doc, segments))) continue;
+      valueAt(doc, segments).forEach((target, n) => {
+        const at = [...segments, n];
+        if (!ok(at)) return;
+        if (target === id) {
+          add(at, { code: 'covers.self', problem: `command '${echo(id)}' covers itself`, expected: 'other command IDs', fix: 'remove the command from its own covers list' });
+        } else if (!ids.includes(target)) {
+          add(at, { code: 'covers.unknown-command', problem: `unknown command ID '${echo(target)}' in the covers list of '${echo(id)}'`,
+            expected: `known ids: ${[...ids].sort().join(', ') || '(none)'}`, fix: 'define the command under /commands or remove the reference',
+            related: [{ layer: 'project', source: P, pointer: '/commands' }] });
+        } else edges.get(id).push(target);
+      });
+    }
+    // Cycles in the transitive closure: one diagnostic per cycle, at its first member in document order.
+    const reported = new Set();
+    const marks = new Map();
+    const stack = [];
+    const visit = id => {
+      marks.set(id, 'active');
+      stack.push(id);
+      for (const next of edges.get(id)) {
+        if (marks.get(next) === 'active') {
+          const cycle = stack.slice(stack.indexOf(next));
+          const key = [...cycle].sort().join('\u0000');
+          if (!reported.has(key)) {
+            reported.add(key);
+            const first = ids.find(item => cycle.includes(item));
+            const start = cycle.indexOf(first);
+            const ordered = [...cycle.slice(start), ...cycle.slice(0, start), first];
+            add(['commands', first, 'covers'], { code: 'covers.cycle', problem: `covers forms a cycle: ${ordered.map(echo).join(' -> ')}`,
+              expected: 'an acyclic covers relation', fix: 'remove one of the covers entries in the cycle' });
+          }
+        } else if (!marks.has(next)) visit(next);
+      }
+      stack.pop();
+      marks.set(id, 'done');
+    };
+    for (const id of ids) if (!marks.has(id)) visit(id);
+  }
+
+  const procedures = (Array.isArray(valueAt(doc, ['manual_acceptance'])) ? doc.manual_acceptance : [])
+    .map(item => (isObject(item) && typeof item.procedure === 'string' ? item.procedure : null)).filter(Boolean);
+  const tasksRoot = ok(['tasks', 'root']) ? doc.tasks.root : null;
+  const pathRule = (list, code) => {
+    const entries = valueAt(doc, list);
+    if (!Array.isArray(entries)) return;
+    entries.forEach((_, index) => {
+      const segments = [...list, index, 'path'];
+      if (!ok(segments)) return;
+      const value = valueAt(doc, segments);
+      const rule = classifyPathRule(value);
+      if (rule) {
+        add(segments, { code, detail: rule.detail, problem: rule.problem, expected: PATH_EXPECTED, fix: 'rename the path so it is valid on Windows and Linux' });
+        return;
+      }
+      if (code !== 'neutral.path-rule') return;
+      if (tasksRoot !== null && (value === tasksRoot || value.startsWith(tasksRoot + '/'))) {
+        add(segments, { code: 'neutral.inside-tasks-root', problem: `neutral path '${echo(value)}' is equal to or inside tasks.root '${echo(tasksRoot)}'`,
+          expected: 'a path outside tasks.root (task audits are never part of the content manifest)', fix: 'remove the entry',
+          related: [{ layer: 'project', source: P, pointer: '/tasks/root' }] });
+      } else if (neverNeutralPath(value, procedures)) {
+        add(segments, { code: 'neutral.never-neutral', problem: `'${echo(value)}' is never neutral (instruction files, tool folders and settings, ${NEVER_NEUTRAL_ROOT} and manual acceptance procedures always invalidate earlier runs)`,
+          expected: 'a path that is not never-neutral', fix: 'remove the entry' });
+      }
+    });
+  };
+  pathRule(['verification', 'neutral_paths'], 'neutral.path-rule');
+  pathRule(['device_acceptance', 'shared_paths'], 'device.path-rule');
+
+  const thresholds = valueAt(doc, ['progress', 'thresholds']);
+  if (isObject(thresholds) && !isInvalid(state, '/progress/thresholds')) {
+    const quiet = thresholds.quiet_minutes ?? PROGRESS_ORDER_DEFAULTS.quiet_minutes;
+    const stall = thresholds.probable_stall_minutes ?? PROGRESS_ORDER_DEFAULTS.probable_stall_minutes;
+    if (quiet >= stall) {
+      add(['progress', 'thresholds', 'quiet_minutes'], { code: 'progress.threshold-order',
+        problem: `quiet_minutes ${quiet} is not below probable_stall_minutes ${stall} (after merging the defaults ${PROGRESS_ORDER_DEFAULTS.quiet_minutes} and ${PROGRESS_ORDER_DEFAULTS.probable_stall_minutes})`,
+        expected: 'quiet_minutes < probable_stall_minutes', fix: 'lower quiet_minutes or raise probable_stall_minutes',
+        related: [{ layer: 'project', source: P, pointer: '/progress/thresholds/probable_stall_minutes' }] });
+    }
+  }
 }
 
 function hasErrorExact(state, pointer) {
@@ -1350,6 +1474,7 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
     branch_prefixes: { ...shared.tasks.branch_prefixes, ...(project.tasks.branch_prefixes ?? {}) },
     new_task: { base: project.tasks.new_task?.base ?? `${remote}/${repository.default_branch}` },
   };
+  const v2 = state.version === 2;
   const commands = project.commands ?? {};
   const resolvedCommands = plainEntries(Object.keys(commands).map(id => {
     const command = commands[id];
@@ -1357,6 +1482,8 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
     return [id, {
       argv: [...(variant?.argv ?? command.argv)], cwd: variant?.cwd ?? command.cwd ?? '.',
       exclusive_group: command.exclusive_group ?? null, extra_args: command.extra_args ?? false, description: command.description ?? null,
+      // Version 2 only (version 1 resolves byte-identically): the declared covers list (the closure is not stored).
+      ...(v2 ? { covers: [...(command.covers ?? [])], expected_minutes: command.expected_minutes ?? null, reads_neutral_paths: command.reads_neutral_paths ?? false } : {}),
     }];
   }));
   const configured = plainEntries(ROLES.map(role => [role, { ...shared.agents.profiles[role], ...(project.agents?.profiles?.[role] ?? {}) }]));
@@ -1375,13 +1502,13 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
   const record = task.record;
   const config = {
     platform,
-    schema_version: 1,
+    schema_version: v2 ? 2 : 1,
     project: project.project,
     repository,
     tasks,
     commands,
     resolved_commands: resolvedCommands,
-    verification: { rules: project.verification?.rules ?? [] },
+    verification: v2 ? { rules: project.verification?.rules ?? [], neutral_paths: project.verification?.neutral_paths ?? [] } : { rules: project.verification?.rules ?? [] },
     ci: project.ci ? { required_checks: project.ci.required_checks } : null,
     manual_acceptance: project.manual_acceptance ?? [],
     docs: project.docs ?? [],
@@ -1398,6 +1525,14 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
       claude_executable: machine.values['/machine/claude_executable'],
     },
   };
+  if (v2) {
+    // Values come from the file only; the defaults belong to the consumer modules (device-scope.mjs, progress.mjs).
+    const device = project.device_acceptance ?? {};
+    config.device_acceptance = {
+      shared_paths: device.shared_paths ?? [], full_suite_policy: device.full_suite_policy ?? null, environment_retry_limit: device.environment_retry_limit ?? null,
+    };
+    config.progress = { thresholds: { ...(project.progress?.thresholds ?? {}) } };
+  }
   const safe = redactValue(toPlain(config));
   for (const key of Object.keys(safe.machine)) if (safe.machine[key] !== null) safe.machine[key] = REDACTED;
   const sources = [

@@ -562,6 +562,13 @@ export function evaluateReadiness(normalized, policy = {}) {
           if (check.status === 'current' && !pendingReview.length) notes.push('verification verdict is review-only: no command ran; every applicable review-only rule is reviewed (not "verification passed")');
         } else if (check.verdict !== 'passed') add('unverified', 'verification', 'verification-' + (check.verdict ?? 'unknown'), 'verification verdict is ' + check.verdict);
         for (const id of pendingReview) add('pending', 'verification', 'review-only-pending', 'applicable review-only rule ' + id + ' has not been reviewed', id);
+        // C9: version 2 evidence also reports device acceptance; version 1 check outputs have no device_status.
+        const deviceStatus = check.device_status;
+        if (deviceStatus === undefined || deviceStatus === 'not-applicable' || deviceStatus === 'passed') { /* nothing to add */ }
+        else if (deviceStatus === 'failed') add('blocked', 'verification', 'device-failed', 'device acceptance status is failed');
+        else if (deviceStatus === 'blocked-environment') add('blocked', 'verification', 'device-blocked-environment', 'device acceptance status is blocked-environment: the environment retry limit is reached; fix the device or emulator environment');
+        else if (deviceStatus === 'incomplete') add('pending', 'verification', 'device-incomplete', 'device acceptance status is incomplete');
+        else add('blocked', 'verification', 'device-unknown-status', 'device acceptance status is ' + deviceStatus);
       }
     }
   } else {

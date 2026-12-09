@@ -39,6 +39,8 @@ the instruction manually (local commit only means stop before any push or PR) an
 runtime did not record it. Exit 3 task-locked means another Kordrun command is writing to the
 task: retry when it finishes, never act on the instruction unrecorded; never remove the lock yourself, and when the message says ownership cannot be checked, show it to the user and let the user confirm and remove the lock. Raise its blocked_roles like start's. A local-commit task ends at
 its local commit with "committed locally; CI not run; not ready" (no push, PR, CI or ready).
+Record progress events only at phase changes and wait start/end; declare a usage-limit pause, also after the
+fact; check with runtime progress <task-dir>. A probable-stall is advice: Kordrun never stops a process.
 Use the packaged commit, test and ci skill files under ${CLAUDE_PLUGIN_ROOT}/skills/ as supporting
 guidance when their stage is reached. They are instructions, not automatically granted permissions.
 

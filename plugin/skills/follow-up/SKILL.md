@@ -34,6 +34,8 @@ Follow the shorter continuation sequence; a full planner/critic cycle is conditi
 Resume actual worker IDs when available in this parent session, with compact changed-facts handoffs.
 Preserve independent review, required checks, exact prompt/result evidence and delivery gates.
 Read the packaged test, commit and ci guidance when needed. Never merge automatically.
+Record progress only at phase changes and wait start/end, declare usage-limit pauses (also after the fact) and
+check with runtime progress <task-dir>; Kordrun never stops a process.
 
 Before returning a completed, blocked or cancelled result, preserve the final outcome report and
 record it as specified in ${CLAUDE_PLUGIN_ROOT}/docs/OUTCOMES.md; link the saved report in the reply.

@@ -72,7 +72,10 @@ not ready" and record only a local-complete delivery.
    review-only rule is reviewed; report review-only as such, never as "verification passed".
    On pr-head-differs or local-head-differs, resolve the source of the newer head; do not overwrite
    it or certify an older commit. Failures, cancellations, timeouts, action-required and a skipped
-   required check are blocked.
+   required check are blocked. A device reason from the verification evidence (`device-failed`,
+   `device-blocked-environment` and `device-unknown-status` are blocked; `device-incomplete` is pending) is
+   reported as given, never waived. Record a CI wait with a `progress` event (kind `ci`, `ref` the head SHA)
+   at the start and end of polling only.
    Missing expected checks, permission/API errors, an unreadable required set (rulesets, legacy
    protection, uninspectable rule types) and an empty rollup with applicable CI are unverified, not
    "no CI"; for a missing run inspect triggers/path filters and report it. Drift warnings never waive

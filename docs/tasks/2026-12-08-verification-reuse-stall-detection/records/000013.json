@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "sequence": 13,
+  "recorded_at": "2026-12-08T20:06:28.217Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D007",
+    "worker_id": "W-impl-b",
+    "mode": "new",
+    "role": "kordrun:implementer",
+    "runtime_id": null,
+    "profile": null,
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D005"
+    ],
+    "ownership": [
+      "tools/workflow/progress.mjs",
+      "tools/workflow/task-record.mjs",
+      "tools/workflow/plugin-runtime.mjs",
+      "tools/workflow/audit-report.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/007-impl-b-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/007-impl-b-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "090ed6008d82454ca96bb1c65cccf330611db8978023d0512c7045650a8ecdd8"
+  }
+}

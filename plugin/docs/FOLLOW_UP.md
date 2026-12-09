@@ -58,6 +58,9 @@ Context reuse does not guarantee a cache hit; report observed input/output/cache
 - Reuse original passing verification only after manifest/environment comparison establishes its
   validity. Run affected checks once per stable snapshot. Changed instructions/config/tests need
   relevant checks. Do not rerun a whole suite solely for stage transitions or audit closure.
+  In a version 2 configuration pass `--prior` the original round's last passing evidence to `verify select`,
+  so unchanged or neutral-only snapshots are reused or covered. A follow-up records `progress` events and waits
+  the same way as the original task (phase changes and wait start/end only).
 - Independent reviewer checks changed behavior, regressions and each finding's disposition, using
   actual test evidence. Resume that reviewer for targeted closure. Keep reviewer separate from the
   author. Choose roles needed for the delta; documentation-only work need not spawn a test writer.

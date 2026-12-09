@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 24,
+  "recorded_at": "2026-12-08T20:56:52.058Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D012",
+    "worker_id": "W-impl-a",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a93d32439d5d195f8",
+    "profile": null,
+    "phase": "implement",
+    "group": "G6",
+    "dependencies": [
+      "D010"
+    ],
+    "ownership": [
+      "tools/workflow/ci-readiness.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/012-impl-a-c9-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/012-impl-a-c9-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "ecd7b8eb8a82c498544eae51be0a09f07c456178c65678f05d7a8e6019f88233"
+  }
+}

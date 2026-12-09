@@ -206,6 +206,24 @@ cap: <n> active agents exceed max_active_agents <m>", likewise for implementers)
 only a local-complete delivery is accepted ("local-commit task: only local-complete delivery is
 allowed"). Existing records are never re-checked on replay.
 
+### Progress and progress-state
+
+`progress` is an input-mode record: `type`, `phase`, optional `step`, `note` and `wait`. A wait has `kind`
+(`command`, `device`, `agent`, `user`, `ci`, `usage-limit`), `action` (`start` or `end`) and optional `ref`
+(a command ID or head SHA, never a session ID or agent ID). Record it only at a phase change and when a wait
+starts or ends; a repeated record in the same phase without a wait is refused ("progress records are limited to
+phase changes and wait start/end"). At most one wait is open per kind and ref. `expected_minutes` is accepted only
+on a command or device start, `resets_at` only on a usage-limit start, and `started_at` only together with
+`declared_after_fact: true`, which only a usage-limit start can carry (a pause noticed later).
+
+`progress-state` is written only by the runtime (`runtime progress <task-dir> --record`, and `runtime resume` for tasks
+that already hold progress records). `record --input` refuses it. It stores the state, reason code, interval,
+`detected_after_fact`, `supersedes`, thresholds and collector availability. It never stores session IDs, agent IDs or
+models. Older records are never edited; a later declaration appends a new state that supersedes the earlier one.
+`status.md` and the audit report show only the last recorded state (not live) and render byte-identically for tasks
+without these records. Older recorders cannot read tasks that contain progress records; see the minimum runtime in
+the user workflows guide. Kordrun does not stop, signal or start processes.
+
 ## Generated views and recovery
 
 The helper generates agents/execution.md and status.md from the immutable records. Do not edit these
@@ -270,6 +288,17 @@ incomplete or unreviewed review-only; 2 invalid evidence (for example an absolut
 repository root in it); 3 a precondition. UTF-16 and BOM files from Windows PowerShell 5.1 redirection
 are decoded, but capture through the Bash tool or PowerShell 7. The CI bundle references this file and
 `ci-readiness` applies the same check. Records and generated views are unchanged.
+
+Version 2 evidence (version 2 configurations) adds `route` (the select output), `prior`, `execution_context`,
+`reused_results` and `device` (device acceptance cases and runs, each run with a fingerprint equal to the
+evidence's content fingerprint; an optional `baseline_review: {reviewer, rationale}` lets a `none` or `targeted`
+scope pass when no baseline exists, never when a shared-path change is observed). Where `device_acceptance.shared_paths`
+is declared, `device: null` is checked like scope `none`. The check also reads `device_status` and reports
+diagnostic codes such as `device.reuse-needs-review`, `device.environment-issue-required`,
+`device.expansion-required`, `device.expansion-unverifiable`, `device.targeted-needs-case` and
+`device.scope-needs-case`; the prior-evidence chain has a depth limit. A passed verdict still requires the device
+status to allow it, and the exit codes above are otherwise unchanged. Version 1 evidence is read and checked as before.
+These rules are fixture-tested only; no live acceptance is recorded.
 
 ## Numbered follow-ups
 
