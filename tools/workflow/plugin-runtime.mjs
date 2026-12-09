@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Explicit project boundary for the user-level plugin. Unconfigured repositories keep the bootstrap behaviour;
 // a committed kordrun.config.json is resolved through project-context.mjs (the only loader caller).
-import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, appendFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, appendFileSync, realpathSync, writeFileSync, linkSync, renameSync, unlinkSync } from 'node:fs';
 import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -384,6 +384,66 @@ export function readTaskFile(root, taskPath, rel, { maxBytes = 2 * 1024 * 1024 }
   if (stat.size > maxBytes) throw new Error('Task file is too large: ' + rel);
   return readFileSync(path);
 }
+/**
+ * Rename over an existing file. On Windows the rename fails with EPERM/EACCES/EBUSY while another process (a scanner,
+ * an indexer, a concurrent reader) briefly holds the target open; retry with short synchronous waits before giving up.
+ */
+function replaceFile(temporary, path) {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; ; attempt++) {
+    try { renameSync(temporary, path); return; } catch (error) {
+      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
+      Atomics.wait(pause, 0, 0, 10 + attempt * 10);
+    }
+  }
+}
+/**
+ * Write one file inside the task directory (verify run, ci wait). The parent must exist (makeTaskDir). The bytes go to a
+ * temporary sibling first; exclusive (default) links it into place and fails with EEXIST when the file exists, otherwise
+ * it is renamed over the target (replaceFile). Links, junctions and paths leaving the task are refused.
+ */
+export function writeTaskFile(root, taskPath, rel, data, { exclusive = true } = {}) {
+  const path = taskFilePath(root, taskPath, rel);
+  const temporary = path + '.tmp-' + process.pid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  writeFileSync(temporary, data, { flag: 'wx' });
+  try {
+    if (!exclusive) replaceFile(temporary, path);
+    else {
+      try { linkSync(temporary, path); } catch (error) {
+        // Filesystems without hard links: check, then rename (single writer per run directory).
+        if (error.code === 'EEXIST' || existsSync(path) || !['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS', 'EINVAL'].includes(error.code)) throw error;
+        renameSync(temporary, path);
+      }
+    }
+  } finally {
+    try { if (existsSync(temporary)) unlinkSync(temporary); } catch { /* removed below or already gone */ }
+  }
+  return rel;
+}
+/** Create one directory inside the task directory (parents created as needed); exclusive fails with EEXIST when it exists. */
+export function makeTaskDir(root, taskPath, rel, { exclusive = false } = {}) {
+  const parts = rel.split('/');
+  for (let index = 1; index <= parts.length; index++) {
+    const partial = parts.slice(0, index).join('/');
+    const path = taskFilePath(root, taskPath, partial);
+    const last = index === parts.length;
+    try { mkdirSync(path); } catch (error) {
+      if (error.code !== 'EEXIST' || (last && exclusive)) throw error;
+      const stat = lstatSync(path);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Task directory component is not a directory: ' + partial);
+    }
+  }
+  return rel;
+}
+/** Entry names of one directory inside the task directory ([] when it does not exist). */
+export function listTaskDir(root, taskPath, rel) {
+  const path = taskFilePath(root, taskPath, rel);
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
+    return readdirSync(path).sort();
+  } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
 /** True only for an existing regular file inside the task directory (false for links, invalid paths and anything else). */
 export function taskFileExists(root, taskPath, rel) {
   try {
@@ -548,20 +608,48 @@ function fingerprintExclude(root) {
 // Step 5 consumers. Their modules (and through verification.mjs the loader) are imported only for their own commands,
 // so the hook path loads none of them. Each main returns { output, exitCode }; F7 exit codes 0/1/2/3.
 // dispatch-profile also receives the verified records, workerState, the running artifact's installed definitions and the environment.
-async function consumer(command, args, root, cwd) {
+/**
+ * The injected dependencies of the step 5 consumers, verify run and ci wait (exported so tests can call verifyRunMain and
+ * ciWaitMain with fakes for runLine/resolveShell, ghRead, now and sleep). File writes go through writeTaskFile/makeTaskDir.
+ */
+export function consumerDeps(root, cwd = root, command = null) {
   const deps = {
     root, cwd, taskConfiguration, listBranchTasks, git, gitBytes, preconditionError,
     readTaskRecords: (taskPath, options) => readTaskRecords(root, taskPath, options), workerState,
     ...(command === 'dispatch-profile' ? { installedProfiles: ctx.installedProfiles(agentsDirectory()), env: process.env } : {}),
     readTaskFile: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
     taskFileExists: (taskPath, rel) => taskFileExists(root, taskPath, rel),
+    writeTaskFile: (taskPath, rel, data, options) => writeTaskFile(root, taskPath, rel, data, options),
+    makeTaskDir: (taskPath, rel, options) => makeTaskDir(root, taskPath, rel, options),
+    listTaskDir: (taskPath, rel) => listTaskDir(root, taskPath, rel),
+    // A bounded regular input file named relative to the working directory (ci wait --gates).
+    readInputFile: (file, { maxBytes = 1024 * 1024 } = {}) => {
+      const path = resolve(cwd, file), stat = lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw Object.assign(new Error('not a regular file'), { code: 'not-regular-file' });
+      if (stat.size > maxBytes) throw Object.assign(new Error('too large'), { code: 'too-large' });
+      return readFileSync(path);
+    },
     manifest: ({ exclude } = {}) => manifestOf(root, { exclude: exclude ?? fingerprintExclude(root) }),
     compareManifests, validateManifest, changedSources: (previous, next) => ctx.changedSources(previous, next),
     checkVerification: async (taskPath, rel, options) => (await import('./verification.mjs')).checkEvidence(taskPath, rel, deps, options),
   };
+  return deps;
+}
+async function consumer(command, args, root, cwd) {
+  const deps = consumerDeps(root, cwd, command);
   try {
     let result;
-    if (command === 'verify') result = await (await import('./verification.mjs')).verifyMain(args, deps);
+    // verify run and ci wait are the only commands that start processes, through process-runner.mjs (imported only here).
+    if (command === 'verify' && args[0] === 'run') {
+      const runner = await import('./process-runner.mjs');
+      result = await (await import('./verify-run.mjs')).verifyRunMain(args.slice(1), { ...deps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell), processAlive: (pid, options) => runner.processAlive(pid, options) });
+    } else if (command === 'ci') {
+      if (args[0] !== 'wait') result = { output: { kind: 'kordrun-diagnostics', diagnostics: [{ code: 'usage', pointer: '', message: 'usage: ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes <n>] [--interval-seconds <n>] [--settle-minutes <n>] [--once]' }] }, exitCode: 2 };
+      else {
+        const runner = await import('./process-runner.mjs');
+        result = await (await import('./ci-wait.mjs')).ciWaitMain(args.slice(1), { ...deps, ghRead: (kind, params) => runner.ghRead(kind, params, { cwd: root }), ghParameterProblems: runner.ghParameterProblems });
+      }
+    } else if (command === 'verify') result = await (await import('./verification.mjs')).verifyMain(args, deps);
     else if (command === 'dispatch-profile') result = await (await import('./dispatch-profile.mjs')).dispatchProfileMain(args, deps);
     else if (command === 'delivery-context') result = await (await import('./delivery.mjs')).deliveryContextMain(args, deps);
     else result = await (await import('./ci-readiness.mjs')).ciReadinessMain(args, deps);
@@ -809,6 +897,12 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('Kordrun runtime: prepare | start <slug> --prompt-file <file> [--workflow feature|bug] [--branch <name>] [--base <ref>]');
     console.log('resume <task-dir> [--workflow feature|bug] | bind <task-dir> --session <actual-id> | record <task-dir> --input <event.json> | report <task-dir> | fingerprint [--manifest]');
     console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] | verify check <task-dir> --evidence <file>');
+    console.log('verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--rerun]');
+    console.log('  (version 2 configurations: select, execute the run lines, capture scrubbed output, write schema 3 evidence and check it;');
+    console.log('  JSON on stdout; exit 0 current and passed, 1 not passed, 2 invalid input, 3 precondition)');
+    console.log('ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes 30] [--interval-seconds 60] [--settle-minutes 5] [--once]');
+    console.log('  (read-only gh polling of the exact head with saved evidence and a final head recheck; never marks ready or merges;');
+    console.log('  JSON on stdout; exit 0 ready at ready_observed_at, 1 not ready, 2 invalid input, 3 precondition)');
     console.log('progress <task-dir> [--record] [--now <iso>]   (read-only live view without --record; --record appends progress-state records on change;');
     console.log('  JSON on stdout; exit 0 any state except probable-stall, 1 probable-stall, 2 invalid input, 3 precondition. Kordrun never stops processes)');
     console.log('delivery-context <task-dir> | ci-readiness <task-dir> --input <bundle>   (JSON on stdout; exit 0 ok, 1 stale/not ready/problems, 2 invalid input, 3 precondition)');
@@ -817,15 +911,22 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('override <task-dir> --input <file>   (configured tasks: record one explicit user instruction {pointer, value, evidence_path, quote};');
     console.log('  JSON on stdout; exit 0 recorded, 1 rejected by the loader, 2 invalid input, 3 precondition)');
     console.log('<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a repository with a committed kordrun.config.json.');
-    console.log('The runtime never executes configured commands; verify select only renders them for your permission-checked shell tool.');
+    console.log('Only verify run executes configured commands: the run lines of committed version 2 configuration, inside that one runtime call');
+    console.log('(not checked one by one against Claude permission rules). verify select only renders lines for your permission-checked shell tool.');
     return;
   }
   const root = rootAt(cwd);
   if (command === 'prepare') { if (args.length) throw new Error('prepare takes no arguments.'); console.log(JSON.stringify(prepare(root), null, 2)); return; }
   if (command === 'record') {
-    const { tasksRoot } = taskContext(root, args[0]);
+    const { task, tasksRoot } = taskContext(root, args[0]);
     // The running artifact's own agent definitions: the recorder recomputes configured-task profile_evidence from them.
-    return record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()) });
+    // The task's workflow (task.json) drives the lightweight-route dispatch rules (P2); a held task lock is exit 3 (P1).
+    try {
+      return await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow });
+    } catch (error) {
+      if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
+      throw error;
+    }
   }
   if (command === 'report') {
     if (!taskPattern.test(args[0] ?? '') && !genericTaskPath(args[0])) throw new Error('Supply one task directory: docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
@@ -833,7 +934,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
   if (command === 'override') return overrideCommand(args, root, cwd);
   if (command === 'progress') return progressCommand(args, root);
-  if (['verify', 'delivery-context', 'ci-readiness', 'dispatch-profile'].includes(command)) return consumer(command, args, root, cwd);
+  if (['verify', 'ci', 'delivery-context', 'ci-readiness', 'dispatch-profile'].includes(command)) return consumer(command, args, root, cwd);
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
       'prompt-file': { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });

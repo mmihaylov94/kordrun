@@ -31,6 +31,12 @@ Context reuse does not guarantee a cache hit; report observed input/output/cache
    separately. Do not ask the user to reconfirm settled decisions. Plans are numbered if revised.
    Architecture/scope expansion requires an explicit scope decision and the applicable full planning
    or bug diagnosis gates; record why. Ordinary feedback does not spawn planner and critic again.
+4. Record this round's route before its first dispatch (WORKFLOW.md, Routes), with scope the follow-up ID:
+   `lightweight` / `default` citing `follow-ups/Fnnn/prompt.md` unless the request contains `--full` or
+   explicitly asks for the full workflow (`full` / `user-opt-in` with the verbatim quote). Batch it with the
+   follow-up start and first dispatch where possible. Escalate with a trigger code and reason when one
+   applies; the task's workflow (feature or bug) decides the lightweight roles. Once a task has any route
+   record, the recorder refuses a follow-up's dispatches until that follow-up has its own route.
 
 ## Work, verification and review
 
@@ -58,8 +64,8 @@ Context reuse does not guarantee a cache hit; report observed input/output/cache
 - Reuse original passing verification only after manifest/environment comparison establishes its
   validity. Run affected checks once per stable snapshot. Changed instructions/config/tests need
   relevant checks. Do not rerun a whole suite solely for stage transitions or audit closure.
-  In a version 2 configuration pass `--prior` the original round's last passing evidence to `verify select`,
-  so unchanged or neutral-only snapshots are reused or covered. A follow-up records `progress` events and waits
+  In a version 2 configuration pass `--prior` the original round's last passing evidence to `verify run`
+  (or `verify select`), so unchanged or neutral-only snapshots are reused or covered. A follow-up records `progress` events and waits
   the same way as the original task (phase changes and wait start/end only).
 - Independent reviewer checks changed behavior, regressions and each finding's disposition, using
   actual test evidence. Resume that reviewer for targeted closure. Keep reviewer separate from the

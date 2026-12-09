@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 49,
+  "recorded_at": "2026-12-09T09:23:57.892Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D023",
+    "outcome": "completed",
+    "result_path": "agents/023-reviewer-recheck-result.md",
+    "runtime_id": "a41957c3dd5be2c52"
+  },
+  "evidence": {
+    "path": "agents/023-reviewer-recheck-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "a77d7fb90d8b1dc3ee50242db3598f64aac69bd272724a76b1414a5525009afd"
+  }
+}

@@ -546,7 +546,12 @@ export function evaluateReadiness(normalized, policy = {}) {
   let verification = null;
   if (policy.configured) {
     if (!o.verification) add('unverified', 'verification', 'verification-missing', 'no verification evidence is referenced; run the test stage and verify check first');
-    else {
+    else if (policy.verification_skipped) {
+      // ci wait intermediate poll: the evidence check was deliberately not run. Pending (never ready, never invalid);
+      // the final evaluation always checks it.
+      add('pending', 'verification', 'verification-not-checked', 'the verification evidence is not checked on intermediate ci wait polls; the final evaluation checks it');
+      verification = { evidence_path: o.verification.evidence_path, status: 'not-checked', verdict: null, evidence_sha256: null, pending: null };
+    } else {
       const check = o.verification.check;
       if (!check || check.kind !== 'kordrun-verification-check') {
         const first = check?.diagnostics?.[0]?.message ?? check?.message ?? 'verify check did not accept the evidence';
@@ -685,8 +690,13 @@ function localCommitBlocked(configuration, taskPath) {
   };
 }
 
-/** CLI: ci-readiness <task-dir> --input <bundle>. deps per R3.4. */
-export async function ciReadinessMain(args, deps) {
+/**
+ * CLI: ci-readiness <task-dir> --input <bundle>. deps per R3.4. options.skipVerification (internal, never a CLI flag) is
+ * used by ci wait for intermediate polls only: the verification evidence check is not run and a pending
+ * verification-not-checked reason stands in for it, which leaves ci_state unchanged (it covers only CI and required-set
+ * reasons); the final evaluation is always full.
+ */
+export async function ciReadinessMain(args, deps, { skipVerification = false } = {}) {
   const cli = parseCli(args);
   if (!cli) return invalid([diag('usage', '', 'Usage: ci-readiness <task-dir> --input <bundle.json> (bundle path inside the task directory)')]);
   const { taskPath } = cli;
@@ -754,8 +764,10 @@ export async function ciReadinessMain(args, deps) {
   let manualApplicable = null;
   if (configuration.configured && bundle.verification) {
     const rel = bundle.verification.evidence_path;
-    const result = await deps.checkVerification(taskPath, rel, { configuration });
-    verificationCheck = result?.output ?? result ?? null;
+    if (!skipVerification) {
+      const result = await deps.checkVerification(taskPath, rel, { configuration });
+      verificationCheck = result?.output ?? result ?? null;
+    }
     try {
       const evidence = JSON.parse(readText(rel));
       const decided = evidence?.decisions?.manual_acceptance;
@@ -775,6 +787,7 @@ export async function ciReadinessMain(args, deps) {
     expected_base: effective ? effective.repository?.default_branch ?? null : configuration.task?.default_branch ?? null,
     manual_configured: effective ? (effective.manual_acceptance ?? []).map(item => item.id) : [],
     manual_applicable: manualApplicable,
+    verification_skipped: Boolean(skipVerification && configuration.configured && bundle.verification),
   };
   const output = evaluateReadiness(normalized, policy);
   if (output.kind === 'kordrun-diagnostics') return invalid(output.diagnostics);

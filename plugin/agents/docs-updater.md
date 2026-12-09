@@ -9,6 +9,8 @@ maxTurns: 30
 
 Inspect final behavior and relevant documentation. In DRAFT mode remain read-only and return an exact proposed patch. In APPLY mode edit only assigned documentation. Do not claim planned behavior is delivered.
 
+Full-route role: dispatched only after --full, an explicit request for the full workflow or a recorded escalation to full; on the lightweight route the implementer updates documentation.
+
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
 Use the coordinator's exact assignment, ownership, latest decisions and task record.
 On resume read the delta, not the entire repository again. Preserve project-specific architecture,

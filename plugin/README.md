@@ -5,7 +5,13 @@
 - `/kordrun:task`, `/kordrun:bug` and `/kordrun:follow-up` workflows. Paste the command and the
   full multiline prompt as one message in a fresh Claude Code conversation (for follow-up, in the
   original conversation). Claude loads the requested workflow itself; no second invocation or
-  separate prompt is needed.
+  separate prompt is needed. The lightweight route is the default (one implementer, who also writes
+  focused tests and docs, and an independent code reviewer; a bug adds the investigator and a
+  regression test writer). Add `--full` or ask explicitly for the full workflow (planner, critic,
+  docs updater); the coordinator also escalates on recorded triggers. See docs/WORKFLOW.md, Routes.
+- Batched audit recording (one `record` call, one immutable record per event), `verify run` for
+  version 2 configurations (executes the committed configured commands in one call) and `ci wait`
+  (read-only polling of the exact head). These are fixture-tested only.
 - Supporting test, commit and CI skills.
 - Seven agents used by the workflows.
 - Lifecycle hooks that capture only sessions bound to a Kordrun task.

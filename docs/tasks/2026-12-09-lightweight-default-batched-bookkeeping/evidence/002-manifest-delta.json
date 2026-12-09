@@ -1,0 +1,21 @@
+{
+  "before_fingerprint": "68dff76270da866aa473009c7519a9aa3c24dc5d1d12aba51d3bd36e6d5d35d5",
+  "after_fingerprint": "dd64f5a653cf7d4c235d60fd3709651539ab0a6297ec4b73a1143747f39b3329",
+  "unchanged": false,
+  "added": [],
+  "removed": [],
+  "changed": [
+    "docs/USER_WORKFLOWS.md",
+    "plugin/docs/AUDIT.md",
+    "plugin/docs/WORKFLOW.md",
+    "plugin/skills/ci/SKILL.md",
+    "plugin/skills/test/SKILL.md",
+    "tests/ci-wait.test.mjs",
+    "tests/verify-run.test.mjs",
+    "tools/workflow/ci-wait.mjs",
+    "tools/workflow/plugin-runtime.mjs",
+    "tools/workflow/process-runner.mjs",
+    "tools/workflow/verification.mjs",
+    "tools/workflow/verify-run.mjs"
+  ]
+}

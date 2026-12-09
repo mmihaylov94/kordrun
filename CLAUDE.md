@@ -6,16 +6,17 @@ The imported Dayflow agents, skills and hooks under `templates/dayflow/.claude/`
 The portable user-level plugin lives in plugin/; install it explicitly as described in
 [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md), then use `/kordrun:task` or `/kordrun:bug` in a fresh
 conversation. The command and full multiline prompt can be pasted together; do not ask for a
-separate invocation when the user has already requested the workflow. See AGENTS.md for entry rules.
+separate invocation when the user has already requested the workflow. The lightweight route is the
+default; add `--full` (or ask explicitly) for the full workflow, and record any escalation with its trigger. See AGENTS.md for entry rules.
 For bounded corrections, use `/kordrun:follow-up` with the full prompt in the original conversation;
 reuse actual agents when available and append a numbered audit round. A new-session fallback records
 reconstructed context and replacements honestly. The config loader (docs/CONFIG_LOADER.md) is consumed
 by plugin task startup and resume, which enforce a valid kordrun.config.json and record
 config-resolution evidence, and by the runtime's verify, delivery-context and ci-readiness commands
-for configured tasks (commands are rendered, never executed), and by the runtime's dispatch-profile command for
+for configured tasks (commands are rendered, never executed, except by `verify run`, which executes committed version 2 argv; fixture-tested only), and by the runtime's dispatch-profile command for
 kordrun: agent dispatches (fixture-tested only), by task overrides (`runtime override`), the legacy start-task CLI and the
 validator profiles (fixture-tested), and by the machine-local resolver. Live Dayflow and Claude results are recorded in the
-roadmap checklist and the task audit, hosted CI results in the pull request; the packaged kordrun command (tarball from npm run release:pack; init, check, update, rollback, remove, recover, collector switch with restore) is fixture-tested and accepted in isolated live runs (roadmap step 7 checklist). Permission profiles (step 8: `kordrun permissions`, user-level, applied only by explicit `apply`) are fixture-tested; live acceptance is recorded in the roadmap step 8 checklist. Verification reuse and coverage (config schema version 2), scoped device acceptance evidence and progress/stall detection (`runtime progress`) are fixture-tested, with no live Dayflow or Claude acceptance. A Linux service (step 9), migration (step 10), PostgreSQL (steps 11-13) and npm publication (not planned) are not delivered. Do not
+roadmap checklist and the task audit, hosted CI results in the pull request; the packaged kordrun command (tarball from npm run release:pack; init, check, update, rollback, remove, recover, collector switch with restore) is fixture-tested and accepted in isolated live runs (roadmap step 7 checklist). Permission profiles (step 8: `kordrun permissions`, user-level, applied only by explicit `apply`) are fixture-tested; live acceptance is recorded in the roadmap step 8 checklist. Route records, batched recording, `verify run` and `ci wait` are fixture-tested only (live Dayflow pilot pending). Verification reuse and coverage (config schema version 2), scoped device acceptance evidence and progress/stall detection (`runtime progress`) are fixture-tested, with no live Dayflow or Claude acceptance. A Linux service (step 9), migration (step 10), PostgreSQL (steps 11-13) and npm publication (not planned) are not delivered. Do not
 activate the old templates or replace
 the working Dayflow collector. Follow the installed protocol and preserve project-local task audits, including numbered final outcome
 reports and their hashed outcome records (plugin/docs/OUTCOMES.md). Do not rewrite older reports

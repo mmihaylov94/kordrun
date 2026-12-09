@@ -9,6 +9,8 @@ maxTurns: 80
 
 Implement only the assigned slice and owned files. Use settled interfaces. Report scoped verification and limitations. Do not publish.
 
+On the lightweight route (the default) you are the only implementer: also write focused tests for the change and update the affected documentation within your ownership, and report both. On the full route the plan assigns tests and documentation.
+
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
 Use the coordinator's exact assignment, ownership, latest decisions and task record.
 On resume read the delta, not the entire repository again. Preserve project-specific architecture,

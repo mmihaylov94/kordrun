@@ -1,6 +1,6 @@
 ---
 name: test
-description: Choose and run relevant project checks with reusable evidence for the current content.
+description: Choose and run relevant project checks with reusable evidence for the current content (verify run for version 2 configurations).
 user-invocable: false
 ---
 Read the project's instructions, CI definitions, changed files, acceptance criteria and applicable
@@ -42,6 +42,39 @@ it; for config-changed-unresolved or config-not-adopted run runtime resume <task
    clears the local gate; stale, failed or incomplete evidence means rerun or fix. Verdict review-only
    means no command or additional check ran: it is not "verification passed". Pending manual and
    review-only items stay listed as readiness gates.
+
+Version 2 configurations: prefer `verify run`. After step 1, run once, in the foreground:
+`verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>]
+[--annotations <file>] [--timeout-minutes <n>] [--rerun]`. It computes the same selection, route and run lines as
+verify select, executes only the `run` lines of the committed configuration, one after another, through the
+declared shell (stdin closed; a per-command limit of expected_minutes x3, otherwise --timeout-minutes, default 60;
+a timed-out command's process tree is killed), saves scrubbed output tails (last 64 KiB per stream, raw SHA-256
+kept; a stream that still looks machine-local after scrubbing is withheld), writes schema 3
+evidence/NNN-verification.json and runs verify check on it. Read `status`, `check` and `commands` from its JSON,
+not the exit code alone: `recorded`, `resumed` (an interrupted run on the same snapshot and inputs runs only the
+remaining commands; other interrupted runs this call abandons are listed in `abandoned_runs`, once, and left
+untouched on disk; an abandoned run is never resumed or checked again), `already-verified`
+(current passed evidence for the same snapshot and inputs; nothing ran) or `changed-during-run` (never passes;
+fix the cause and run again). Existing failed evidence for the same inputs is refused (exit 3
+`failed-evidence-exists`) until the cause is fixed or `--rerun` is given. Exit 3 `shell-unavailable` means the
+declared shell (pwsh or powershell.exe; /bin/sh or Git Bash) is missing and nothing ran. Interrupting verify run
+(Ctrl+C, SIGTERM, SIGHUP, Ctrl+Break, or the runtime exiting) kills the running command's process tree first; on a
+signal during a command the runtime then exits 128 + the signal number: 130 (SIGINT), 143 (SIGTERM), 129 (SIGHUP)
+or, on Windows only, 149 (SIGBREAK), with no JSON output and no evidence file; a retry with the same inputs resumes
+the run. A hard kill of
+the runtime (SIGKILL, ending the process) cannot, so the command may keep running until it ends. The run's
+state.json records the runner and active command PIDs, and a retry while either is alive (on Windows also a process the
+dead shell started; on Linux any process of the command's process group) exits 3 `run-in-progress` with nothing run:
+wait for it or stop it, then retry. Commands executed inside
+verify run are not checked one by one against Claude permission rules: only committed, unmodified version 2 argv
+runs. Device acceptance is a second call: run the device cases on the first evidence's content fingerprint, then
+`verify run ... --prior <first evidence> --annotations <file>` with the `device` section (and, when needed,
+`review_only_results`, `manual` and `additional_checks`, each in the evidence shape); pass the same
+`--context <file>` (runner-reported tool versions) on both calls, because without recorded tool versions automatic
+reuse is impossible (`tools-unrecorded`) and the commands would run again. The route then reuses every command, so
+nothing executes, and the new evidence carries the device section. Quote `evidence_sha256`, the route
+summary and `device_status` in the result. Version 1 configurations get exit 2 `usage.v2-only` and keep steps 2-5;
+steps 2-5 also stay the manual fallback for version 2.
 
 For a version 2 configuration, step 2 may add `[--prior <evidence>] [--context <file>]`; quote the printed
 `route` and explanations in the result and execute only the `run` lines (`reused` and `covered` commands do not

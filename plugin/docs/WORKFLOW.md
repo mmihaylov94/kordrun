@@ -103,7 +103,7 @@ raw file and with no absolute path. Read it before delegating.
 
 - `enforced`: remote, default_branch, protected_branches, new_task_base, branch_prefixes, tasks_root,
   scratch_dir. The runtime applies these.
-- `guidance`: commands (IDs, argv, cwd; never executed by the runtime), verification rules, required CI
+- `guidance`: commands (IDs, argv, cwd; executed by the runtime only through `verify run`), verification rules, required CI
   checks, manual acceptance, docs, concurrency, delivery mode. Follow them on top of project
   instructions; they never relax a shared gate. Commands, verification rules, manual acceptance and
   docs are consumed by `verify`, required CI checks by `ci-readiness` and the remote and branch values
@@ -244,6 +244,94 @@ unchanged and a `device` section when device acceptance applies; `verify check` 
 `route_summary`. `ci-readiness` reads `device_status`: `device-failed`, `device-blocked-environment` and
 `device-unknown-status` are blocked, `device-incomplete` is pending. These are fixture-tested only.
 
+### verify run and ci wait
+
+For a version 2 configuration, prefer one call: `runtime verify run <task-dir> --decisions <file> --shell
+powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>]
+[--rerun]`. It computes the same selection, route and run lines as `verify select` and executes only the `run`
+entries, one after another through the declared shell (stdin closed; never reused or covered commands). Each
+command's limit is its configured `expected_minutes` x3, otherwise `--timeout-minutes` (default 60, at most
+1440); a timed-out command's process tree is killed and it fails with `timed_out: true`. It writes
+`evidence/NNN-content.json`, per-command results with scrubbed output tails under `evidence/NNN-run/` (the last
+64 KiB per stream plus the SHA-256 of the raw output) and schema 3 `evidence/NNN-verification.json`, then runs
+`verify check` on it. A stream that still looks machine-local after scrubbing is withheld (its file holds only
+`<withheld: leak check>` and its entry `withheld: true`); the exit status is still recorded. On Windows any drive
+path left after scrubbing withholds the whole stream, so more output may be withheld than expected (fail-closed;
+a live pilot must show how often). Scrubbing also replaces the user name as a whole word (on hosted GitHub
+runners every word `runner` becomes `<user>`) and redacts the value (6 or more characters) of any environment
+variable whose name contains KEY, TOKEN, SECRET or PASSWORD wherever it appears; both are fail-safe but can make
+output harder to read. Evidence records the shell only by label (`pwsh`, `powershell.exe`,
+`bash.exe` or `/bin/sh`).
+
+Its JSON (`kordrun-verification-run`) has `configured`, `status`, `evidence_path`, `evidence_sha256`, `check`
+(`status`, `verdict`, `device_status`, `route_summary`, `pending`), `commands` (`command_id`, `action`,
+`outcome`, `duration_ms`, `stdout_path`, `stderr_path`), `abandoned_runs` and `warnings`. Read the fields, not
+the exit code alone. `status` is `recorded`; `resumed` (an interrupted run on the same fingerprint,
+configuration record, decisions, context, shell, platform and prior runs only the remaining commands; other
+interrupted run directories are left untouched; `abandoned_runs` lists only the runs this call abandoned, and
+earlier ones stay discoverable on disk; an abandoned run is never resumed or checked for a live process again); `already-verified` (current
+passed evidence for the same snapshot and inputs, nothing runs, also with `--rerun`); or `changed-during-run`
+(content changed while it ran: `evidence/NNN-after-content.json` is written, the evidence never passes, exit 1).
+Exit 0 means current and passed (as `verify check`), 1 not passed, 2 invalid input (version 1 is `usage.v2-only`
+and keeps `verify select` and `verify check`), 3 a precondition: `config-changed-unresolved` (run `resume`),
+`failed-evidence-exists` (failed evidence for the same snapshot and inputs; fix the cause or pass `--rerun`) or
+`shell-unavailable` (pwsh or powershell.exe; /bin/sh or Git Bash outside System32; nothing ran) or
+`run-in-progress` (`state.json` of an interrupted run records a child process that is still alive; nothing ran;
+retry after it ends). When the runtime receives SIGINT, SIGTERM or SIGHUP, or exits, it kills the running
+command's process tree; a hard kill (SIGKILL, or closing the console on Windows) bypasses that and can leave the
+command running as an orphan until it ends, which the `run-in-progress` check guards against (it checks the
+recorded runner and command PIDs; on Linux the command's process group, on Windows the processes the dead shell
+started directly, found by a process listing; if that listing fails the command counts as not running). A signal
+received while a command runs kills its tree and ends the runtime with 128 + the signal number (SIGINT 130, SIGTERM
+143, SIGHUP 129, SIGBREAK 149 on Windows), with no JSON output and no evidence file; a retry with the same inputs
+resumes the run. It executes only
+argv from the committed, unmodified kordrun.config.json (version 2). An unconfigured task gets `configured: false`
+and nothing runs (project guidance applies).
+
+Device acceptance takes two steps: run once, perform the device runs on that evidence's content fingerprint,
+then run again with `--prior <first evidence> --annotations <file>` holding the device section (and, when needed,
+`review_only_results`, `manual` and `additional_checks`, each in the evidence shape). Pass the same `--context
+<file>` with the runner-reported tool versions on both calls: without recorded tool versions automatic reuse is
+impossible (`tools-unrecorded`) and the second call runs every command again. With it the route reuses every
+command, nothing executes, and the new evidence carries the device section. `verify select`, a shell call per
+line and `verify check` remain the manual path. See the test skill for details.
+
+Approval boundary: `verify run` is one coordinator tool call. The commands it executes inside that call are
+not checked one by one against Claude permission rules; the boundary is that call plus the committed version
+2 argv. A broad allow rule for `node` or `plugin-runtime.mjs` therefore lets `verify run` run without a fresh
+prompt. Kordrun adds no such permission rule.
+
+For CI, `runtime ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes 30 (max 120)]
+[--interval-seconds 60 (15 to 3600)] [--settle-minutes 5] [--once]` polls the exact head (`--head`, otherwise
+local HEAD) with read-only `gh` calls from a closed list, saves changed observations under
+`evidence/ci/NNN/poll-KKK/` (an unchanged poll is noted as `same_as`; `wait.json` is written last), and evaluates
+them with `ci-readiness`. The gates file is the bundle without its observation sources: `schema_version`,
+`decisions`, `exclusions`, `manual_acceptance`, `carried_gates`, `verification` and an optional `note`.
+Intermediate polls skip the verification check, so their recorded decision carries the pending reason
+`verification-not-checked` (never ready, never an invalid verification claim; `ci_state` is unchanged) and the
+output has `verification_checked: false`; when CI is terminal, or with `--once`, a fresh head recheck and a
+full evaluation check it and decide. Outcomes: `ci-terminal` (ready only when the decision
+is ready), `head-drift` (the PR head, local head or base moved, including on the recheck), `pr-state` (the PR is
+not open), `ci-failed`, `unverified` (missing checks or runs past the settle time, or other unverifiable CI),
+`timeout`, `observation-failed` (three failed PR or run reads in a row), `local-commit` (no `gh` calls),
+`invalid-bundle` and `precondition`; with `--once` an unfinished CI is `pending` and a failed PR or run read is `observation-failed`. The JSON (`kordrun-ci-wait`)
+has `outcome`, `decision`, `ci_state`, `ready`, `ready_observed_at`, `intended_head`, `pr_url`, `evidence_dir`,
+`bundle_path`, `readiness_path`, `wait_path`, `polls`, `written_polls`, `elapsed_ms`, `reasons`, `run_links`,
+`next_action` and `verification_checked` (plus `code`, `message` and `details` for a `precondition` outcome).
+Exit 0 means ready (at `ready_observed_at`), 1 not ready, 2 invalid gates or bundle, 3 a
+precondition: `config-changed-unresolved`, `head-unavailable` (pass `--head`), `base-branch-unknown`,
+`gh-parameter-invalid` (the repository slug or base branch fails the closed `gh` parameter checks, for example a
+`.` or `..` segment; checked before polling, and `wait.json` is written if an evidence directory was allocated) or
+`gh-unavailable`. It never writes records, marks a PR ready or merges, and supports unconfigured tasks. It saves
+`gh` output unscrubbed, as the manual ci-skill protocol did; check-run text can contain runner paths.
+
+Record the CI-wait `progress` start with its own record call before launching, start the wait with the Bash
+tool in the background and yield. Make no commits or pushes while a wait runs. If no completion notice arrives,
+check once or read `wait.json` on resume; never loop in turns. Record the wait end in the post-wait batch. A
+ready result holds only at its `ready_observed_at`: immediately before `gh pr ready` run `ci wait ... --once`
+(exactly one full evaluation including the head recheck) and mark ready only when it reports `ready: true`. The
+manual ci-skill steps remain the fallback. Both commands are fixture-tested only.
+
 ### Progress
 
 `runtime progress <task-dir>` is a read-only live view (`--record` appends `progress-state` records under the task
@@ -252,12 +340,18 @@ a command, device, agent, user, CI or usage-limit wait starts or ends, with `ref
 usage-limit pause when it begins or, if noticed later, with `declared_after_fact` and `started_at`. A `probable-stall`
 is advice: Kordrun never stops, signals or starts a process. Stop work in your own shell and continue with
 `runtime resume <task-dir>`. Tasks with progress records need the minimum runtime named in the user workflows guide;
-older runtimes cannot read them. See AUDIT.md for the record rules.
+older runtimes cannot read them. The same applies once a task has route or batch records or schema 3
+verification evidence. See AUDIT.md for the record rules.
 
 ## Audit and scheduling
 
 Read AUDIT.md for record schemas. The coordinator is the sole audit writer. Use runtime record (with --adopt-legacy on the first record to preserve the handwritten launcher status of an unconfigured bootstrap task; configured tasks start with generated views) for
-machine-timestamped dispatch, result, checkpoint and delivery events. Save each exact initial/resumed
+machine-timestamped dispatch, result, checkpoint, route and delivery events. Events that are ready together
+go in one batch input (`{"type": "batch", "batch_id": "B001", "events": [...]}`, sequential IDs, 1 to 50
+events): each event still becomes its own numbered, hashed record, all are validated before anything is
+written, and retrying the same input is safe. A dispatch and its result never share a batch (record the
+dispatch before the Agent call). If another Kordrun command holds the task lock, `record` exits 3 `task-locked`
+with nothing written; retry when it finishes. Save each exact initial/resumed
 brief and actual report once; link rather than duplicate. Keep original prompts, numbered plan
 revisions, actual questions/options/answers, decisions, findings and verification under docs/tasks/.
 Record user decisions separately from agent choices. Never infer consent from silence. Redact secrets
@@ -270,7 +364,69 @@ fallback; a profile that cannot be honored blocks the role. Preserve the gates. 
 Every handoff identifies task/plan, changed facts/files, ownership, acceptance, evidence, blockers
 and join condition. Do not resend unchanged background or reload unrelated specifications.
 
-## Feature workflow
+## Routes: lightweight by default, full on request or escalation
+
+`/kordrun:task`, `/kordrun:bug` and `/kordrun:follow-up` use the lightweight route by default. The full
+route is used only when the request contains `--full` (for example `/kordrun:task --full ...`; the flag
+stays verbatim in the saved prompt) or explicitly asks for the full workflow, or by escalation. Record the
+route before the first dispatch of each scope (the task, then each follow-up), in the same batch as the
+first checkpoint and dispatch where possible:
+
+```json
+{ "type": "route", "scope": null, "route": "lightweight", "source": "default", "triggers": [], "reason": null,
+  "evidence_path": "prompts/001.md", "quote": null }
+```
+
+- `lightweight` / `default` cites a task prompt (any `prompts/NNN.md` saved by the runtime, initial or resumed;
+  each is legitimate evidence), or in a follow-up its own `follow-ups/Fnnn/prompt.md`.
+- `full` / `user-opt-in` cites the prompt (or a Q/A file) and quotes the user's words verbatim (at most 200
+  characters), for example `--full`.
+- `full` / `escalation` names one or more trigger codes and a reason, citing the plan, review or Q/A file that
+  shows the trigger. The only valid second route in a scope is this escalation from lightweight; there is no
+  way back to lightweight.
+
+Escalate when one of these applies (the coordinator decides; the recorder checks the code, the reason and
+the transition):
+
+| Code | When |
+| --- | --- |
+| `scope-breadth` | The work needs more than one implementer slice or a parallel test-writer slice |
+| `ambiguity` | An unresolved material question changes interfaces or acceptance, or two or more viable designs exist |
+| `risk-audit`, `risk-gate`, `risk-security`, `risk-config-contract`, `risk-public-interface` | The change touches audit records, a delivery or verification gate, security, the configuration contract or a public interface |
+| `repair-exhausted` | Two repair rounds were used (asserted by the coordinator; the recorder does not count rounds) |
+| `reviewer-escalation` | The reviewer reports a design-level blocker |
+
+The recorder enforces the route when a dispatch is recorded (new, resume and replacement alike), using the
+task's workflow passed by `runtime record`. Replaying history never enforces, so older records stay readable.
+
+| Latest route in the scope | Feature task | Bug task |
+| --- | --- | --- |
+| lightweight | `kordrun:implementer` (one worker identity) and `kordrun:code-reviewer` only | `kordrun:bug-investigator`, `kordrun:test-writer` (one identity, for the regression), `kordrun:implementer` (one identity) and `kordrun:code-reviewer` only |
+| full | Unrestricted (the usual caps apply) | Unrestricted |
+| none, and the task has no route records | Unrestricted (legacy) | Unrestricted |
+| none, in a follow-up of a task that has route records | Every dispatch refused: "record the follow-up route first" | Same |
+
+A refused dispatch reads `route lightweight: record an escalation to full before dispatching <role>`;
+record the escalation, then the dispatch. A task without a `workflow` in task.json is unrestricted. Known
+limit: the task-level route is required by this protocol only; a task with no route record at all stays
+unrestricted because it cannot be told apart from a legacy task.
+
+### Lightweight feature workflow
+
+1. Record the route (`lightweight` / `default`) with a checkpoint and the implementer dispatch in one batch.
+2. One implementer makes the change and writes focused tests and the affected docs within its ownership.
+   Its brief carries goal, exclusions, acceptance criteria and checks; there is no planner or critic.
+3. Freeze non-audit writes, capture the manifest and run the checks (`verify run` for a version 2
+   configuration, project guidance otherwise). Give the actual results to an independent code reviewer,
+   who also checks the tests and docs.
+4. Fixes go back to the same implementer, then the same reviewer re-reviews; at most two repair rounds.
+5. Escalate to full (trigger code and reason) as soon as a trigger applies, then continue with the full
+   workflow from the matching step. Delivery, required CI, pending manual acceptance and the final outcome
+   are unchanged.
+
+## Full feature workflow
+
+Used after `--full`, an explicit request for the full workflow, or an escalation.
 
 1. Planner drafts goal, exclusions, acceptance criteria, code map, ownership and checks.
 2. Ask one compact batch of material questions; record actual answers. Continue independent work.
@@ -298,12 +454,19 @@ Then write a short fix plan tied to the cause; no routine feature planner/critic
 implementation, testing, review and documentation with the same audit and scheduling rules above.
 A substantial architectural redesign requires an explicit scope decision before proceeding.
 
+On the lightweight route (the default) the bug workflow keeps this order with at most one worker identity
+per writing role: the bug investigator, one test writer for the failing regression (or a recorded reason
+why it is impractical), one implementer, who also updates the affected docs, and an independent code reviewer.
+A planner, plan critic or docs updater needs an escalation to full (or `--full`).
+
 ## Follow-up workflow
 
 For bounded corrections to an existing task, read FOLLOW_UP.md. Continue the same conversation and
 actual worker IDs when available, preserve the original audit, and record a numbered follow-up.
 Use a short coordinator plan with conditional diagnosis/planning, targeted independent review and
 valid scoped checks. A reconstructed session records replacement agents and unavailable context.
+Each follow-up records its own route before its first dispatch (lightweight by default, citing the
+follow-up prompt; `--full` or an escalation for full); the task's workflow applies.
 
 ## Verification and delivery
 

@@ -9,6 +9,8 @@ maxTurns: 25
 
 Independently critique the finalized plan against the request and actual code. Report prioritized actionable findings and evidence. Do not implement or repeat the entire investigation.
 
+Full-route role: dispatched only after --full, an explicit request for the full workflow or a recorded escalation to full; the recorder refuses it in a lightweight scope.
+
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
 Use the coordinator's exact assignment, ownership, latest decisions and task record.
 On resume read the delta, not the entire repository again. Preserve project-specific architecture,

@@ -13,9 +13,77 @@ Save a UTF-8 JSON input under the ignored scratch directory reported by runtime 
     node "<plugin-root>/tools/workflow/plugin-runtime.mjs" record <task-dir> --input <scratch_dir>/record.json
 
 Use dispatch before an actual call/resume, result when it returns, checkpoint at a phase/wave
-transition or interruption, and delivery when its evidence exists. No extra checkpoint is needed
-for every unchanged worker state. One immutable exact prompt/result pair is enough; reviews and
-decisions link to it instead of copying the report again.
+transition or interruption, route before the first dispatch of each scope, and delivery when its
+evidence exists. No extra checkpoint is needed for every unchanged worker state. One immutable exact
+prompt/result pair is enough; reviews and decisions link to it instead of copying the report again.
+
+Every write (single record or batch) runs under the task's write lock (see Configuration resolution
+below). If another Kordrun command holds it, `record` exits 3 with `{"kind": "kordrun-precondition",
+"code": "task-locked", ...}` and nothing is written; retry when it finishes. A single record therefore
+can never land in the middle of a batch. The lock lives in git's worktree directory, so it is taken
+inside a git checkout, which is always the case through the runtime and the recorder CLI. Only a direct
+API call (`recordTask`) on a directory outside any git repository writes without the lock, as before;
+no other checkout can share such a directory.
+
+### Batched recording
+
+Events that are ready at the same time go in one input file:
+
+    { "type": "batch", "batch_id": "B001", "events": [ { "type": "route", ... }, { "type": "checkpoint", ... }, { "type": "dispatch", ... } ] }
+
+- `batch_id` matches `B` followed by 3 to 6 digits and is sequential per task (B001, B002, ...).
+  `events` holds 1 to 50 ordinary input events.
+- Each event becomes its own record, in input order, with its own sequence, `recorded_at` and evidence
+  hash, plus the envelope field `batch: {id, index, count, sha256}` (`index` counts from 1; `sha256` is the
+  SHA-256 of the canonical JSON, with sorted keys, of the raw input `events` array). Single records keep
+  their exact shape, without a `batch` field.
+- All events are validated in order against the accumulated state (state rules, runtime identity,
+  profile evidence, configured rules and route rules) before anything is written. One invalid event means
+  nothing is written; the error names the batch and event number.
+- Refused: a nested batch, runtime-only event types (config-resolution, task-override, progress-state)
+  and the result of a dispatch recorded in the same batch (`batch-dispatch-result`): record the dispatch
+  before the Agent call and its result later.
+- Output: `{"kind": "kordrun-record-batch", "batch_id", "status", "appended": [record paths], "existing":
+  [record paths]}`, exit 0. Retrying the same input is safe: when every event is already recorded with the
+  same hash the status is `already-recorded` and nothing is appended; when an interrupted write left only a
+  prefix the status is `completed-retry` and the remaining events are appended. A recorded ID with a
+  different hash is `batch-conflict`, an interrupted prefix followed by other records is `batch-superseded`
+  (record the rest under the next ID), and an ID that is neither recorded nor the next one is refused. These
+  refusals exit 1 with the message on stderr.
+- The ledger marks batched records with `batch B001 2/3`.
+
+### Route
+
+    {
+      "type": "route", "scope": null, "route": "lightweight", "source": "default",
+      "triggers": [], "reason": null, "evidence_path": "prompts/001.md", "quote": null
+    }
+
+`scope` is null (the task) before any follow-up starts and otherwise the active follow-up ID. `route` is
+`lightweight` or `full`; `source` is `default` (lightweight only, no triggers, evidence a task prompt
+`prompts/NNN.md` or the follow-up's own recorded prompt; every `prompts/NNN.md` is a task prompt saved by the
+runtime, initial or resumed, so any of them is valid evidence), `user-opt-in` (full; `quote`, at most 200
+characters, must occur verbatim in `evidence_path` with CRLF read as LF) or `escalation` (full; one or more
+distinct `triggers` and a non-empty `reason`, at most 400 characters). Trigger codes: `scope-breadth`,
+`ambiguity`, `risk-audit`, `risk-gate`, `risk-security`, `risk-config-contract`, `risk-public-interface`,
+`repair-exhausted`, `reviewer-escalation` (WORKFLOW.md, Routes). `evidence_path` is hashed like other
+evidence. The only valid second route in a scope is an escalation from lightweight to full; a third route
+or a return to lightweight is refused.
+
+The recorder enforces routes only when a record is written, never on replay. With the task's workflow
+(passed by `runtime record` from task.json) and at least one route record in the task, a dispatch (new,
+resume or replacement) in a lightweight scope is limited to the workflow's lightweight roles and refused
+otherwise with "route lightweight: record an escalation to full before dispatching <role>", and a
+follow-up without its own route refuses every dispatch ("record the follow-up route first"). Tasks without
+route records or without a workflow stay unrestricted. The event changes no worker, follow-up or delivery
+state. The generated status gains a `Route:` line per scope and the ledger `route` rows only when such
+records exist; other views render byte-identically.
+
+### Minimum runtime
+
+Route records, batch envelope fields and schema 3 verification evidence are additive. Once a task holds
+any of them, an older runtime cannot read the whole task: resume, render, report and token export refuse
+it. Use the runtime version named in the user workflows guide, as for progress records.
 
 Records are exclusive numbered files under records/. The helper supplies recorded_at from the
 process clock and hashes referenced evidence as sha256-utf8-lf-v1 (valid UTF-8 text with CRLF normalized to LF for hashing only). Files remain unchanged; ordinary text edits still fail validation, while Git newline conversion does not. That time is when the entry was saved, not the
@@ -299,6 +367,29 @@ diagnostic codes such as `device.reuse-needs-review`, `device.environment-issue-
 `device.scope-needs-case`; the prior-evidence chain has a depth limit. A passed verdict still requires the device
 status to allow it, and the exit codes above are otherwise unchanged. Version 1 evidence is read and checked as before.
 These rules are fixture-tested only; no live acceptance is recorded.
+
+`verify run` (WORKFLOW.md, verify run and ci wait) writes schema 3 evidence: version 2 plus an `execution`
+section: `runner`, `shell_executable` (a label: `pwsh`, `powershell.exe`, `bash.exe` or `/bin/sh`, never a
+path; null when nothing ran and no shell was found, like `shell_detail`), `started_at`, `finished_at`, `resumed`,
+`run_dir` and per executed command `command_id`, `sequence`, `started_at`, `finished_at`, `duration_ms`,
+`exit_status` (null on a timeout), `timed_out` and `stdout`/`stderr` entries (`path`, `sha256` of the committed
+file with CRLF read as LF, `raw_sha256` and `bytes` of the raw output, `truncated` to the last 64 KiB, and
+`withheld`). A withheld stream's file holds only `<withheld: leak check>`; on Windows any drive path left after
+scrubbing withholds the stream (fail-closed). Evidence is read as schema 3 only when it has an `execution`
+section. Scrubbing also turns the user name into `<user>` as a whole word (`runner` on hosted GitHub runners) and
+redacts values of environment variables named like KEY, TOKEN, SECRET or PASSWORD anywhere. Its layout is
+`evidence/NNN-content.json`, `evidence/NNN-run/` (`state.json`, which also records the active child PID while a
+command runs, so a retry exits 3 `run-in-progress` while that process is alive; per-command results and output
+files), `evidence/NNN-after-content.json` only when content changed during the run (status
+`changed-during-run`; that evidence never passes), and `evidence/NNN-verification.json` last. `verify check` and
+`ci-readiness` read schema 3 wherever they read version 2, and refuse tampered output files
+(`evidence.output-tampered`), results that do not match the execution entries, unordered timings, absolute
+paths and leaks. The two-step device flow reuses every command only when both calls pass the same `--context`
+file with tool versions; otherwise the route reports `tools-unrecorded` and the commands run again.
+`ci wait` saves its observations under `evidence/ci/NNN/`: `poll-KKK/` only when the outputs changed (gh outputs,
+stderr files, `bundle.json`, `readiness.json`) and `wait.json` last (`polls` with `poll_dir` or `same_as`,
+`outcome`, `final_bundle`, `final_readiness`, `ready_observed_at`). A missing `wait.json` marks an interrupted
+wait; a rerun starts a new NNN. The `gh` output is saved unscrubbed, as in the manual protocol. It writes no records. Both are fixture-tested only.
 
 ## Numbered follow-ups
 
