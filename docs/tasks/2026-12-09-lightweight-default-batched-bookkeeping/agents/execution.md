@@ -78,5 +78,18 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-09T11:21:39.487Z | result | D031 | completed [records/000071.json](../records/000071.json) · [agents/031-reviewer-ci-fix-result.md](../agents/031-reviewer-ci-fix-result.md) |
 | 2026-12-09T11:46:47.481Z | result | D030 | completed [records/000072.json](../records/000072.json) · [agents/030-check-runner-s4-result.md](../agents/030-check-runner-s4-result.md) |
 | 2026-12-09T11:47:27.945Z | outcome | — | task / completed [records/000073.json](../records/000073.json) · [outcomes/002.md](../outcomes/002.md) |
+| 2026-12-09T12:05:26.249Z | checkpoint | — | ci-timeout [records/000074.json](../records/000074.json) |
+| 2026-12-09T12:05:26.688Z | dispatch | D032 / W-impl-b | resume / kordrun:implementer / runtime a68c3a960cf1fc832 [records/000075.json](../records/000075.json) · [agents/032-impl-b-ci-timeout-prompt.md](../agents/032-impl-b-ci-timeout-prompt.md) |
+| 2026-12-09T12:06:46.029Z | result | D032 | completed [records/000076.json](../records/000076.json) · [agents/032-impl-b-ci-timeout-result.md](../agents/032-impl-b-ci-timeout-result.md) |
+| 2026-12-09T12:07:10.517Z | checkpoint | — | verify-5 [records/000077.json](../records/000077.json) |
+| 2026-12-09T12:07:11.095Z | dispatch | D033 / W-tests | resume / kordrun:test-writer / runtime a39ceb39605385e8d [records/000078.json](../records/000078.json) · [agents/033-check-runner-s5-prompt.md](../agents/033-check-runner-s5-prompt.md) |
+| 2026-12-09T12:07:11.735Z | dispatch | D034 / W-reviewer | resume / kordrun:code-reviewer / runtime a41957c3dd5be2c52 [records/000079.json](../records/000079.json) · [agents/034-reviewer-ci-timeout-prompt.md](../agents/034-reviewer-ci-timeout-prompt.md) |
+| 2026-12-09T12:08:35.685Z | result | D034 | completed [records/000080.json](../records/000080.json) · [agents/034-reviewer-ci-timeout-result.md](../agents/034-reviewer-ci-timeout-result.md) |
+| 2026-12-09T12:09:20.956Z | result | D033 | completed [records/000081.json](../records/000081.json) · [agents/033-check-runner-s5-result.md](../agents/033-check-runner-s5-result.md) |
+| 2026-12-09T12:09:21.378Z | dispatch | D035 / W-tests | resume / kordrun:test-writer / runtime a39ceb39605385e8d [records/000082.json](../records/000082.json) · [agents/035-check-runner-s5-package-prompt.md](../agents/035-check-runner-s5-package-prompt.md) |
+| 2026-12-09T12:09:38.533Z | result | D035 | cancelled [records/000083.json](../records/000083.json) · [agents/035-check-runner-s5-package-cancelled.md](../agents/035-check-runner-s5-package-cancelled.md) |
+| 2026-12-09T12:09:49.859Z | dispatch | D036 / W-tests | resume / kordrun:test-writer / runtime a39ceb39605385e8d [records/000084.json](../records/000084.json) · [agents/035-check-runner-s5-package-prompt.md](../agents/035-check-runner-s5-package-prompt.md) |
+| 2026-12-09T12:10:37.637Z | result | D036 | completed [records/000085.json](../records/000085.json) · [agents/036-check-runner-s5-package-result.md](../agents/036-check-runner-s5-package-result.md) |
+| 2026-12-09T12:11:05.198Z | outcome | — | task / completed [records/000086.json](../records/000086.json) · [outcomes/003.md](../outcomes/003.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

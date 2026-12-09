@@ -1,0 +1,10 @@
+{
+  "before_fingerprint": "016f597f78debc23e8492116bfdb77ee71c8579371ccff338e045457d0e25106",
+  "after_fingerprint": "20e82f5358290460d599dcff55f497db4e0da73675b8f0ad96bac2e2c94b323d",
+  "unchanged": false,
+  "added": [],
+  "removed": [],
+  "changed": [
+    ".github/workflows/workflow-tools.yml"
+  ]
+}

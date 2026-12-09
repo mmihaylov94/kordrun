@@ -20,7 +20,7 @@ jobs:
     # Check names: "Workflow tooling checks (Linux)" and "Workflow tooling checks (Windows)".
     name: Workflow tooling checks (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

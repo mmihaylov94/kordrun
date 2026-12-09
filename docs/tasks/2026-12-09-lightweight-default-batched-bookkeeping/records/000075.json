@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 75,
+  "recorded_at": "2026-12-09T12:05:26.688Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D032",
+    "worker_id": "W-impl-b",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a68c3a960cf1fc832",
+    "profile": null,
+    "phase": "ci-timeout",
+    "group": "G15",
+    "dependencies": [],
+    "ownership": [
+      ".github/workflows/workflow-tools.yml"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/032-impl-b-ci-timeout-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/032-impl-b-ci-timeout-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "2ee6260db175cb8f8990277e0c4e416eec24738aed33b2ed1a2382730afe9e0b"
+  }
+}

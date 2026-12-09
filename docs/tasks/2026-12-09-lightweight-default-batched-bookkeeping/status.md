@@ -1,19 +1,19 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-09T11:47:27.945Z.
+Recorded through: 2026-12-09T12:11:05.198Z.
 
-Stage: verify-4
+Stage: verify-5
 
-Next: Dispatch the Windows check runner and the targeted reviewer on snapshot 4, then commit, push and wait for both required checks on the new head.
+Next: Dispatch the scoped check runner and the targeted reviewer on snapshot 5, then commit, push and wait for both required checks.
 
-Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
+Final outcome (task, reported completed): [outcomes/003.md](outcomes/003.md). This is not a delivery or acceptance gate.
 
-D028 and D029 joined plus coordinator doc lines (AUDIT.md, WORKFLOW.md shell label). Snapshot 4 frozen: evidence/007-content-manifest.json, delta evidence/007-manifest-delta.json, fingerprint 016f597f. WSL Ubuntu reproduction and npm run check exit 0 on identical content: evidence/006-wsl-linux-reproduction.md.
+D032 joined: CI job timeout 15 -&gt; 30 minutes. Snapshot 5 frozen: evidence/009-content-manifest.json, delta evidence/009-manifest-delta.json, fingerprint 20e82f53.
 
 Recorded open items:
-- Windows npm run check on snapshot 4 (D030)
-- Targeted review of the CI fix (D031)
+- Scoped check on snapshot 5 (D033)
+- Targeted review of the timeout change (D034)
 - New head: required Linux and Windows checks
 - Mark ready only after the final head passes (kordrun:ci)
 - Live Dayflow pilot of the lightweight route, verify run and ci wait (token and elapsed-time savings unmeasured)
