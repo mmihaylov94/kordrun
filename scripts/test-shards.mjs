@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+// Static Windows CI shards for the Kordrun test list (follow-up F001 F7).
+//
+// The hosted Windows job ran every test file in one `npm run check` (about 18 minutes; Linux about 5). The Windows
+// tests now run as parallel shard jobs with this fixed, balanced assignment, and a final job named
+// "Workflow tooling checks (Windows)" passes only when every shard succeeded and their result files cover package.json's
+// test list exactly once. `npm test` and `npm run check` still run every file locally.
+//
+// Commands (exit 0 on success, 1 on a failed check or failed tests, 2 on invalid usage):
+//   node scripts/test-shards.mjs check                          package.json's list and the assignment agree exactly
+//   node scripts/test-shards.mjs list <shard>                   the files of one shard, one per line
+//   npm run test:shard -- <shard> --result <file>               validate (when assigned) and run the shard's files with
+//                                                               node --test, then write the shard result file (npm is
+//                                                               required: tests/package.test.mjs needs npm_execpath)
+//   node scripts/test-shards.mjs mark-packaging --result <file> record that this shard's packaging steps succeeded
+//   node scripts/test-shards.mjs aggregate --dir <dir>          verify the downloaded result files of every shard
+//
+// Weights are the measured Windows per-file sums of top-level test durations in seconds from hosted run 48299003164
+// (head 16fdc9a; docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping/follow-ups/F001/evidence/
+// 001-ci-baseline-timings.md). Two are estimates: tests/kordrun-repair.test.mjs (no matched titles in that log) and
+// tests/verify-run-race.test.mjs (new). Tests inside one file run sequentially, so a shard's wall time is at least its
+// longest file; node --test runs about three files at a time on a 4-vCPU runner, so it is also about sum / 3.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const RESULT_KIND = 'kordrun-test-shard-result';
+
+// [file, weight in seconds]; `estimated` marks a weight that was not measured.
+export const SHARDS = Object.freeze([
+  { id: 1, validate: false, packaging: false, files: [
+    ['tests/package.test.mjs', 11.5], ['tests/plugin.test.mjs', 28.5], ['tests/config-runtime.test.mjs', 376.8],
+    ['tests/delivery-context.test.mjs', 59.4], ['tests/legacy-capture.test.mjs', 23.1], ['tests/plugin-replace.test.mjs', 4.8],
+    ['tests/collector-version.test.mjs', 2.4], ['tests/collector-upgrade.test.mjs', 32.2], ['tests/kordrun-repair.test.mjs', 120, 'estimated'],
+    ['tests/kordrun-stall.test.mjs', 12.3], ['tests/progress-classifier.test.mjs', 0.1], ['tests/progress-runtime.test.mjs', 57.2],
+    ['tests/route-record.test.mjs', 48.8],
+  ] },
+  { id: 2, validate: false, packaging: false, files: [
+    ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],
+    ['tests/config-json.test.mjs', 0], ['tests/config-loader.test.mjs', 10], ['tests/config-contract.test.mjs', 0.2],
+    ['tests/command-render.test.mjs', 0], ['tests/shell-probe.test.mjs', 0], ['tests/legacy-cli.test.mjs', 51.7],
+    ['tests/override-runtime.test.mjs', 318.9], ['tests/dayflow-live.test.mjs', 0], ['tests/kordrun-cli.test.mjs', 56.8],
+    ['tests/kordrun-collector-ownership.test.mjs', 22.5], ['tests/permissions-settings.test.mjs', 14.3], ['tests/config-v2.test.mjs', 0.5],
+    ['tests/device-scope.test.mjs', 28.3], ['tests/verify-run-race.test.mjs', 30, 'estimated'], ['tests/bookkeeping-replay.test.mjs', 128.8],
+  ] },
+  { id: 3, validate: false, packaging: false, files: [
+    ['tools/workflow/workflow.test.mjs', 54], ['tests/ci-readiness.test.mjs', 141.8], ['tests/profile-record.test.mjs', 278.1],
+    ['tests/validator-profiles.test.mjs', 1.9], ['tests/ci-inventory.test.mjs', 26.6], ['tests/machine-local.test.mjs', 21.5],
+    ['tests/dayflow-equality.test.mjs', 0.5], ['tests/historical-resume.test.mjs', 9.4], ['tests/plugin-install.test.mjs', 11.6],
+    ['tests/kordrun-recovery.test.mjs', 28.9], ['tests/kordrun-permissions.test.mjs', 57.9], ['tests/verification-dayflow-shape.test.mjs', 34.5],
+    ['tests/ci-wait.test.mjs', 110.5],
+  ] },
+  // The lightest critical path (longest file 210.5 s): it also runs the validator and both packaging steps.
+  { id: 4, validate: true, packaging: true, files: [
+    ['tests/verification.test.mjs', 56], ['tests/dispatch-profile.test.mjs', 149.5], ['tests/profile-report.test.mjs', 126.5],
+    ['tests/rename-compat.test.mjs', 20.8], ['tests/release.test.mjs', 24.8], ['tests/tar-reader.test.mjs', 4.1],
+    ['tests/compat.test.mjs', 0.1], ['tests/collector-marker.test.mjs', 0.1], ['tests/kordrun-plugin-only.test.mjs', 11.3],
+    ['tests/kordrun-guard.test.mjs', 28.8], ['tests/permission-profile.test.mjs', 1.7], ['tests/verification-route.test.mjs', 98.1],
+    ['tests/batch-record.test.mjs', 44.7], ['tests/verify-run.test.mjs', 210.5],
+  ] },
+].map(shard => Object.freeze({ ...shard, files: Object.freeze(shard.files.map(item => Object.freeze(item))) })));
+
+const fail = message => Object.assign(new Error(message), { exitCode: 1 });
+const usage = message => Object.assign(new Error(message), { exitCode: 2 });
+const shardFiles = shard => shard.files.map(([file]) => file);
+
+/** The test files of package.json's `test` script, which must be exactly `node --test <files>`. */
+export function packageTestFiles(root = ROOT) {
+  const script = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.test;
+  if (typeof script !== 'string') throw fail('package.json has no test script.');
+  const tokens = script.trim().split(/\s+/);
+  if (tokens[0] !== 'node' || tokens[1] !== '--test' || tokens.length < 3) throw fail('package.json\'s test script must be exactly "node --test <test files>".');
+  const files = tokens.slice(2);
+  const bad = files.filter(file => !/^(?:tests|tools\/workflow)\/[A-Za-z0-9._-]+\.test\.mjs$/.test(file));
+  if (bad.length) throw fail('package.json\'s test script names something other than a test file: ' + bad.join(', '));
+  return files;
+}
+
+/** Problems between package.json's list and the shard assignment (empty when they agree exactly). */
+export function assignmentProblems(root = ROOT) {
+  const listed = packageTestFiles(root), problems = [];
+  const counts = new Map();
+  for (const shard of SHARDS) for (const file of shardFiles(shard)) counts.set(file, (counts.get(file) ?? 0) + 1);
+  const seen = new Set();
+  for (const file of listed) {
+    if (seen.has(file)) problems.push('package.json lists ' + file + ' twice');
+    seen.add(file);
+    if (!counts.has(file)) problems.push(file + ' is in package.json but in no shard; add it to scripts/test-shards.mjs');
+    if (!existsSync(join(root, file))) problems.push(file + ' is listed but does not exist');
+  }
+  for (const [file, count] of counts) {
+    if (count > 1) problems.push(file + ' is assigned to ' + count + ' shards');
+    if (!seen.has(file)) problems.push(file + ' is in a shard but not in package.json\'s test list');
+  }
+  if (SHARDS.filter(shard => shard.validate).length !== 1) problems.push('exactly one shard must run the validator');
+  if (SHARDS.filter(shard => shard.packaging).length !== 1) problems.push('exactly one shard must run the packaging steps');
+  SHARDS.forEach((shard, index) => { if (shard.id !== index + 1) problems.push('shard IDs must be 1..' + SHARDS.length + ' in order'); });
+  return problems;
+}
+
+/** Expected shard sums and lower-bound wall times (seconds) from the recorded weights. */
+export function expectedTimes() {
+  return SHARDS.map(shard => {
+    const sum = shard.files.reduce((total, [, weight]) => total + weight, 0);
+    const longest = shard.files.reduce((best, item) => (item[1] > best[1] ? item : best));
+    return { shard: shard.id, files: shard.files.length, sum_s: Math.round(sum * 10) / 10, longest_file: longest[0], longest_s: longest[1],
+      estimated_wall_s: Math.round(Math.max(longest[1], sum / 3)), estimated: shard.files.filter(item => item[2]).map(([file]) => file) };
+  });
+}
+
+function shardById(value) {
+  const shard = SHARDS.find(item => String(item.id) === String(value));
+  if (!shard) throw usage('Unknown shard ' + JSON.stringify(value) + '; use 1..' + SHARDS.length + '.');
+  return shard;
+}
+function option(args, name) {
+  const index = args.indexOf(name);
+  if (index < 0 || !args[index + 1] || args[index + 1].startsWith('--')) throw usage(name + ' <path> is required.');
+  return args[index + 1];
+}
+const readJson = path => JSON.parse(readFileSync(path, 'utf8').replace(/^﻿/, ''));
+const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n', 'utf8');
+
+/** TAP trailer counts (`# tests N`, `# pass N`, ...) written by node --test's tap reporter. */
+export function tapCounts(text) {
+  const counts = {};
+  for (const key of ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) {
+    const matches = [...String(text).matchAll(new RegExp('^# ' + key + ' (\\d+)$', 'gm'))];
+    counts[key] = matches.length ? Number(matches.at(-1)[1]) : null;
+  }
+  return counts;
+}
+
+function runShard(shard, resultPath) {
+  const result = { schema_version: 1, kind: RESULT_KIND, shard: shard.id, shards: SHARDS.length, files: shardFiles(shard),
+    validate: shard.validate ? 'failed' : 'not-assigned', tests: null, exit_code: null, packaging: shard.packaging ? 'pending' : 'not-assigned',
+    platform: process.platform, node: process.version };
+  writeJson(resultPath, result);
+  if (shard.validate) {
+    const validated = spawnSync(process.execPath, [join(ROOT, 'tools', 'workflow', 'validate.mjs')], { cwd: ROOT, stdio: 'inherit' });
+    result.validate = validated.status === 0 ? 'passed' : 'failed';
+  }
+  const scratch = mkdtempSync(join(tmpdir(), 'kordrun-shard-'));
+  const tap = join(scratch, 'shard.tap');
+  try {
+    const ran = spawnSync(process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout',
+      '--test-reporter=tap', '--test-reporter-destination=' + tap, ...result.files], { cwd: ROOT, stdio: 'inherit' });
+    result.exit_code = ran.status ?? (ran.signal ? 128 : 1);
+    result.tests = tapCounts(existsSync(tap) ? readFileSync(tap, 'utf8') : '');
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  writeJson(resultPath, result);
+  console.log('Shard ' + shard.id + ' of ' + SHARDS.length + ': ' + JSON.stringify({ validate: result.validate, exit_code: result.exit_code, tests: result.tests }));
+  if (result.validate === 'failed') return 1;
+  return result.exit_code === 0 ? 0 : 1;
+}
+
+function resultFiles(dir) {
+  const out = [];
+  const walk = (folder, depth) => {
+    for (const name of readdirSync(folder)) {
+      const path = join(folder, name), stat = statSync(path);
+      if (stat.isDirectory() && depth < 2) walk(path, depth + 1);
+      else if (stat.isFile() && name.endsWith('.json')) out.push(path);
+    }
+  };
+  walk(dir, 0);
+  return out.sort();
+}
+
+/** Problems with the downloaded shard results (empty when every shard passed and coverage is exact). */
+export function aggregateProblems(dir, root = ROOT) {
+  const problems = [...assignmentProblems(root)];
+  const listed = packageTestFiles(root);
+  const byShard = new Map();
+  for (const path of resultFiles(dir)) {
+    let value;
+    try { value = readJson(path); } catch { problems.push('unreadable result file ' + path); continue; }
+    if (value?.kind !== RESULT_KIND || value.schema_version !== 1) { problems.push('not a shard result: ' + path); continue; }
+    if (byShard.has(value.shard)) problems.push('shard ' + value.shard + ' reported more than once');
+    byShard.set(value.shard, value);
+  }
+  const covered = [];
+  for (const shard of SHARDS) {
+    const result = byShard.get(shard.id);
+    const label = 'shard ' + shard.id + ' of ' + SHARDS.length;
+    if (!result) { problems.push(label + ': no result (failed, cancelled, skipped or missing)'); continue; }
+    if (result.shards !== SHARDS.length) problems.push(label + ': ran with a different shard count (' + result.shards + ')');
+    if (result.platform !== 'win32') problems.push(label + ': ran on ' + result.platform + ', not Windows');
+    const expected = shardFiles(shard);
+    if (!Array.isArray(result.files) || JSON.stringify([...result.files].sort()) !== JSON.stringify([...expected].sort())) problems.push(label + ': its file list differs from the assignment');
+    if (Array.isArray(result.files)) covered.push(...result.files);
+    if (result.exit_code !== 0) problems.push(label + ': node --test exited ' + result.exit_code);
+    const tests = result.tests ?? {};
+    if (!(tests.tests > 0) || !(tests.pass > 0)) problems.push(label + ': no passing tests were counted');
+    if (tests.fail !== 0) problems.push(label + ': ' + tests.fail + ' failed tests');
+    if (tests.cancelled !== 0) problems.push(label + ': ' + tests.cancelled + ' cancelled tests');
+    if (result.validate !== (shard.validate ? 'passed' : 'not-assigned')) problems.push(label + ': validator ' + result.validate);
+    if (result.packaging !== (shard.packaging ? 'done' : 'not-assigned')) problems.push(label + ': packaging ' + result.packaging);
+  }
+  for (const id of byShard.keys()) if (!SHARDS.some(shard => shard.id === id)) problems.push('unknown shard ' + id + ' reported');
+  const counts = new Map();
+  for (const file of covered) counts.set(file, (counts.get(file) ?? 0) + 1);
+  for (const file of listed) if (counts.get(file) !== 1) problems.push(file + ' was run by ' + (counts.get(file) ?? 0) + ' shards (expected exactly 1)');
+  for (const file of counts.keys()) if (!listed.includes(file)) problems.push(file + ' was run but is not in package.json\'s test list');
+  return problems;
+}
+
+export function main(args = process.argv.slice(2)) {
+  const [command, ...rest] = args;
+  if (command === 'check') {
+    const problems = assignmentProblems();
+    if (problems.length) throw fail('The Windows shard assignment does not match package.json:\n- ' + problems.join('\n- '));
+    console.log('Windows shard assignment covers package.json\'s ' + packageTestFiles().length + ' test files exactly once.');
+    for (const item of expectedTimes()) {
+      console.log('  shard ' + item.shard + ': ' + item.files + ' files, sum ' + item.sum_s + ' s, longest ' + item.longest_file + ' ' + item.longest_s +
+        ' s, estimated wall about ' + item.estimated_wall_s + ' s' + (item.estimated.length ? ' (estimated weights: ' + item.estimated.join(', ') + ')' : ''));
+    }
+    return 0;
+  }
+  if (command === 'list') { console.log(shardFiles(shardById(rest[0])).join('\n')); return 0; }
+  if (command === 'run') {
+    // tests/package.test.mjs requires npm's environment (npm_execpath), so shards run through `npm run test:shard`.
+    if (!process.env.npm_execpath) throw usage('Run shards through npm: npm run test:shard -- <shard> --result <file>');
+    const problems = assignmentProblems();
+    if (problems.length) throw fail('The Windows shard assignment does not match package.json:\n- ' + problems.join('\n- '));
+    return runShard(shardById(rest[0]), resolve(option(rest, '--result')));
+  }
+  if (command === 'mark-packaging') {
+    const path = resolve(option(rest, '--result')), result = readJson(path);
+    if (result.kind !== RESULT_KIND || result.packaging !== 'pending') throw fail('This shard result has no pending packaging step.');
+    result.packaging = 'done';
+    writeJson(path, result);
+    return 0;
+  }
+  if (command === 'aggregate') {
+    const problems = aggregateProblems(resolve(option(rest, '--dir')));
+    if (problems.length) throw fail('Windows shards are incomplete or failed:\n- ' + problems.join('\n- '));
+    console.log('All ' + SHARDS.length + ' Windows shards passed and covered package.json\'s ' + packageTestFiles().length + ' test files exactly once.');
+    return 0;
+  }
+  throw usage('Usage: node scripts/test-shards.mjs check | list <shard> | run <shard> --result <file> | mark-packaging --result <file> | aggregate --dir <dir>');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { process.exitCode = main(); } catch (error) { console.error(error.message); process.exitCode = error.exitCode ?? 1; }
+}

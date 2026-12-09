@@ -6,8 +6,8 @@
 // Nothing here builds a shell string from request text: the line is the runtime's own rendering of committed argv.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, statSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 
 const DEFAULT_TAIL = 64 * 1024;
 const KILL_GRACE_MS = 10_000;
@@ -21,8 +21,10 @@ export const GH_TIMEOUT_EXIT = 124;
  * An executable candidate: a regular file, following symbolic links (D028: Ubuntu's /bin/sh is a link to dash and pwsh is
  * usually /usr/bin/pwsh, a link into its install directory). Following links weakens nothing: the candidates are fixed
  * system locations or PATH entries, spawn follows the link anyway, and a dangling link or a link to a directory is still
- * refused. The lstat result is kept as a fallback for Windows reparse points that stat cannot open (for example app
- * execution aliases), so nothing accepted before is refused now.
+ * refused. The lstat check (the only check before D028) is kept as a fallback so that nothing accepted before is refused
+ * now. F5, observed on Windows 11 with Node 26.13.1: an app execution alias under %LOCALAPPDATA%\Microsoft\WindowsApps
+ * fails stat with EACCES and lstat reports it as a symbolic link (isFile() false), so such aliases are not accepted, as
+ * before D028; the fallback does not change that.
  */
 const isFile = path => {
   try { if (statSync(path).isFile()) return true; } catch { /* dangling link or unreadable: try lstat */ }
@@ -30,13 +32,23 @@ const isFile = path => {
 };
 const lower = value => String(value ?? '').toLowerCase();
 
-/** PATH lookup of a file name; `skip(dir)` excludes directories (for example the WSL launcher locations). */
+/**
+ * PATH lookup of a file name; `skip(dir)` excludes directories (for example the WSL launcher locations).
+ * F6: entries that are not absolute (empty, `.`, `bin`, `C:tools`) are skipped, so the lookup never depends on the
+ * working directory. F4: `skip` also applies to the directory of the candidate's resolved target, so a link placed in
+ * another PATH directory that points into an excluded one (System32\bash.exe, a WindowsApps launcher) is skipped too.
+ * A candidate whose target cannot be resolved is judged by its PATH directory alone, as before.
+ */
 function findOnPath(name, env, skip = () => false) {
   const path = env.PATH ?? env.Path ?? env.path ?? '';
   for (const dir of String(path).split(delimiter)) {
-    if (!dir || skip(dir)) continue;
+    if (!dir || !isAbsolute(dir) || skip(dir)) continue;
     const candidate = join(dir, name);
-    if (isFile(candidate)) return candidate;
+    if (!isFile(candidate)) continue;
+    let target = null;
+    try { target = realpathSync(candidate); } catch { /* unresolvable: the PATH directory decides */ }
+    if (target !== null && skip(dirname(target))) continue;
+    return candidate;
   }
   return null;
 }
@@ -188,18 +200,22 @@ function windowsProcessTable(env) {
  * M1: whether a recorded process, or with `tree` a command started by it, is still running. Without `tree`: a plain PID
  * check. With `tree`: on Linux the process group (runLine starts commands detached, so the shell's PID is the group ID);
  * on Windows the shell itself, or any process it started that was created at or after `sinceMs` (less 2 s), because a
- * hard kill of the runtime ends the shell (Node's job object) while the command it started keeps running. A failed process
- * listing counts as not running. A reused process ID can make the answer conservative.
+ * hard kill of the runtime ends the shell (Node's job object) while the command it started keeps running. F3: when that
+ * process listing fails or is unavailable the answer is the string 'unknown' (not provably stopped), never false; verify
+ * run then refuses with run-status-unknown. `listProcesses(env)` is injectable (tests force a failure by returning null).
+ * A reused process ID can make the answer conservative.
+ * Returns true, false or (tree on Windows only) 'unknown'.
  */
-export function processAlive(pid, { tree = false, sinceMs = null, platform = process.platform, env = process.env } = {}) {
+export function processAlive(pid, { tree = false, sinceMs = null, platform = process.platform, env = process.env, listProcesses = windowsProcessTable } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   if (pidAlive(pid)) return true;
   if (!tree) return false;
   if (platform !== 'win32') {
     try { process.kill(-pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
   }
-  const table = windowsProcessTable(env);
-  if (!table) return false;
+  let table;
+  try { table = listProcesses(env); } catch { table = null; }
+  if (!Array.isArray(table)) return 'unknown';
   // The shell has ended, so only processes it started directly still name it as their parent (Windows keeps the parent ID
   // of an orphan); an intermediate that has also ended hides its own children, so the search is one level deep.
   const floor = Number.isFinite(sinceMs) ? sinceMs - 2000 : -Infinity;

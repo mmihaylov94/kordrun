@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 96,
+  "recorded_at": "2026-12-09T13:28:44.489Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D039",
+    "outcome": "partial",
+    "result_path": "follow-ups/F001/agents/039-impl-a-ci-ports-result-partial.md",
+    "runtime_id": "a47246cf4f36dc9d4"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/039-impl-a-ci-ports-result-partial.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "db7bae45b67538692757131910f9e79205de0930fefaaafd456717d4631fb297"
+  }
+}

@@ -277,11 +277,29 @@ and keeps `verify select` and `verify check`), 3 a precondition: `config-changed
 `failed-evidence-exists` (failed evidence for the same snapshot and inputs; fix the cause or pass `--rerun`) or
 `shell-unavailable` (pwsh or powershell.exe; /bin/sh or Git Bash outside System32; nothing ran) or
 `run-in-progress` (`state.json` of an interrupted run records a child process that is still alive; nothing ran;
-retry after it ends). When the runtime receives SIGINT, SIGTERM or SIGHUP, or exits, it kills the running
+retry after it ends) or `run-status-unknown` (Windows only: the process listing needed to tell whether that
+command is still running failed, so it is not provably stopped; details `run_dir`, `command_id`, `runner_alive`,
+`command_status: "unknown"`; nothing ran). The listing is Windows PowerShell's `Get-CimInstance Win32_Process`;
+while it keeps failing, every verify run for that task stays refused, including calls with other inputs (the check
+comes before interrupted runs are abandoned). There is no override: recovery is to restore that process listing
+(for example a policy that blocks Windows PowerShell or CIM), after making sure the recorded command has ended.
+Admission is serialized per task: an exclusively created `evidence/verify-run.lock` (holder PID, token and
+acquisition time) covers the completed-evidence recheck, the active-run and run-status checks, the scan of
+interrupted runs and the claim of a new or resumed run, and is removed before the first command starts; commands
+never run under it. A call that finds a live holder polls for up to 60 s and then exits 3 `run-in-progress` with
+details `admission: true`, `holder_pid` and `waited_ms`, writing nothing. A lock whose holder has ended (or that is
+our own PID's, older than 10 minutes, or empty or unreadable for 5 s) is recovered: recoverers are serialized by an
+exclusively created `evidence/verify-run.lock.break`; under it the lock is read again and set aside and removed only
+when it is still the lock judged stale (same token), and acquisition is then retried by exclusive creation. A break
+file left by an ended recoverer is removed by the same rule (30 s age limit). Known limit: two calls that judge the
+same leftover break file stale at the same moment can both proceed; that needs a recoverer that died inside its few
+file operations plus concurrent calls. Shell lookup searches only absolute
+PATH entries, and on Windows skips a bash.exe in System32 or WindowsApps also when it is reached through a link or
+junction from another PATH directory. When the runtime receives SIGINT, SIGTERM or SIGHUP, or exits, it kills the running
 command's process tree; a hard kill (SIGKILL, or closing the console on Windows) bypasses that and can leave the
 command running as an orphan until it ends, which the `run-in-progress` check guards against (it checks the
 recorded runner and command PIDs; on Linux the command's process group, on Windows the processes the dead shell
-started directly, found by a process listing; if that listing fails the command counts as not running). A signal
+started directly, found by a process listing; if that listing fails the result is `run-status-unknown`). A signal
 received while a command runs kills its tree and ends the runtime with 128 + the signal number (SIGINT 130, SIGTERM
 143, SIGHUP 129, SIGBREAK 149 on Windows), with no JSON output and no evidence file; a retry with the same inputs
 resumes the run. It executes only

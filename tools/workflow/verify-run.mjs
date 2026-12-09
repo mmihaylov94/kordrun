@@ -229,20 +229,25 @@ function abandonedEarlier(deps, taskPath, names) {
  * (run-in-progress) and runs nothing. A reused process ID can make this conservative; it never lets two runs overlap.
  * R1: a run that an earlier call abandoned is never checked again. That call found nothing running there, and an abandoned
  * run is never resumed (scanRuns), so its recorded PIDs can only belong to unrelated processes by now.
+ * F3: a command whose status is 'unknown' (the Windows process listing failed) is not provably stopped. Without a run that
+ * is provably alive, the result is { unknown: true, ... } and verify run refuses with run-status-unknown.
  */
 function runInProgress(deps, taskPath, names, ownPid) {
   const alive = deps.processAlive ?? defaultAlive;
   const present = new Set(names);
   const earlier = abandonedEarlier(deps, taskPath, names);
+  let uncertain = null;
   for (const name of names.filter(item => /^[0-9]{3,6}-run$/.test(item))) {
     if (present.has(name.replace(/-run$/, '-verification.json')) || earlier.has('evidence/' + name)) continue;
     const active = readState(deps, taskPath, 'evidence/' + name)?.active;
     if (!isObject(active)) continue;
-    const runner = active.runner_pid !== ownPid && alive(active.runner_pid);
-    const child = active.child_pid !== null && alive(active.child_pid, { tree: true, sinceMs: Date.parse(active.started_at) });
+    const runner = active.runner_pid !== ownPid && alive(active.runner_pid) === true;
+    const status = active.child_pid === null || active.child_pid === undefined ? false : alive(active.child_pid, { tree: true, sinceMs: Date.parse(active.started_at) });
+    const child = status === true;
     if (runner || child) return { run_dir: 'evidence/' + name, command_id: active.command_id ?? null, runner_alive: runner, command_alive: child };
+    if (status === 'unknown' && !uncertain) uncertain = { unknown: true, run_dir: 'evidence/' + name, command_id: active.command_id ?? null, runner_alive: false, command_status: 'unknown' };
   }
-  return null;
+  return uncertain;
 }
 
 /**
@@ -284,6 +289,132 @@ function allocate(deps, taskPath, names) {
     }
   }
   throw new Error('could not allocate a verification run directory');
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Admission lock (F001 F1). One exclusive file, evidence/verify-run.lock, holds {pid, token, acquired_at} while one call
+// runs the completed-evidence recheck, the active-run and run-status-unknown checks, scanRuns and the claim of a new or
+// interrupted run. It is removed before the first command starts and on every return or throw inside admission; commands
+// never run under it. A second call waits (polling) while the holder is alive and then refuses run-in-progress.
+
+const LOCK_REL = 'evidence/verify-run.lock';
+const LOCK_KIND = 'kordrun-verify-run-admission-lock';
+const LOCK_WAIT_MS = 60_000;
+const LOCK_POLL_MS = 100;
+/** An unreadable, empty or malformed lock seen continuously this long is stale (its writer died between create and write). */
+const LOCK_INVALID_STALE_MS = 5_000;
+/** Admission never takes this long; an older lock is stale even when its PID now belongs to another process. */
+const LOCK_MAX_AGE_MS = 10 * 60_000;
+/** Serializes the recovery of a stale lock (breakStaleLock); held for a few file operations only. */
+const BREAK_REL = LOCK_REL + '.break';
+const BREAK_KIND = 'kordrun-verify-run-admission-lock-break';
+const BREAK_MAX_AGE_MS = 30_000;
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+/** A marker file's parsed content, null when it does not exist, or 'invalid' (empty, unreadable or not of `kind`). */
+function readMarker(deps, taskPath, rel, kind) {
+  if (!deps.taskFileExists(taskPath, rel)) return null;
+  try {
+    const marker = readJson(deps, taskPath, rel, 4096);
+    return marker?.kind === kind && Number.isSafeInteger(marker.pid) && typeof marker.token === 'string' && Number.isFinite(marker.acquired_ms) ? marker : 'invalid';
+  } catch { return deps.taskFileExists(taskPath, rel) ? 'invalid' : null; }
+}
+const readLock = (deps, taskPath) => readMarker(deps, taskPath, LOCK_REL, LOCK_KIND);
+/** A marker that no live process holds: a dead or reused holder PID, our own PID (a predecessor's), or older than maxAgeMs. */
+function markerStale(deps, marker, ownPid, maxAgeMs) {
+  const alive = deps.processAlive ?? defaultAlive;
+  return marker.pid === ownPid || alive(marker.pid) !== true || Date.now() - marker.acquired_ms > maxAgeMs;
+}
+const lockStale = (deps, lock, ownPid) => markerStale(deps, lock, ownPid, LOCK_MAX_AGE_MS);
+/** Whether an 'invalid' marker has now been seen continuously for LOCK_INVALID_STALE_MS (first-seen times kept in `seen`). */
+function invalidLongEnough(seen, rel) {
+  seen[rel] ??= Date.now();
+  return Date.now() - seen[rel] >= LOCK_INVALID_STALE_MS;
+}
+const marker = (kind, pid, token) => { const ms = Date.now(); return json({ schema_version: 1, kind, pid, token, acquired_ms: ms, acquired_at: iso(ms) }); };
+
+/**
+ * Recover the stale lock that was judged stale (`judged`: its content, or 'invalid'). Recoverers are serialized by an
+ * exclusively created evidence/verify-run.lock.break. Under it the lock is read again and moved aside (then deleted) only
+ * when it is still the very lock judged stale: the same token, or still invalid. While a stale lock exists nobody can
+ * create a new one, its dead holder cannot release it, and no other recoverer can move it, so the moved file is always
+ * the one judged stale. The caller then retries acquisition by exclusive creation. Returns true when the caller should
+ * retry at once, false when it should poll (another recoverer holds the break file).
+ * A break file whose holder ended (dead PID, older than BREAK_MAX_AGE_MS, or invalid for 5 s) is removed after reading it
+ * again (same token, or still invalid). Remaining limit: if two calls judge the same break file stale at once, the second
+ * removal can hit a break file the first has just created; that needs a process that died inside the break section,
+ * which lasts a few file operations.
+ */
+function breakStaleLock(deps, taskPath, ownPid, judged, seen) {
+  const token = ownPid + '-break-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  try { deps.createTaskFile(taskPath, BREAK_REL, marker(BREAK_KIND, ownPid, token)); } catch (error) {
+    if (error?.code !== 'EEXIST') return false;
+    const other = readMarker(deps, taskPath, BREAK_REL, BREAK_KIND);
+    if (other === null) { delete seen[BREAK_REL]; return true; }
+    const stale = other === 'invalid' ? invalidLongEnough(seen, BREAK_REL) : (delete seen[BREAK_REL], markerStale(deps, other, ownPid, BREAK_MAX_AGE_MS));
+    if (!stale) return false;
+    const again = readMarker(deps, taskPath, BREAK_REL, BREAK_KIND);
+    if (other === 'invalid' ? again === 'invalid' : again !== null && again !== 'invalid' && again.token === other.token) {
+      try { deps.removeTaskFile(taskPath, BREAK_REL); } catch { /* busy: polled again */ }
+    }
+    delete seen[BREAK_REL];
+    return false;
+  }
+  try {
+    const current = readLock(deps, taskPath);
+    const same = current !== null && (judged === 'invalid' ? current === 'invalid' : current !== 'invalid' && current.token === judged.token);
+    if (same) {
+      const aside = LOCK_REL + '.stale-' + ownPid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      deps.moveTaskFile(taskPath, LOCK_REL, aside);
+      try { deps.removeTaskFile(taskPath, aside); } catch { /* left behind under its unique name; never read again */ }
+    }
+    return true;
+  } catch { return false; } finally {
+    const mine = readMarker(deps, taskPath, BREAK_REL, BREAK_KIND);
+    if (mine !== null && mine !== 'invalid' && mine.token === token) { try { deps.removeTaskFile(taskPath, BREAK_REL); } catch { /* recovered later by the same rule */ } }
+  }
+}
+/**
+ * Acquire the admission lock. Returns { token } or { refused: { admission, holder_pid, waited_ms } } when a live holder kept
+ * it for the whole wait (deps.admissionWaitMs, default 60 s; deps.admissionPollMs, default 100 ms).
+ */
+async function acquireAdmission(deps, taskPath, ownPid) {
+  const waitMs = deps.admissionWaitMs ?? LOCK_WAIT_MS, pollMs = deps.admissionPollMs ?? LOCK_POLL_MS;
+  const started = Date.now();
+  const token = ownPid + '-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  const seen = {};
+  let holder = null;
+  for (;;) {
+    try {
+      deps.createTaskFile(taskPath, LOCK_REL, marker(LOCK_KIND, ownPid, token));
+      return { token };
+    } catch (error) { if (error?.code !== 'EEXIST') throw error; }
+    const lock = readLock(deps, taskPath);
+    if (lock === null) { delete seen[LOCK_REL]; continue; }
+    let stale;
+    if (lock === 'invalid') stale = invalidLongEnough(seen, LOCK_REL);
+    else { delete seen[LOCK_REL]; holder = lock.pid; stale = lockStale(deps, lock, ownPid); }
+    if (stale && breakStaleLock(deps, taskPath, ownPid, lock, seen)) { delete seen[LOCK_REL]; continue; }
+    if (Date.now() - started >= waitMs) return { refused: { admission: true, holder_pid: holder, waited_ms: Date.now() - started } };
+    await sleep(pollMs);
+  }
+}
+/** True while the lock file is still ours (a defensive check before the claim; recovery only moves a lock judged stale). */
+const ownsAdmission = (deps, taskPath, token) => { const lock = readLock(deps, taskPath); return lock !== null && lock !== 'invalid' && lock.token === token; };
+/** Remove the lock if it is still ours. */
+function releaseAdmission(deps, taskPath, token) {
+  if (!ownsAdmission(deps, taskPath, token)) return;
+  try { deps.removeTaskFile(taskPath, LOCK_REL); } catch { /* a later call recovers it once this process has ended */ }
+}
+
+/** Completed evidence for the content fingerprint, listed afresh under the lock (a call that finished meanwhile counts). */
+function completedEvidence(deps, taskPath, fingerprint, known) {
+  const found = new Set(known);
+  for (const name of deps.listTaskDir(taskPath, 'evidence')) {
+    if (!/^[0-9]{3,6}-verification\.json$/.test(name) || found.has('evidence/' + name)) continue;
+    try { if (readJson(deps, taskPath, 'evidence/' + name, 2 * 1024 * 1024)?.content?.fingerprint === fingerprint) found.add('evidence/' + name); } catch { /* not evidence */ }
+  }
+  return [...found].sort();
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -351,66 +482,103 @@ export async function verifyRunMain(args, deps) {
   const warnings = plan.warnings.filter(item => !item.startsWith('existing-evidence-for-snapshot:'));
   const runOrder = plan.run.map(item => item.command_id);
 
-  // already-verified: completed evidence for the same snapshot and inputs.
-  for (const rel of [...plan.existing].reverse()) {
-    let evidence;
-    try { evidence = readJson(deps, taskPath, rel, 2 * 1024 * 1024); } catch { continue; }
-    if (!isV2Family(evidence) || evidence.shell !== shell || !isDeepStrictEqual(evidence.configuration, plan.reference) ||
-        !isDeepStrictEqual(evidence.decisions, plan.decisions) || !isDeepStrictEqual(evidence.prior, plan.template.prior) ||
-        !isDeepStrictEqual(evidence.execution_context, plan.context) || ANNOTATION_KEYS.some(key => !isDeepStrictEqual(evidence[key], parts[key]))) continue;
-    const checked = await checkEvidence(taskPath, rel, deps, { configuration });
-    const check = checked.output;
-    if (check?.kind !== 'kordrun-verification-check' || check.status !== 'current') continue;
-    if (checked.exitCode === 0) {
-      return { output: { kind: KIND, configured: true, status: 'already-verified', evidence_path: rel, evidence_sha256: check.evidence_sha256, check: checkSummary(check),
-        commands: commandsOutput(plan.route, evidence.execution?.commands ?? [], evidence.results, evidence.reused_results), abandoned_runs: [], warnings }, exitCode: 0 };
-    }
-    if (!values.rerun) {
-      return precondition('failed-evidence-exists', rel + ' already records this snapshot and these inputs with verdict ' + check.verdict + '; fix the cause, or pass --rerun to execute again',
-        { evidence_path: rel, verdict: check.verdict, device_status: check.device_status ?? null });
-    }
-    break;
-  }
-
-  // M1: an unfinished run whose runner or active command is still alive blocks this call; nothing runs.
-  const ownPid = deps.pid ?? process.pid;
-  const busy = runInProgress(deps, taskPath, deps.listTaskDir(taskPath, 'evidence'), ownPid);
-  if (busy) {
-    return precondition('run-in-progress', busy.run_dir + ' is still running' + (busy.command_id ? ' (' + busy.command_id + ')' : '') +
-      '; wait for it to finish or stop it, then run verify run again', busy);
-  }
-
-  // Shell: resolved before anything is written; required only when something runs.
+  // Shell: resolved before anything is written; required only when something runs. Without completed evidence for this
+  // snapshot nothing can be reused, so a missing shell refuses here, before the evidence directory or the lock exists.
   const resolved = deps.resolveShell(shell);
-  if (!resolved?.ok && runOrder.length) return precondition('shell-unavailable', resolved?.message ?? 'the declared shell is not available', { shell });
+  const shellMissing = !resolved?.ok && runOrder.length > 0;
+  const shellUnavailable = () => precondition('shell-unavailable', resolved?.message ?? 'the declared shell is not available', { shell });
+  if (shellMissing && !plan.existing.length && !deps.listTaskDir(taskPath, 'evidence').some(name => /^[0-9]{3,6}-verification\.json$/.test(name))) return shellUnavailable();
   const label = resolved?.ok ? resolved.label : null;
-  const identity = {
-    fingerprint: plan.manifest.fingerprint, configuration: { record_sequence: plan.reference.record_sequence, resolution_sha256: plan.reference.resolution_sha256 },
-    decisions_sha256: sha256(canonicalJson(plan.decisions)), context_sha256: sha256(canonicalJson(plan.context)), shell, shell_executable: label,
-    platform: configuration.platform, prior: plan.template.prior, run_order: runOrder,
-  };
+  const ownPid = deps.pid ?? process.pid;
+
+  // Admission (F001 F1) under the lock: recheck, active-run checks, scan and claim. Released before any command runs.
   deps.makeTaskDir(taskPath, 'evidence');
-  const scan = scanRuns(deps, taskPath, identity);
-  let number, runDir, startedMs, done = [], status = 'recorded', state;
-  // state.json: identity, start, the runs this run abandoned (m5) and, while it runs, the active runner and command PIDs (M1).
-  const idle = { runner_pid: ownPid, child_pid: null, command_id: null, sequence: null, started_at: null };
-  const writeState = active => { state = { ...state, active }; deps.writeTaskFile(taskPath, runDir + '/state.json', json(state), { exclusive: false }); };
-  if (scan.resume) {
-    ({ number, runDir } = scan.resume);
-    done = scan.resume.done;
-    startedMs = Date.parse(scan.resume.state.started_at);
-    status = 'resumed';
-    state = { ...scan.resume.state, abandoned: [...new Set([...(scan.resume.state.abandoned ?? []), ...scan.abandoned])].sort() };
-    writeState(idle);
-  } else {
-    number = allocate(deps, taskPath, scan.names);
-    runDir = 'evidence/' + number + '-run';
-    startedMs = now();
-    deps.writeTaskFile(taskPath, 'evidence/' + number + '-content.json', json(plan.manifest));
-    state = { schema_version: 1, kind: STATE_KIND, identity, started_at: iso(startedMs), abandoned: scan.abandoned, active: idle };
-    // The run directory was created exclusively, so this call is its only writer. state.json is rewritten in place for
-    // each command; it is never created as a hard link (on Windows a rename over a hard-linked target can fail with EPERM).
-    deps.writeTaskFile(taskPath, runDir + '/state.json', json(state), { exclusive: false });
+  const admission = await acquireAdmission(deps, taskPath, ownPid);
+  if (admission.refused) {
+    return precondition('run-in-progress', 'another verify run (process ' + (admission.refused.holder_pid ?? 'unknown') + ') is admitting a run for this task; wait for it, then run verify run again',
+      admission.refused);
+  }
+  let claim;
+  try {
+    claim = await admit();
+  } finally {
+    releaseAdmission(deps, taskPath, admission.token);
+  }
+  if (claim.result) return claim.result;
+  const { number, runDir, startedMs, done, status, idle, writeState, scan } = claim;
+
+  /** Admission under the lock: returns { result } for every early return, otherwise the claim of a new or resumed run. */
+  async function admit() {
+    // already-verified: completed evidence for the same snapshot and inputs (listed afresh under the lock).
+    for (const rel of completedEvidence(deps, taskPath, plan.manifest.fingerprint, plan.existing).reverse()) {
+      let evidence;
+      try { evidence = readJson(deps, taskPath, rel, 2 * 1024 * 1024); } catch { continue; }
+      if (!isV2Family(evidence) || evidence.shell !== shell || !isDeepStrictEqual(evidence.configuration, plan.reference) ||
+          !isDeepStrictEqual(evidence.decisions, plan.decisions) || !isDeepStrictEqual(evidence.prior, plan.template.prior) ||
+          !isDeepStrictEqual(evidence.execution_context, plan.context) || ANNOTATION_KEYS.some(key => !isDeepStrictEqual(evidence[key], parts[key]))) continue;
+      const checked = await checkEvidence(taskPath, rel, deps, { configuration });
+      const check = checked.output;
+      if (check?.kind !== 'kordrun-verification-check' || check.status !== 'current') continue;
+      if (checked.exitCode === 0) {
+        return { result: { output: { kind: KIND, configured: true, status: 'already-verified', evidence_path: rel, evidence_sha256: check.evidence_sha256, check: checkSummary(check),
+          commands: commandsOutput(plan.route, evidence.execution?.commands ?? [], evidence.results, evidence.reused_results), abandoned_runs: [], warnings }, exitCode: 0 } };
+      }
+      if (!values.rerun) {
+        return { result: precondition('failed-evidence-exists', rel + ' already records this snapshot and these inputs with verdict ' + check.verdict + '; fix the cause, or pass --rerun to execute again',
+          { evidence_path: rel, verdict: check.verdict, device_status: check.device_status ?? null }) };
+      }
+      break;
+    }
+
+    // M1: an unfinished run whose runner or active command is still alive blocks this call; nothing runs.
+    const busy = runInProgress(deps, taskPath, deps.listTaskDir(taskPath, 'evidence'), ownPid);
+    if (busy?.unknown) {
+      const { unknown, ...details } = busy;
+      return { result: precondition('run-status-unknown', busy.run_dir + (busy.command_id ? ' (' + busy.command_id + ')' : '') +
+        ' may still be running: its command status could not be determined (the process listing failed); make sure it has ended, then run verify run again', details) };
+    }
+    if (busy) {
+      return { result: precondition('run-in-progress', busy.run_dir + ' is still running' + (busy.command_id ? ' (' + busy.command_id + ')' : '') +
+        '; wait for it to finish or stop it, then run verify run again', busy) };
+    }
+    if (shellMissing) return { result: shellUnavailable() };
+
+    const identity = {
+      fingerprint: plan.manifest.fingerprint, configuration: { record_sequence: plan.reference.record_sequence, resolution_sha256: plan.reference.resolution_sha256 },
+      decisions_sha256: sha256(canonicalJson(plan.decisions)), context_sha256: sha256(canonicalJson(plan.context)), shell, shell_executable: label,
+      platform: configuration.platform, prior: plan.template.prior, run_order: runOrder,
+    };
+    // TEST-ONLY admission hold (F001 F1 race regression): plugin-runtime supplies deps.admissionHold only when the
+    // environment variable KORDRUN_TEST_VERIFY_ADMISSION_HOLD names a file; it is inert (undefined) otherwise. It pauses
+    // inside the locked admission, between the checks above and the claim below, so a test can line up two processes.
+    if (typeof deps.admissionHold === 'function') await deps.admissionHold();
+    // Defensive: should the lock no longer be ours (see the break-file limit in breakStaleLock), this call does not claim.
+    if (!ownsAdmission(deps, taskPath, admission.token)) {
+      return { result: precondition('run-in-progress', 'the admission lock of this task was taken over by another verify run; run verify run again', { admission: true, holder_pid: null, waited_ms: 0 }) };
+    }
+    const scan = scanRuns(deps, taskPath, identity);
+    let number, runDir, startedMs, done = [], status = 'recorded', state;
+    // state.json: identity, start, the runs this run abandoned (m5) and, while it runs, the active runner and command PIDs (M1).
+    const idle = { runner_pid: ownPid, child_pid: null, command_id: null, sequence: null, started_at: null };
+    const writeState = active => { state = { ...state, active }; deps.writeTaskFile(taskPath, runDir + '/state.json', json(state), { exclusive: false }); };
+    if (scan.resume) {
+      ({ number, runDir } = scan.resume);
+      done = scan.resume.done;
+      startedMs = Date.parse(scan.resume.state.started_at);
+      status = 'resumed';
+      state = { ...scan.resume.state, abandoned: [...new Set([...(scan.resume.state.abandoned ?? []), ...scan.abandoned])].sort() };
+      writeState(idle);
+    } else {
+      number = allocate(deps, taskPath, scan.names);
+      runDir = 'evidence/' + number + '-run';
+      startedMs = now();
+      deps.writeTaskFile(taskPath, 'evidence/' + number + '-content.json', json(plan.manifest));
+      state = { schema_version: 1, kind: STATE_KIND, identity, started_at: iso(startedMs), abandoned: scan.abandoned, active: idle };
+      // The run directory was created exclusively, so this call is its only writer. state.json is rewritten in place for
+      // each command; it is never created as a hard link (on Windows a rename over a hard-linked target can fail with EPERM).
+      deps.writeTaskFile(taskPath, runDir + '/state.json', json(state), { exclusive: false });
+    }
+    return { number, runDir, startedMs, done, status, idle, writeState, scan };
   }
 
   // Execute only the remaining run lines, one after another.

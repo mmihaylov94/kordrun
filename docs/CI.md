@@ -9,6 +9,31 @@ archive/install tests. No Android build, Claude request, registry publishing, re
 or live collector installation runs. The required contexts are `Workflow tooling checks (Linux)`
 and `Workflow tooling checks (Windows)`.
 
+## Job layout
+
+- `Workflow tooling checks (Linux)` runs `npm run check` in one job. That covers validation, the
+  shard assignment check and the full `npm test` list. The job then runs both packaging steps:
+  it builds and verifies the Claude plugin artifact (`scripts/plugin-package.mjs build` and
+  `verify`), then packs and checks the release tarball (`npm run release:pack`).
+- `Windows tests (shard N of 4)` are four parallel matrix jobs. Each runs one static part of the
+  `npm test` list with `npm run test:shard -- N --result <file>` (npm is required because
+  `tests/package.test.mjs` needs npm's environment) and uploads a result artifact
+  (`windows-shard-N`). The assignment lives in `scripts/test-shards.mjs` and is balanced by
+  measured per-file times. Template validation runs in shard 4, and so do both packaging steps.
+- `Workflow tooling checks (Windows)` is an aggregate job with `needs` on the shards and
+  `if: always()`. It downloads the shard artifacts and runs
+  `node scripts/test-shards.mjs aggregate`. It fails unless every shard succeeded and reported
+  passing tests, validation and packaging ran where they were assigned, and together the shards
+  covered the `npm test` list exactly once. This job keeps the required Windows context name; the
+  shard jobs are not required contexts.
+
+`npm run test:shards` (`node scripts/test-shards.mjs check`) fails when a test file in
+`package.json` is missing from the assignment, assigned twice, or assigned but no longer listed.
+After adding a test file to `package.json`, add it to the lightest shard in
+`scripts/test-shards.mjs`. A shard's wall time is roughly the larger of its longest file and a
+third of its summed file times, because `node --test` runs about three files at once on a 4-vCPU
+runner. `tests/config-runtime.test.mjs` (about 6.3 minutes measured) sets the critical path.
+
 Repository protection is a separate GitHub setting. Its actual installation and final-head CI
 results are recorded in the extraction task; this file does not itself enforce merge protection.
 
@@ -27,4 +52,4 @@ it no longer blocks protection. The npm package remains unpublished with `privat
 
 ## Workflow inventory for readiness
 
-`runtime ci-readiness` derives the applicable workflows and their check names from `.github/workflows` at the intended head, with literal matrix expansion; a `push` trigger is decided against the task's head branch. This workflow's check names (`Workflow tooling checks (Linux)` and `(Windows)`) come from the literal job name with a literal matrix. Anything the scanner cannot determine (expression or YAML-typed names, `if`-conditioned or `uses` jobs, dynamic matrices, branch globs, unparseable files) needs an audited decision in the CI bundle; without it readiness stays unverified. The required contexts above are not changed by this.
+`runtime ci-readiness` derives the applicable workflows and their check names from `.github/workflows` at the intended head, with literal matrix expansion; a `push` trigger is decided against the task's head branch. In this workflow, `Workflow tooling checks (Linux)` and the `Windows tests (shard N of 4)` names come from literal job names, with a literal matrix for the shards. The aggregate `Workflow tooling checks (Windows)` job has `if: always()`, so the scanner reports it as `job-condition`. Kordrun's own CI bundle therefore records a job decision for it (`fact: "job:windows"`, `expected_checks: ["Workflow tooling checks (Windows)"]`). Kordrun's delivery waits with `ci wait --timeout-minutes 45`. Anything the scanner cannot determine (expression or YAML-typed names, `if`-conditioned or `uses` jobs, dynamic matrices, branch globs, unparseable files) needs an audited decision in the CI bundle; without it readiness stays unverified. The required contexts above are not changed by this.

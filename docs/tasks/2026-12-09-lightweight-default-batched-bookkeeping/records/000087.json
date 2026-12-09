@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence": 87,
+  "recorded_at": "2026-12-09T12:31:38.810Z",
+  "event": {
+    "type": "delivery",
+    "state": "published",
+    "evidence_path": "evidence/010-publication.md",
+    "head_sha": "16fdc9a54d355c9204b3ecf46c3176c4ea6eaaf1",
+    "pr_url": "https://github.com/mmihaylov94/kordrun/pull/16",
+    "open_items": [
+      "Required Linux and Windows checks on head 16fdc9a",
+      "Mark ready only after the final head passes (kordrun:ci)",
+      "Live Dayflow pilot of the lightweight route, verify run and ci wait (token and elapsed-time savings unmeasured)",
+      "Explicit install of the updated plugin before using the new commands",
+      "Follow-up: collector test fixture port-allocation race (tests/kordrun-fixtures.mjs freePort)"
+    ]
+  },
+  "evidence": {
+    "path": "evidence/010-publication.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "5b6ff794f8f7f38fa8ec727d7b6c779e1d1f79a2613c834252830a56e8202bbc"
+  }
+}

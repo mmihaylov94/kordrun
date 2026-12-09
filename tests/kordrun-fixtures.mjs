@@ -58,16 +58,94 @@ export async function waitFor(check, { timeoutMs = 30000, intervalMs = 100, what
   }
 }
 
-/** A free loopback port; never 4319 or 4320. */
-const handedOut = new Set();
-export async function freePort() {
-  for (;;) {
-    const server = createServer();
-    await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept); });
-    const { port } = server.address();
-    await new Promise(accept => server.close(accept));
-    if (port !== 4319 && port !== 4320 && !handedOut.has(port)) { handedOut.add(port); return port; }
+// Test ports (F001 F2). "Bind port 0, close, hand out" raced across concurrently running test files: the OS could give
+// the same ephemeral number to another process (or to an outbound connection) before the collector bound it. Ports now
+// come from a fixed range below both OS ephemeral ranges (Windows 49152-65535, Linux 32768-60999), each claimed across
+// processes by exclusive creation of <claim dir>/<port>.claim holding the claimant's PID, confirmed by a bind, and held
+// until this process exits. A claim whose PID is dead (a killed test process) is reclaimed under an exclusive
+// <port>.reclaim file, so two reclaimers cannot both win. 4319 and 4320 are never handed out.
+export const TEST_PORT_RANGE = Object.freeze({ first: 20000, last: 29999 });
+export const PORT_CLAIM_DIR = join(REAL_TMP, 'kordrun-test-port-claims');
+const RESERVED_PORTS = new Set([4319, 4320]);
+const STALE_CLAIM_MS = 60_000;
+const ownClaims = new Map(); // port -> claim file content written by this process
+let releaseHooked = false;
+const claimHolderAlive = pid => Number.isSafeInteger(pid) && pid > 0 && pidAlive(pid); // pidAlive: defined below (process helpers)
+function ageMs(path) {
+  try { return Date.now() - lstatSync(path).mtimeMs; } catch { return 0; }
+}
+function createExclusive(path, content) {
+  try { writeFileSync(path, content, { encoding: 'utf8', flag: 'wx' }); return true; } catch (error) {
+    if (error?.code === 'EEXIST') return false;
+    throw error;
   }
+}
+/** Whether an existing claim is stale: its PID is dead, or it is unreadable/partly written and older than a minute. */
+function staleClaim(path) {
+  let text;
+  try { text = readFileSync(path, 'utf8'); } catch (error) { return error?.code === 'ENOENT' ? { text: null } : null; }
+  let pid = null;
+  try { pid = JSON.parse(text).pid; } catch { /* partly written */ }
+  if (Number.isSafeInteger(pid)) return claimHolderAlive(pid) ? null : { text };
+  return ageMs(path) > STALE_CLAIM_MS ? { text } : null;
+}
+/** Claim one port across processes; true when this process now holds it. */
+function claimPort(port) {
+  const file = join(PORT_CLAIM_DIR, port + '.claim');
+  const content = JSON.stringify({ pid: process.pid, port, claimed_at: new Date().toISOString() }) + '\n';
+  if (createExclusive(file, content)) { ownClaims.set(port, content); return true; }
+  const stale = staleClaim(file);
+  if (!stale) return false;
+  // Reclaim under an exclusive lock; the claim is replaced only while it still holds the bytes judged stale.
+  const lock = join(PORT_CLAIM_DIR, port + '.reclaim');
+  if (!createExclusive(lock, String(process.pid))) {
+    if (ageMs(lock) > STALE_CLAIM_MS) { try { rmSync(lock, { force: true }); } catch { /* another process cleaned it */ } }
+    return false;
+  }
+  try {
+    let current = null;
+    try { current = readFileSync(file, 'utf8'); } catch (error) { if (error?.code !== 'ENOENT') return false; }
+    if (current !== stale.text && current !== null) return false;
+    if (current !== null) rmSync(file, { force: true });
+    if (!createExclusive(file, content)) return false;
+    ownClaims.set(port, content);
+    return true;
+  } finally { try { rmSync(lock, { force: true }); } catch { /* best effort */ } }
+}
+/** Release a claim of this process (only while the file still holds this process's bytes). */
+function releasePort(port) {
+  const content = ownClaims.get(port);
+  ownClaims.delete(port);
+  const file = join(PORT_CLAIM_DIR, port + '.claim');
+  try { if (readFileSync(file, 'utf8') === content) rmSync(file, { force: true }); } catch { /* already gone */ }
+}
+function canBind(port) {
+  return new Promise(accept => {
+    const server = createServer();
+    server.once('error', () => accept(false));
+    server.listen(port, '127.0.0.1', () => server.close(() => accept(true)));
+  });
+}
+/**
+ * A free loopback port for a test collector; never 4319 or 4320. Unique across every test process sharing the temporary
+ * directory until the claiming process exits (claims are released on exit; a killed process's claims are reclaimed).
+ */
+export async function freePort() {
+  mkdirSync(PORT_CLAIM_DIR, { recursive: true });
+  if (!releaseHooked) {
+    releaseHooked = true;
+    process.once('exit', () => { for (const port of [...ownClaims.keys()]) releasePort(port); });
+  }
+  const size = TEST_PORT_RANGE.last - TEST_PORT_RANGE.first + 1;
+  // Start at a random offset so concurrent processes rarely contend for the same claim file.
+  const start = Math.floor(Math.random() * size);
+  for (let step = 0; step < size; step++) {
+    const port = TEST_PORT_RANGE.first + ((start + step) % size);
+    if (RESERVED_PORTS.has(port) || ownClaims.has(port) || !claimPort(port)) continue;
+    if (await canBind(port)) return port;
+    releasePort(port); // used by something outside the tests, or excluded by the OS (for example Hyper-V ranges)
+  }
+  throw new Error('No free test port in ' + TEST_PORT_RANGE.first + '-' + TEST_PORT_RANGE.last + ' (claims in ' + PORT_CLAIM_DIR + ').');
 }
 
 /** The collector's /health or null. A stopped collector refuses the connection at once; the timeout only matters for a busy one (parallel suites on a loaded machine). */

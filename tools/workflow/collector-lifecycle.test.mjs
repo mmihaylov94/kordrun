@@ -284,15 +284,11 @@ function cli(sb, script, args, { timeout = 180000, env = {} } = {}) {
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '', text: (result.stdout ?? '') + (result.stderr ?? '') };
 }
 
+// Ports come from the shared cross-process claim in tests/kordrun-fixtures.mjs (F001 F2): a fixed range outside the
+// OS ephemeral ranges, claimed by exclusive file creation, never 4319/4320, released at process exit.
 async function freePort() {
-  const { createServer } = await import('node:net');
-  for (;;) {
-    const server = createServer();
-    await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept); });
-    const { port } = server.address();
-    await new Promise(accept => server.close(accept));
-    if (port !== 4319 && port !== 4320) return port;
-  }
+  const { freePort: claimTestPort } = await import(new URL('../../tests/kordrun-fixtures.mjs', import.meta.url).href);
+  return claimTestPort();
 }
 
 async function getHealth(port) {

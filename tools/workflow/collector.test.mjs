@@ -7,7 +7,7 @@
 //    variables are removed, so the guard (KORDRUN_REQUIRE_OVERRIDES or DAYFLOW_REQUIRE_OVERRIDES) always applies;
 //  - hook-routing tests spawn COPIES of agent-audit.mjs/audit-store.mjs inside temporary git fixtures;
 //  - session IDs are prefixed "dayflow-test-"; the last test asserts none reached this checkout's store;
-//  - ports are ephemeral and never 4319/4320; task names never leave the DayflowTest- prefix.
+//  - ports come from the shared test-port claim (outside the OS ephemeral ranges) and are never 4319/4320; task names never leave the DayflowTest- prefix.
 //
 // Interface assumptions beyond §5 are marked "ASSUMPTION" below and listed in the hand-off report.
 import test from 'node:test';
@@ -241,14 +241,11 @@ async function withTimeout(promise, ms, what) {
   } finally { clearTimeout(timer); }
 }
 
+// Ports come from the shared cross-process claim in tests/kordrun-fixtures.mjs (F001 F2): a fixed range outside the
+// OS ephemeral ranges, claimed by exclusive file creation, never 4319/4320, released at process exit.
 async function freePort() {
-  for (;;) {
-    const server = createTcpServer();
-    await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept); });
-    const { port } = server.address();
-    await new Promise(accept => server.close(accept));
-    if (port !== 4319 && port !== 4320) return port;
-  }
+  const { freePort: claimTestPort } = await import(new URL('../../tests/kordrun-fixtures.mjs', import.meta.url).href);
+  return claimTestPort();
 }
 
 async function getHealth(port) {

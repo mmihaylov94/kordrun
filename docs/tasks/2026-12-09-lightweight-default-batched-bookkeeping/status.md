@@ -1,24 +1,20 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-09T12:11:05.198Z.
+Recorded through: 2026-12-09T15:23:49.431Z.
 
-Stage: verify-5
+Stage: f001-repair-1
 
-Next: Dispatch the scoped check runner and the targeted reviewer on snapshot 5, then commit, push and wait for both required checks.
+Next: D045 and D046 repair the D044 minors m1 to m4; then build the candidate and start the new-route pilot sessions
 
-Final outcome (task, reported completed): [outcomes/003.md](outcomes/003.md). This is not a delivery or acceptance gate.
+Final outcome: not recorded for F001.
 
-D032 joined: CI job timeout 15 -&gt; 30 minutes. Snapshot 5 frozen: evidence/009-content-manifest.json, delta evidence/009-manifest-delta.json, fingerprint 20e82f53.
+Snapshot 1: Windows npm run check exit 0 (1994 tests, 0 fail); review D044 conditional pass with minors m1-m5.
 
 Recorded open items:
-- Scoped check on snapshot 5 (D033)
-- Targeted review of the timeout change (D034)
-- New head: required Linux and Windows checks
-- Mark ready only after the final head passes (kordrun:ci)
-- Live Dayflow pilot of the lightweight route, verify run and ci wait (token and elapsed-time savings unmeasured)
-- Explicit install of the updated plugin before using the new commands
-- Follow-up: collector test fixture port-allocation race (tests/kordrun-fixtures.mjs freePort)
+- AC-07 collector /health null answer in 1 of 4 port-suite runs (not a port claim failure; also seen on HEAD in D041)
+- No local Linux run on snapshot 1 (stopped after user message 002); hosted Linux covers it
+- Pilot S-old running (session bd65916f)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |
@@ -29,6 +25,14 @@ Recorded open items:
 | W-tests | kordrun:test-writer | a39ceb39605385e8d | completed |
 | W-reviewer | kordrun:code-reviewer | a41957c3dd5be2c52 | completed |
 | W-docs | kordrun:docs-updater | a8cd70f20a971ca5a | completed |
+
+## Follow-ups
+
+| Round | Context | Recorded start | Recorded finish | Outcome |
+| --- | --- | --- | --- | --- |
+| F001 | continued | 2026-12-09T12:50:03.836Z | unavailable | in progress |
+
+Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
 
 Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.
 

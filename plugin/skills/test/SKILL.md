@@ -65,7 +65,16 @@ the run. A hard kill of
 the runtime (SIGKILL, ending the process) cannot, so the command may keep running until it ends. The run's
 state.json records the runner and active command PIDs, and a retry while either is alive (on Windows also a process the
 dead shell started; on Linux any process of the command's process group) exits 3 `run-in-progress` with nothing run:
-wait for it or stop it, then retry. Commands executed inside
+wait for it or stop it, then retry. Exit 3 `run-status-unknown` (Windows) means the process listing failed, so that
+command is not provably stopped; nothing ran. While that listing (Windows PowerShell `Get-CimInstance`) keeps failing,
+every verify run for the task stays refused, even with other inputs, and there is no override: make sure the command has
+ended, restore the process listing (for example a policy blocking Windows PowerShell or CIM), then retry; report it to
+the user if you cannot. Two verify run calls on one task are admitted one at a time: an exclusive
+`evidence/verify-run.lock` covers the evidence recheck, these checks and the claim of the run, and is removed before the
+first command starts. A call that finds a live holder waits up to 60 s and then exits 3 `run-in-progress` with details
+`admission: true` and `holder_pid`. A lock left by an ended process is recovered automatically under an exclusive
+`evidence/verify-run.lock.break`, and only if it is still the lock judged stale; two calls racing over a leftover break
+file of a recoverer that died mid-recovery is the one remaining (rare) way two calls can be admitted. Commands executed inside
 verify run are not checked one by one against Claude permission rules: only committed, unmodified version 2 argv
 runs. Device acceptance is a second call: run the device cases on the first evidence's content fingerprint, then
 `verify run ... --prior <first evidence> --annotations <file>` with the `device` section (and, when needed,

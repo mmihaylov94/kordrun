@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 100,
+  "recorded_at": "2026-12-09T13:44:30.037Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D042",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/042-tests-race-rerun-result.md",
+    "runtime_id": "a39ceb39605385e8d"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/042-tests-race-rerun-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "feedf20bbd2ca7ab640e6aa417490425a4314361ee297b42e2cd0bafc8a7d17b"
+  }
+}

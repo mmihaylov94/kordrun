@@ -546,7 +546,12 @@ fixture-tested only; no live Dayflow pilot has been done.
   the run; never passes). Exit 3 `failed-evidence-exists` refuses to repeat failed evidence for the same
   inputs without `--rerun`; exit 3 `shell-unavailable` means the declared shell (pwsh or powershell.exe;
   /bin/sh or Git Bash) is missing and nothing ran; exit 3 `run-in-progress` means a command started by an
-  interrupted run is still alive (nothing ran; retry after it ends). Interrupting the runtime normally kills the
+  interrupted run is still alive (nothing ran; retry after it ends); exit 3 `run-status-unknown` (Windows) means
+  the process listing failed, so that command is not provably stopped (nothing ran); while the Windows PowerShell
+  `Get-CimInstance` listing keeps failing the task stays refused, with no override, until that listing works again.
+  Two calls on one task are admitted one at a time through `evidence/verify-run.lock`, which is removed
+  before any command runs: a call that meets another call's admission waits up to 60 s, then exits 3
+  `run-in-progress` (`admission: true`); a lock left by an ended process is recovered. Interrupting the runtime normally kills the
   running command, but a hard kill (for example closing the console on Windows) can leave it running until it
   ends. `abandoned_runs` lists only the interrupted runs this call abandoned (an abandoned run is never resumed or
   checked again). A signal during a command ends the runtime with 128 + the signal number (Ctrl+C gives 130,

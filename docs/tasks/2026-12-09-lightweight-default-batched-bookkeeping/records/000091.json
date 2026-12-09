@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 91,
+  "recorded_at": "2026-12-09T12:54:46.301Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D038",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a39ceb39605385e8d",
+    "profile": null,
+    "phase": "follow-up-implement",
+    "group": "G14",
+    "dependencies": [],
+    "ownership": [
+      "tests/verify-run-race.test.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "follow-ups/F001/agents/038-tests-race-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/038-tests-race-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "b20d1e67bac029021480a5d0a8ecaf1abb2c37091d2ad8984c87a326e737aaae"
+  }
+}

@@ -38,6 +38,9 @@ for ordinary direct work. Follow a full agent workflow only when explicitly invo
 
 Inspect changes and stage explicit paths for authorized commits. Never merge automatically.
 For PRs targeting main, require the current source head's Linux and Windows tooling checks.
+Kordrun's own delivery waits for them with `ci wait --timeout-minutes 45`. The Windows check is an
+aggregate job over four test shards with `if: always()`, so the CI bundle records a job decision
+for `Workflow tooling checks (Windows)` (job layout in docs/CI.md).
 Update this file and CLAUDE.md consistently, and keep README setup aligned with implemented behavior.
 
 For new explicitly invoked Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh

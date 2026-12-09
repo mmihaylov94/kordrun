@@ -1,0 +1,5 @@
+ℹ tests 1994
+ℹ pass 1942
+ℹ fail 0
+ℹ skipped 52
+ℹ duration_ms 1789382.6527

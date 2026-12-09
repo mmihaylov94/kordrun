@@ -420,6 +420,43 @@ export function writeTaskFile(root, taskPath, rel, data, { exclusive = true } = 
   }
   return rel;
 }
+/**
+ * F001 F1 (verify run admission lock): create one file inside the task directory by exclusive creation of the file itself
+ * (open with O_CREAT|O_EXCL, CREATE_NEW on Windows; never a temporary file linked into place). Fails with EEXIST when
+ * anything exists at the path. A reader can briefly see the file empty before its bytes are written.
+ */
+export function createTaskFile(root, taskPath, rel, data) {
+  writeFileSync(taskFilePath(root, taskPath, rel), data, { flag: 'wx' });
+  return rel;
+}
+const retryBusy = action => {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; ; attempt++) {
+    try { return action(); } catch (error) {
+      if (attempt >= 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
+      Atomics.wait(pause, 0, 0, 10 + attempt * 10);
+    }
+  }
+};
+/** Remove one regular file inside the task directory; false when it does not exist. Links and directories are refused. */
+export function removeTaskFile(root, taskPath, rel) {
+  const path = taskFilePath(root, taskPath, rel);
+  let stat;
+  try { stat = lstatSync(path); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Task file must be a regular file: ' + rel);
+  try { retryBusy(() => unlinkSync(path)); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+/**
+ * Rename one regular file inside the task directory to a new name (atomic; ENOENT when another process moved it first).
+ * verify run uses it to set a stale admission lock aside under a unique name.
+ */
+export function moveTaskFile(root, taskPath, from, to) {
+  const source = taskFilePath(root, taskPath, from), target = taskFilePath(root, taskPath, to);
+  const stat = lstatSync(source);
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Task file must be a regular file: ' + from);
+  renameSync(source, target);
+  return to;
+}
 /** Create one directory inside the task directory (parents created as needed); exclusive fails with EEXIST when it exists. */
 export function makeTaskDir(root, taskPath, rel, { exclusive = false } = {}) {
   const parts = rel.split('/');
@@ -620,6 +657,10 @@ export function consumerDeps(root, cwd = root, command = null) {
     readTaskFile: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
     taskFileExists: (taskPath, rel) => taskFileExists(root, taskPath, rel),
     writeTaskFile: (taskPath, rel, data, options) => writeTaskFile(root, taskPath, rel, data, options),
+    // verify run admission lock (F001 F1).
+    createTaskFile: (taskPath, rel, data) => createTaskFile(root, taskPath, rel, data),
+    removeTaskFile: (taskPath, rel) => removeTaskFile(root, taskPath, rel),
+    moveTaskFile: (taskPath, from, to) => moveTaskFile(root, taskPath, from, to),
     makeTaskDir: (taskPath, rel, options) => makeTaskDir(root, taskPath, rel, options),
     listTaskDir: (taskPath, rel) => listTaskDir(root, taskPath, rel),
     // A bounded regular input file named relative to the working directory (ci wait --gates).
@@ -635,6 +676,22 @@ export function consumerDeps(root, cwd = root, command = null) {
   };
   return deps;
 }
+/**
+ * TEST-ONLY verify run admission hold (F001 F1 race regression); undefined, and so inert, unless the environment variable
+ * KORDRUN_TEST_VERIFY_ADMISSION_HOLD names a file path (relative paths resolve against the working directory). When set,
+ * verify run writes `<path>.<pid>.reached` (UTF-8, its decimal PID) inside admission and then polls about every 50 ms until
+ * `<path>` exists, for at most 60 s, and continues either way.
+ */
+function testAdmissionHold(cwd) {
+  const value = process.env.KORDRUN_TEST_VERIFY_ADMISSION_HOLD;
+  if (!value) return undefined;
+  const release = resolve(cwd, value);
+  return async () => {
+    writeFileSync(release + '.' + process.pid + '.reached', String(process.pid), 'utf8');
+    const deadline = Date.now() + 60_000;
+    while (!existsSync(release) && Date.now() < deadline) await new Promise(done => setTimeout(done, 50));
+  };
+}
 async function consumer(command, args, root, cwd) {
   const deps = consumerDeps(root, cwd, command);
   try {
@@ -642,7 +699,8 @@ async function consumer(command, args, root, cwd) {
     // verify run and ci wait are the only commands that start processes, through process-runner.mjs (imported only here).
     if (command === 'verify' && args[0] === 'run') {
       const runner = await import('./process-runner.mjs');
-      result = await (await import('./verify-run.mjs')).verifyRunMain(args.slice(1), { ...deps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell), processAlive: (pid, options) => runner.processAlive(pid, options) });
+      result = await (await import('./verify-run.mjs')).verifyRunMain(args.slice(1), { ...deps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell),
+        processAlive: (pid, options) => runner.processAlive(pid, options), admissionHold: testAdmissionHold(cwd) });
     } else if (command === 'ci') {
       if (args[0] !== 'wait') result = { output: { kind: 'kordrun-diagnostics', diagnostics: [{ code: 'usage', pointer: '', message: 'usage: ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes <n>] [--interval-seconds <n>] [--settle-minutes <n>] [--once]' }] }, exitCode: 2 };
       else {

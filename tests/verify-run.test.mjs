@@ -8,12 +8,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, tmpdir, userInfo } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RUNTIME } from './runtime-fixtures.mjs';
 import { resolveShell } from '../tools/workflow/process-runner.mjs';
+import { verifyRunMain } from '../tools/workflow/verify-run.mjs';
+import { consumerDeps } from '../tools/workflow/plugin-runtime.mjs';
 import { bootstrapProject, findAll, parsed, sha256, verificationProject, verificationConfig, decisionsFor } from './verification-fixtures.mjs';
 import {
   routeProject, routeConfig, routeProjectFiles, decisionsV2, selectV2, checkV2, copyEvidence, evidenceHash, review, reviewedCase, SHELL, diagnosticCodes
@@ -84,6 +86,139 @@ test('verify run: shell resolution accepts an executable reached through a symbo
   // A dangling link is still not an executable.
   unlinkSync(target);
   assert.equal(resolveShell('powershell', { platform: 'linux', env: { PATH: dir } }).ok, false, 'a dangling link is refused');
+});
+
+// F001 F4: the WSL-launcher exclusion also applies to the directory a PATH candidate resolves to.
+test('verify run: a bash.exe link in another PATH directory that resolves into System32 or WindowsApps is skipped (F001 F4)', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'kordrun-shell-skip-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const systemRoot = join(root, 'Windows'), system32 = join(systemRoot, 'System32'), windowsApps = join(root, 'Microsoft', 'WindowsApps'), tools = join(root, 'tools');
+  for (const dir of [system32, windowsApps, tools]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(system32, 'bash.exe'), 'wsl launcher');
+  writeFileSync(join(windowsApps, 'bash.exe'), 'wsl alias');
+  // ProgramFiles points nowhere, so the Git for Windows default location cannot answer instead.
+  const env = { PATH: tools, SystemRoot: systemRoot, ProgramFiles: join(root, 'nowhere') };
+  // A directory junction (no privilege needed on Windows; a directory link elsewhere) named like an ordinary PATH entry
+  // that resolves into System32 is skipped as well.
+  const junction = join(root, 'linked-tools');
+  symlinkSync(system32, junction, 'junction');
+  assert.equal(resolveShell('posix', { platform: 'win32', env: { ...env, PATH: junction } }).ok, false, 'a PATH directory that resolves into System32 is skipped');
+  const candidate = join(tools, 'bash.exe');
+  try { symlinkSync(join(system32, 'bash.exe'), candidate, 'file'); } catch (error) {
+    if (error?.code === 'EPERM') { t.skip('creating a symbolic link is not permitted here (EPERM)'); return; }
+    throw error;
+  }
+  const intoSystem32 = resolveShell('posix', { platform: 'win32', env });
+  assert.equal(intoSystem32.ok, false, 'a link into System32 is skipped: ' + JSON.stringify(intoSystem32));
+  unlinkSync(candidate);
+  symlinkSync(join(windowsApps, 'bash.exe'), candidate, 'file');
+  assert.equal(resolveShell('posix', { platform: 'win32', env }).ok, false, 'a link into WindowsApps is skipped');
+  // Control: a regular bash.exe in the same PATH directory is still found.
+  unlinkSync(candidate);
+  writeFileSync(candidate, 'git bash');
+  const regular = resolveShell('posix', { platform: 'win32', env });
+  assert.equal(regular.ok, true, JSON.stringify(regular));
+  assert.equal(regular.executable, candidate);
+  assert.equal(regular.label, 'bash.exe');
+});
+
+// F001 F6: PATH entries that are not absolute are never searched.
+test('verify run: shell lookup skips PATH entries that are not absolute (F001 F6)', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kordrun-shell-relative-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'pwsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const relativeEntry = relative(process.cwd(), dir);
+  if (isAbsolute(relativeEntry)) { t.skip('the temporary directory is on another drive than the working directory'); return; }
+  assert.equal(resolveShell('powershell', { platform: 'linux', env: { PATH: relativeEntry } }).ok, false, 'a relative entry that would find pwsh is skipped');
+  assert.equal(resolveShell('powershell', { platform: 'linux', env: { PATH: ['.', relativeEntry].join(delimiter) } }).ok, false);
+  const absolute = resolveShell('powershell', { platform: 'linux', env: { PATH: ['.', relativeEntry, dir].join(delimiter) } });
+  assert.equal(absolute.ok, true, JSON.stringify(absolute));
+  assert.equal(absolute.executable, join(dir, 'pwsh'), 'only the absolute entry answers');
+});
+
+/**
+ * verifyRunMain in this process with the runtime's own deps (consumerDeps) and the fixture's environment, plus `overrides`
+ * (fakes for runLine, processAlive, the admission wait bound). The decisions apply MANY.
+ */
+async function verifyRunInProcess(env, overrides) {
+  const { p, taskPath } = env;
+  const decisionsFile = scratch(p, 'decisions.json', decisions(MANY));
+  const saved = process.env;
+  process.env = { ...p.env };
+  try {
+    return await verifyRunMain([taskPath, '--decisions', decisionsFile, '--shell', SHELL], { ...consumerDeps(p.root, p.root, 'verify'), resolveShell: shell => resolveShell(shell), ...overrides });
+  } finally { process.env = saved; }
+}
+const LOCK = 'evidence/verify-run.lock';
+const lockBytes = pid => JSON.stringify({ schema_version: 1, kind: 'kordrun-verify-run-admission-lock', pid, token: pid + '-fixture', acquired_ms: Date.now(), acquired_at: new Date().toISOString() }, null, 2) + '\n';
+
+// F001 F1: the admission lock is recovered from a dead holder and respected while its holder is alive.
+test('verify run: an admission lock (and a recovery break file) left by a dead process is recovered and the run proceeds (F001 F1)', t => {
+  const env = fixture(t, { slug: 'run-stale-lock' });
+  const { p, taskPath } = env;
+  const lockFile = taskFile(p, taskPath, LOCK);
+  mkdirSync(dirname(lockFile), { recursive: true });
+  writeFileSync(lockFile, lockBytes(2147483000));
+  // A recoverer that died inside the recovery left its break file behind as well; it is recovered by the same rule.
+  writeFileSync(lockFile + '.break', lockBytes(2147483003).replace('kordrun-verify-run-admission-lock', 'kordrun-verify-run-admission-lock-break'));
+  const result = runIn(env, MANY);
+  assert.equal(result.status, 0, result.raw);
+  assert.equal(result.out.status, 'recorded');
+  assert.equal(result.out.check.verdict, 'passed');
+  assert.ok(executions(p.root).length > 0, 'the commands ran');
+  const left = readdirSync(dirname(lockFile)).filter(name => name.startsWith('verify-run.lock'));
+  assert.deepEqual(left, [], 'neither the stale lock, its break file nor a set-aside copy remains, and the run released its own lock');
+});
+
+test('verify run: a live admission holder makes another call wait a bounded time, then refuse run-in-progress and write nothing (F001 F1)', async t => {
+  const env = fixture(t, { slug: 'run-live-lock' });
+  const { p, taskPath } = env;
+  const lockFile = taskFile(p, taskPath, LOCK);
+  mkdirSync(dirname(lockFile), { recursive: true });
+  // The holder is this test process: alive for the whole call. The call under test uses another PID.
+  writeFileSync(lockFile, lockBytes(process.pid));
+  const filesBefore = p.taskFiles(taskPath);
+  const calls = [];
+  const startedMs = Date.now();
+  const result = await verifyRunInProcess(env, {
+    pid: 2147483002, admissionWaitMs: 400, admissionPollMs: 50,
+    runLine: async () => { calls.push('runLine'); throw new Error('nothing may run'); },
+  });
+  assert.equal(result.exitCode, 3, JSON.stringify(result.output));
+  assert.equal(result.output.code, 'run-in-progress');
+  assert.equal(result.output.details.admission, true);
+  assert.equal(result.output.details.holder_pid, process.pid);
+  assert.ok(result.output.details.waited_ms >= 400 && Date.now() - startedMs < 30000, 'it waited the injected bound, not 60 s: ' + JSON.stringify(result.output.details));
+  assert.deepEqual(calls, [], 'nothing ran');
+  assert.equal(executions(p.root).length, 0);
+  const filesAfter = p.taskFiles(taskPath);
+  assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(filesBefore).sort(), 'nothing was written or removed');
+  assert.ok(filesAfter[LOCK].equals(filesBefore[LOCK]), 'the live holder\'s lock is untouched');
+});
+
+// F001 F3: a command whose status is unknown (the Windows process listing failed) blocks verify run.
+test('verify run: an unfinished run whose command status is unknown refuses with run-status-unknown and runs nothing (F001 F3)', async t => {
+  const env = fixture(t, { slug: 'run-unknown' });
+  const { p, taskPath } = env;
+  const stateFile = taskFile(p, taskPath, 'evidence/001-run/state.json');
+  mkdirSync(dirname(stateFile), { recursive: true });
+  writeFileSync(stateFile, JSON.stringify({ schema_version: 1, kind: 'kordrun-verification-run-state', identity: {}, started_at: '2026-12-09T10:00:00.000Z', abandoned: [],
+    active: { runner_pid: 2147483000, child_pid: 2147483001, command_id: 'build', sequence: 1, started_at: '2026-12-09T10:00:01.000Z' } }, null, 2) + '\n');
+  const filesBefore = p.taskFiles(taskPath);
+  const calls = [];
+  const result = await verifyRunInProcess(env, {
+    runLine: async () => { calls.push('runLine'); throw new Error('nothing may run'); },
+    processAlive: (pid, options) => { calls.push([pid, Boolean(options?.tree)]); return options?.tree ? 'unknown' : false; },
+  });
+  assert.equal(result.exitCode, 3, JSON.stringify(result.output));
+  assert.equal(result.output.kind, 'kordrun-precondition');
+  assert.equal(result.output.code, 'run-status-unknown');
+  assert.deepEqual(result.output.details, { run_dir: 'evidence/001-run', command_id: 'build', runner_alive: false, command_status: 'unknown' });
+  assert.ok(!calls.includes('runLine'), 'nothing ran');
+  assert.deepEqual(calls, [[2147483000, false], [2147483001, true]], 'the runner and the command tree were both checked');
+  assert.equal(executions(p.root).length, 0);
+  const filesAfter = p.taskFiles(taskPath);
+  assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(filesBefore).sort(), 'nothing was written');
 });
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "intended_head": "16fdc9a54d355c9204b3ecf46c3176c4ea6eaaf1",
+  "base_branch": "main",
+  "pr_view": {"path": "evidence/ci/001/pr_view.json", "exit_status": 0, "stderr_path": "evidence/ci/001/pr_view.stderr"},
+  "run_list": {"path": "evidence/ci/001/run_list.json", "exit_status": 0, "stderr_path": "evidence/ci/001/run_list.stderr"},
+  "head_recheck": null,
+  "rulesets": {"path": "evidence/ci/001/rulesets.json", "exit_status": 0, "stderr_path": "evidence/ci/001/rulesets.stderr"},
+  "branch": {"path": "evidence/ci/001/branch.json", "exit_status": 0, "stderr_path": "evidence/ci/001/branch.stderr"},
+  "branch_protection": null,
+  "check_runs": {"path": "evidence/ci/001/check_runs.json", "exit_status": 0, "stderr_path": "evidence/ci/001/check_runs.stderr"},
+  "decisions": [],
+  "exclusions": [],
+  "manual_acceptance": [],
+  "carried_gates": [],
+  "verification": null
+}
