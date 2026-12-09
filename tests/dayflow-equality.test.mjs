@@ -1,7 +1,7 @@
 // Dayflow equality (AT-03, V-07, VALIDATION_CASES E-01..E-10 subset, checklist row 5): the resolved Dayflow example equals the
 // legacy constants one by one: tasks root, scratch directory, branch prefixes, default branch, remote and base, the CI check
-// names, the seven role profiles (including max_turns) against the plugin and template definition frontmatter and the legacy
-// validator table, and the concurrency caps. The first part is offline and uses only this repository. The live part is opt-in
+// names, the seven role profiles (including max_turns) against the template definition frontmatter and the validator table, with
+// one asserted deviation from the shared defaults and plugin definitions (test-writer effort, decision 003), and the concurrency caps. The first part is offline and uses only this repository. The live part is opt-in
 // (KORDRUN_DAYFLOW_CHECKOUT, an absolute path) and strictly read only against that checkout: it loads the checkout's own
 // kordrun.config.json and compares it with the checkout's legacy files (definitions, validate.mjs PROFILES, start-task.mjs, the
 // workflows through read-only git commands).
@@ -16,7 +16,7 @@ import { dayflowCheckout, SKIP_DAYFLOW, tokenSet, untracedTokens } from './step5
 import { loadConfig, platformFromNode } from '../tools/workflow/config-loader.mjs';
 import { BOOTSTRAP_POLICY, ROLES } from '../tools/workflow/project-context.mjs';
 import { deriveInventory } from '../tools/workflow/ci-inventory.mjs';
-import { validatorProfiles } from '../tools/workflow/validate.mjs';
+import { templateProfiles, validatorProfiles } from '../tools/workflow/validate.mjs';
 
 const PLATFORM = platformFromNode(process.platform);
 const DEFAULTS = JSON.parse(readFileSync(join(REPO, 'tools/workflow/config-defaults.v1.json'), 'utf8'));
@@ -59,7 +59,7 @@ function writeProject(root, config) {
   writeFileSync(join(root, 'kordrun.config.json'), JSON.stringify(config, null, 2) + '\n');
 }
 
-test('DE-02 / E-06 the seven example profiles equal the shared defaults, the plugin definitions, the template definitions and the legacy validator table (model, effort, max_turns)', t => {
+test('DE-02 / E-06 the seven example profiles equal the template definitions and the template validator table; the shared defaults equal the plugin definitions and the validator table without a configuration; the two sets differ only in test-writer effort (model, effort, max_turns)', t => {
   const config = example('dayflow');
   const root = tempDir(t, 'kordrun-dayflow-equality-');
   materialize(root, config);
@@ -69,16 +69,22 @@ test('DE-02 / E-06 the seven example profiles equal the shared defaults, the plu
   const example7 = effectiveProfiles(result.config);
   assert.deepEqual(Object.keys(example7).sort(), [...ROLES].sort());
   assert.equal(ROLES.length, 7);
-  const shared = Object.fromEntries(ROLES.map(role => [role, DEFAULTS.values.agents.profiles[role]]));
-  assert.deepEqual(example7, shared, 'the example adds no profile deviation from the shared defaults');
-  assert.deepEqual(example7, definitionsIn(join(REPO, 'plugin/agents'), ''), 'plugin definitions');
+  // Dayflow: the example, its (inactive) template definitions and the validator table with the example as configuration.
   assert.deepEqual(example7, definitionsIn(join(REPO, 'templates/dayflow/.claude/agents'), 'dayflow-'), 'template definitions');
-  assert.deepEqual(example7, validatorProfiles(tempDir(t, 'kordrun-no-config-')), 'the validator table without a configuration');
   const repository = tempDir(t, 'kordrun-dayflow-equality-');
   initRepository(repository, isolatedGitEnv(tempDir(t, 'kordrun-gitenv-')));
   materialize(repository, config);
   writeProject(repository, config);
   assert.deepEqual(example7, validatorProfiles(repository), 'the validator table with the example as the configuration');
+  assert.deepEqual(example7, templateProfiles(REPO), 'the profiles npm run validate checks the templates against');
+  // Shared: the defaults, the plugin definitions and the validator table without a configuration.
+  const shared = Object.fromEntries(ROLES.map(role => [role, DEFAULTS.values.agents.profiles[role]]));
+  assert.deepEqual(shared, definitionsIn(join(REPO, 'plugin/agents'), ''), 'plugin definitions');
+  assert.deepEqual(shared, validatorProfiles(tempDir(t, 'kordrun-no-config-')), 'the validator table without a configuration');
+  // The single deviation (decision 003): Dayflow keeps test-writer effort high as a project override of the shared medium.
+  const deviations = ROLES.flatMap(role => ['model', 'effort', 'max_turns']
+    .filter(field => example7[role][field] !== shared[role][field]).map(field => [role, field, example7[role][field], shared[role][field]]));
+  assert.deepEqual(deviations, [['test-writer', 'effort', 'high', 'medium']], 'the example deviates from the shared defaults only in test-writer effort');
 });
 
 test('DE-03 / E-07 the example caps are the shared caps 3 and 2 (the legacy limits)', t => {

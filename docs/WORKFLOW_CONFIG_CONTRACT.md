@@ -413,3 +413,24 @@ Effective resolution (version 2 only): `effective.schema_version: 2`; `resolved_
 
 Evidence and consumers: version 2 evidence adds `route`, `prior`, `execution_context`, `reused_results` and `device`; `verify check` adds `route_summary`, `explanations` and `device_status`, and exits 0 only when the device status is `not-applicable` or `passed`. `ci-readiness` treats a `device_status` of `failed` or `blocked-environment` as blocked, `incomplete` as pending, and any unknown value as blocked (`device-unknown-status`). Recorded argv, extra arguments and tool versions are runner-reported and do not prove what ran. Operating guidance: [USER_WORKFLOWS.md](USER_WORKFLOWS.md#diagnostics-and-recovery).
 
+
+## 17. Schema version 2: project specialist agents
+
+Delivered by task `2026-12-09-project-skills-agents-testing`; fixture-tested only, with no live Dayflow or Claude acceptance. Version 2 adds an optional `agents.specialists` list. The `agents` object then needs `profiles`, `specialists` or both (`anyOf`); version 1 is unchanged and `specialists` stays an unknown key there.
+
+    "agents": {
+      "specialists": [
+        { "agent": "android-ui", "roles": ["implementer"], "tags": ["compose", "ui"], "description": "Compose UI changes" }
+      ]
+    }
+
+- `agent`: an `id` (lowercase, hyphen-separated); the project agent `.claude/agents/<agent>.md` at the repository root.
+- `roles`: unique, at least one, from `planner`, `plan-critic`, `implementer`, `test-writer`, `code-reviewer`, `docs-updater`, `bug-investigator`.
+- `tags`: unique `id` tokens, 1 to 8; the coordinator chooses a work item's tags from their union.
+- `description`: optional text.
+
+Loader rules (document only, load-time errors in the section 8 format): `specialists.duplicate-agent` (an agent listed twice; list all its roles in one entry), `specialists.kordrun-prefix` (an agent name starting with `kordrun`, reserved for the built-in agents), `specialists.independence` (one entry mixing a writer role, from planner, implementer, test-writer, docs-updater and bug-investigator, with an independent role, code-reviewer or plan-critic) and `specialists.too-many-tags` (more than 8 tags; the schema subset has no `maxItems`). The loader reads no `.claude` file and its git allowlist is unchanged. Whether a definition exists, is tracked in HEAD and unmodified, has a matching frontmatter `name` and a `maxTurns` within the role's cap is checked by the runtime at routing, dispatch-profile and record time, and the definition's hash is recorded only in the dispatch `agent` field and in `profile_evidence.installed`. A task override cannot set `/agents/specialists` (`task.forbidden-field`).
+
+Effective resolution: `effective.agents.specialists` is `[{agent, roles, tags, description}]` (description null when absent), the declared values only, with no hash; it is present only when declared, so version 2 resolutions without specialists stay byte-identical. `config-resolution` records are otherwise unchanged.
+
+A specialist fills an existing slot of its logical role: the logical role's resolved profile (model, effort) is sent as today and the specialist's own `maxTurns` must be within the role's `max_turns` cap, otherwise the specialist is blocked and the built-in agent is used. Route limits, concurrency caps and reviewer independence are those of the logical role. Routing, record fields and views: [plugin/docs/WORKFLOW.md](../plugin/docs/WORKFLOW.md) (Project skills and specialist agents) and [plugin/docs/AUDIT.md](../plugin/docs/AUDIT.md). Operating guidance: [USER_WORKFLOWS.md](USER_WORKFLOWS.md#project-skills-and-specialist-agents).

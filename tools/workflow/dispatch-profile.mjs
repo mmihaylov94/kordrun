@@ -175,26 +175,82 @@ export function evaluationInput(state, workerId) {
   };
 }
 
-const USAGE = 'dispatch-profile <task-dir> --role <role|kordrun:role> --worker <worker-id>';
+const USAGE = 'dispatch-profile <task-dir> --role <role|kordrun:role> --worker <worker-id> [--agent <project-agent>|kordrun:<role>]' +
+  ' (--agent: a project specialist declared for the role, or kordrun:<role> for the built-in; without it a worker keeps its recorded agent;' +
+  ' a different agent on an anchored worker gives replacement-required)';
 const invalid = (code, message) => ({ output: { kind: 'kordrun-diagnostics', diagnostics: [{ code, pointer: '', message }] }, exitCode: 2 });
 const precondition = (code, message, details = {}) => ({ output: { kind: 'kordrun-precondition', code, message, details }, exitCode: 3 });
 const workerPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const agentPattern = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+
+/** An evaluation turned into a block: the agent diagnostic comes first, the evaluation's own diagnostics and fields stay. */
+const blockedBy = (evaluation, diagnostic) => ({ ...evaluation, decision: 'blocked', mode: null, call: null, runtime_id: null, agent_parameters: {}, profile_evidence: null,
+  fresh_agent_parameters: null, fresh_profile_evidence: null, reason: null, profile_change: null, diagnostics: [diagnostic, ...evaluation.diagnostics] });
+/** A project agent's evaluation is blocked when its definition check is not ok (plan revision 2, section 3.3). */
+function definitionBlocked(evaluation, name, definition) {
+  return blockedBy(evaluation, { code: 'agent.definition-' + definition.status, severity: 'error', field: 'agent',
+    message: 'project agent ' + name + ' definition ' + definition.definition + ' is ' + definition.status + '; commit an unmodified definition whose frontmatter name is ' + name +
+      ', or dispatch the built-in agent and record the reason.' });
+}
+/**
+ * The worker's anchor agent is no longer declared for the role (review m3): neither a resume nor a replacement with it is recordable,
+ * so the decision is blocked and points to the built-in agent.
+ */
+export function notDeclaredMessage(name, anchorId, role) {
+  return 'project agent ' + name + ' (the agent of ' + anchorId + ') is no longer a specialist declared for ' + role +
+    ' in the latest configuration resolution; rerun dispatch-profile with --agent kordrun:' + role +
+    ' to replace the worker with the built-in agent (replacement-required with a generated reason), or declare the specialist again.';
+}
+/** Profile evidence of a project agent: installed also carries the definition path and its hash. */
+const withDefinition = (evidence, definition) => (evidence ? { ...evidence, installed: { ...evidence.installed, definition: definition.definition, definition_sha256: definition.definition_sha256 } } : evidence);
+const withEvidence = (evaluation, definition) => ({ ...evaluation, profile_evidence: withDefinition(evaluation.profile_evidence, definition),
+  fresh_profile_evidence: withDefinition(evaluation.fresh_profile_evidence, definition) });
+/** A required replacement built from an evaluation's fresh values (they equal its own values when it already requires one). */
+function asReplacement(evaluation, reason, change) {
+  const parameters = evaluation.fresh_agent_parameters ?? evaluation.agent_parameters, evidence = evaluation.fresh_profile_evidence ?? evaluation.profile_evidence;
+  return { ...evaluation, decision: 'replacement-required', mode: 'replacement', call: 'agent', runtime_id: null, reason, profile_change: change ?? null,
+    agent_parameters: parameters ? { ...parameters } : {}, profile_evidence: evidence ? structuredClone(evidence) : null,
+    fresh_agent_parameters: parameters ? { ...parameters } : null, fresh_profile_evidence: evidence ? structuredClone(evidence) : null };
+}
+/** The generated reason of a replacement that changes a worker's agent (decision 004 item 3); the recorder requires it verbatim. */
+export function agentChangeReason(anchorId, from, to) {
+  return 'agent changed since ' + anchorId + ': ' + from + '→' + to + '; a resume cannot change the agent';
+}
+/**
+ * The project definition recorded at a worker's anchor ({model, effort, max_turns, max_turns_raw, definition, definition_sha256}),
+ * from its profile_evidence.installed; null for a built-in anchor or one recorded without a definition.
+ */
+export function anchorInstalled(anchor) {
+  const installed = anchor?.profile_evidence?.installed;
+  if (!installed || typeof installed.definition !== 'string' || anchor.agent?.source !== 'project') return null;
+  return { model: installed.model ?? null, effort: installed.effort ?? null, max_turns: installed.max_turns ?? null,
+    max_turns_raw: installed.max_turns === null || installed.max_turns === undefined ? null : String(installed.max_turns),
+    definition: installed.definition, definition_sha256: installed.definition_sha256 ?? null };
+}
 
 /**
  * CLI: dispatch-profile. deps: { root, taskConfiguration(root, taskPath), readTaskRecords(taskPath, {tasksRoot}), workerState(records),
- * installedProfiles: { <role>: {...} }, env }. Returns { output, exitCode }: 0 dispatch/resume/replacement-required, 1 blocked,
- * 2 invalid input, 3 precondition (taskConfiguration throws F7 preconditions; the caller maps them to exit 3).
+ * installedProfiles: { <role>: {...} }, inspectAgent(name) (routing.mjs inspectAgentDefinition; needed only for a project agent), env }.
+ * --agent names a project specialist declared for the role in the latest resolution (otherwise usage.agent), or kordrun:<role> for the
+ * built-in. Without it a worker keeps its anchor's agent; a resume of a specialist is evaluated against the definition recorded at the
+ * anchor. An --agent that differs from an anchored worker's agent gives replacement-required with a generated reason
+ * (agentChangeReason) and fresh values for the new agent (decision 004 item 3). An anchor agent that is no longer declared for the role
+ * is blocked with agent.not-declared (notDeclaredMessage), pointing to --agent kordrun:<role>. Without a project agent the output is unchanged (no `agent` key). Returns { output, exitCode }: 0 dispatch/resume/replacement-required,
+ * 1 blocked, 2 invalid input, 3 precondition (taskConfiguration throws F7 preconditions; the caller maps them to exit 3).
  */
 export async function dispatchProfileMain(args, deps) {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { role: { type: 'string' }, worker: { type: 'string' } } });
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { role: { type: 'string' }, worker: { type: 'string' }, agent: { type: 'string' } } });
   } catch (error) { return invalid('usage', String(error.message).split(/\r?\n/)[0] + '; usage: ' + USAGE); }
   const { values, positionals } = parsed;
   if (positionals.length !== 1 || !values.role || !values.worker) return invalid('usage', 'usage: ' + USAGE);
   const role = values.role.startsWith('kordrun:') ? values.role.slice('kordrun:'.length) : values.role;
   if (!PROFILE_ROLES.includes(role)) return invalid('usage.role', 'unknown role ' + JSON.stringify(values.role.slice(0, 80)) + '; use one of ' + PROFILE_ROLES.join(', ') + ' (optionally prefixed kordrun:)');
   if (!workerPattern.test(values.worker)) return invalid('usage.worker', 'invalid worker ID ' + JSON.stringify(values.worker.slice(0, 80)));
+  if (values.agent !== undefined && values.agent !== 'kordrun:' + role && !agentPattern.test(values.agent)) {
+    return invalid('usage.agent', 'invalid agent ' + JSON.stringify(values.agent.slice(0, 80)) + '; name a declared project specialist or kordrun:' + role + ' for the built-in agent');
+  }
   const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
   const configuration = deps.taskConfiguration(deps.root, taskPath);
   if (configuration.configured && configuration.state === 'changed-unresolved') {
@@ -211,16 +267,62 @@ export async function dispatchProfileMain(args, deps) {
   const worker = reuseContext.worker;
   if (worker && worker.role !== 'kordrun:' + role) return invalid('worker.role', 'worker ' + values.worker + ' holds role ' + worker.role + '; a worker must retain its role');
   if (worker?.active) return invalid('worker.active', 'worker ' + values.worker + ' has an active dispatch; record its result first');
-  let evaluation;
-  if (configuration.configured) {
-    const latest = configuration.latest?.resolution ?? {};
-    evaluation = evaluateProfile({ role, configured: latest.configured_profiles?.[role] ?? null, effective: latest.effective?.profiles?.effective?.[role] ?? {},
-      installed: deps.installedProfiles?.[role] ?? null, anchor, reuseContext });
-  } else evaluation = evaluateProfile({ role, configured: null, effective: null, installed: null, anchor, reuseContext });
+  // The agent: --agent <name> (a declared specialist), --agent kordrun:<role> (the built-in) or, without the flag, the worker's
+  // anchor agent (read defensively: records without the field mean built-in) or the built-in for a new worker. null is the built-in.
+  const builtinName = 'kordrun:' + role;
+  const anchored = anchor ? (anchor.agent?.source === 'project' ? anchor.agent.name : null) : null;
+  const agentName = values.agent === undefined ? anchored : values.agent === builtinName ? null : values.agent;
+  const specialists = configuration.configured ? configuration.latest?.resolution?.effective?.agents?.specialists ?? [] : [];
+  const declared = agentName !== null && specialists.some(item => item.agent === agentName && item.roles.includes(role));
+  if (agentName !== null && agentName !== anchored && !declared) {
+    return invalid('usage.agent', 'project agent ' + agentName + ' is not a specialist declared for ' + role + ' in the latest configuration resolution' +
+      (configuration.configured ? '' : ' (the task is not configured)'));
+  }
+  // Changing the agent of an anchored worker is a required replacement with a generated reason (decision 004 item 3).
+  const changeReason = anchor && agentName !== anchored ? agentChangeReason(anchor.dispatch_id, anchored ?? builtinName, agentName ?? builtinName) : null;
+  const inspect = () => {
+    if (typeof deps.inspectAgent !== 'function') throw new Error('dispatch-profile needs inspectAgent to evaluate project agent ' + agentName);
+    return deps.inspectAgent(agentName);
+  };
+  const latestResolution = configuration.latest?.resolution ?? {};
+  const evaluate = installed => (configuration.configured
+    ? evaluateProfile({ role, configured: latestResolution.configured_profiles?.[role] ?? null, effective: latestResolution.effective?.profiles?.effective?.[role] ?? {},
+      installed, anchor, reuseContext })
+    : evaluateProfile({ role, configured: null, effective: null, installed: null, anchor, reuseContext }));
+  const installedOf = definition => ({ model: definition.model, effort: definition.effort, max_turns: definition.max_turns, max_turns_raw: definition.max_turns_raw });
+  /** Evaluate against a live project definition: blocked unless its check is ok; the evidence names the definition and hash. */
+  const live = () => {
+    const definition = inspect();
+    const evaluation = evaluate(installedOf(definition));
+    return { definition, evaluation: definition.status === 'ok' ? withEvidence(evaluation, definition) : definitionBlocked(evaluation, agentName, definition) };
+  };
+  let definition = null, evaluation;
+  if (agentName === null) evaluation = evaluate(deps.installedProfiles?.[role] ?? null);
+  else if (!declared) {
+    // Only the anchor's own agent reaches here undeclared (others are usage.agent): blocked, evaluated against the recorded definition.
+    const snapshot = anchorInstalled(anchor);
+    definition = { status: 'ok', definition: snapshot?.definition ?? anchor.agent.definition, definition_sha256: snapshot?.definition_sha256 ?? anchor.agent.definition_sha256 };
+    evaluation = blockedBy(evaluate(snapshot), { code: 'agent.not-declared', severity: 'error', field: 'agent', message: notDeclaredMessage(agentName, anchor.dispatch_id, role) });
+  } else if (!changeReason && anchorInstalled(anchor)) {
+    // A resume of a specialist worker is evaluated against the definition recorded at its anchor (no repository check; drift is
+    // advisory). A replacement it requires is a new instance, evaluated against the current definition.
+    const snapshot = anchorInstalled(anchor);
+    definition = { status: 'ok', definition: snapshot.definition, definition_sha256: snapshot.definition_sha256 };
+    evaluation = withEvidence(evaluate(snapshot), definition);
+    if (evaluation.decision === 'replacement-required') {
+      const current = live();
+      definition = current.definition;
+      evaluation = current.evaluation.decision === 'blocked' ? current.evaluation : asReplacement(current.evaluation,
+        current.evaluation.decision === 'replacement-required' ? current.evaluation.reason : evaluation.reason, current.evaluation.profile_change ?? evaluation.profile_change);
+    }
+  } else ({ definition, evaluation } = live());
+  if (changeReason && evaluation.decision !== 'blocked') evaluation = asReplacement(evaluation, changeReason, evaluation.profile_change);
   const latest = configuration.configured ? configuration.latest : null;
   const output = {
     kind: 'kordrun-dispatch-profile', schema: 1, configured: Boolean(configuration.configured),
-    task: taskPath, role, agent_type: 'kordrun:' + role, worker_id: values.worker,
+    task: taskPath, role, agent_type: definition ? agentName : 'kordrun:' + role,
+    ...(definition ? { agent: { source: 'project', name: agentName, definition: definition.definition, definition_sha256: definition.definition_sha256 } } : {}),
+    worker_id: values.worker,
     decision: evaluation.decision, mode: evaluation.mode, call: evaluation.call, runtime_id: evaluation.runtime_id,
     agent_parameters: evaluation.agent_parameters, profile_evidence: evaluation.profile_evidence,
     fresh_agent_parameters: evaluation.fresh_agent_parameters, fresh_profile_evidence: evaluation.fresh_profile_evidence,

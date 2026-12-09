@@ -7,7 +7,7 @@ import { hostname, uptime } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { evaluateProfile, evaluationInput, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
+import { evaluateProfile, evaluationInput, agentChangeReason, anchorInstalled, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
 
 const MARKER = '<!-- dayflow-generated-task-record:1 -->';
 const MAX = 2 * 1024 * 1024;
@@ -264,7 +264,16 @@ function profileEvidence(value, event) {
     if (!nullableText(entry.model) || !nullableText(entry.effort) || (entry.max_turns !== null && !positiveInt(entry.max_turns))) fail(label + ' values');
     return { model: entry.model, effort: entry.effort, max_turns: entry.max_turns };
   };
-  const configured = profile(value.configured, 'configured'), effective = profile(value.effective, 'effective'), installed = profile(value.installed, 'installed');
+  // A project agent's evidence also names its definition file and hash (both or neither; plan revision 2 section 3.3).
+  const projectInstalled = object(value.installed) && (Object.hasOwn(value.installed, 'definition') || Object.hasOwn(value.installed, 'definition_sha256'));
+  const configured = profile(value.configured, 'configured'), effective = profile(value.effective, 'effective');
+  let installed;
+  if (projectInstalled) {
+    const { definition, definition_sha256: hash, ...rest } = value.installed;
+    if (!Object.hasOwn(value.installed, 'definition') || !Object.hasOwn(value.installed, 'definition_sha256') || typeof definition !== 'string' ||
+        !/^\.claude\/agents\/[a-z][a-z0-9]*(-[a-z0-9]+)*\.md$/.test(definition) || typeof hash !== 'string' || !HEX64.test(hash)) fail('installed definition and definition_sha256');
+    installed = { ...profile(rest, 'installed'), definition, definition_sha256: hash };
+  } else installed = profile(value.installed, 'installed');
   if (!positiveInt(installed.max_turns)) fail('installed max_turns must be a verified integer');
   if (!Array.isArray(value.warnings) || value.warnings.length > 10) fail('warnings');
   const warnings = value.warnings.map(item => {
@@ -289,6 +298,67 @@ function profileEvidence(value, event) {
   return { schema: 1, role: value.role, config_record: value.config_record, configured, effective, installed,
     requested: resume ? null : settings(value.requested), in_effect_from: resume ? value.in_effect_from : null, in_effect: resume ? settings(value.in_effect) : null,
     warnings, profile_change: change };
+}
+// Agent routing fields (plan revision 2 section 3.4). Shape only; the record-time rules are in enforceRouting.
+const HEX64 = /^[a-f0-9]{64}$/;
+const ROUTING_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+// Skill names use the configuration id pattern, like agent names, so no name can act as a git pathspec glob (review m2).
+const SKILL_NAME = /^(?=.{1,200}$)[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+const MAX_ROUTING_ITEMS = 8;
+export const ROUTING_REPOSITORY_REQUIRED = 'record dispatches with project agents or skills through the plugin runtime';
+/** The dispatch `agent`: {source: project|builtin, name, definition, definition_sha256, tags, reason}. */
+function agentField(value, event) {
+  const fail = message => { throw new Error('Invalid dispatch agent: ' + message + '.'); };
+  const fields = ['source', 'name', 'definition', 'definition_sha256', 'tags', 'reason'];
+  if (!object(value) || Object.keys(value).some(key => !fields.includes(key)) || fields.some(key => !Object.hasOwn(value, key))) {
+    fail('use exactly {source, name, definition, definition_sha256, tags, reason}');
+  }
+  if (!Array.isArray(value.tags) || value.tags.length > MAX_ROUTING_ITEMS || value.tags.some(tag => typeof tag !== 'string' || !ROUTING_ID.test(tag)) ||
+      new Set(value.tags).size !== value.tags.length) fail('tags must list at most 8 unique tags matching ' + ROUTING_ID.source);
+  if (!PROFILE_ROLE.test(event.role)) fail('agent is recorded only for kordrun:<role> dispatches');
+  if (value.source === 'project') {
+    if (typeof value.name !== 'string' || !ROUTING_ID.test(value.name) || value.name.startsWith('kordrun')) fail('a project agent name matches ' + ROUTING_ID.source + ' and does not start with kordrun');
+    if (value.definition !== '.claude/agents/' + value.name + '.md') fail('a project agent definition is .claude/agents/' + value.name + '.md');
+    if (typeof value.definition_sha256 !== 'string' || !HEX64.test(value.definition_sha256)) fail('a project agent records its definition_sha256');
+    if (!value.tags.length) fail('a project agent records 1 to 8 tags');
+    if (value.reason !== null && !text(value.reason, 400)) fail('reason is null or text of at most 400 characters');
+  } else if (value.source === 'builtin') {
+    if (value.name !== event.role) fail('a built-in agent names the dispatch role ' + event.role);
+    if (value.definition !== null || value.definition_sha256 !== null) fail('a built-in agent records definition and definition_sha256 as null');
+    if (!text(value.reason, 400)) fail('a built-in agent records its reason (a fallback code or text of at most 400 characters)');
+  } else fail('source must be project or builtin');
+  return { source: value.source, name: value.name, definition: value.definition, definition_sha256: value.definition_sha256, tags: [...value.tags], reason: value.reason };
+}
+/** The dispatch `skills`: 0 to 8 {name, path, purpose, sha256}; [] records "evaluated, none selected". */
+function skillsField(value) {
+  const fail = message => { throw new Error('Invalid dispatch skills: ' + message + '.'); };
+  if (!Array.isArray(value) || value.length > MAX_ROUTING_ITEMS) fail('skills must list at most 8 skills');
+  const skills = value.map(item => {
+    const fields = ['name', 'path', 'purpose', 'sha256'];
+    if (!object(item) || Object.keys(item).some(key => !fields.includes(key)) || fields.some(key => !Object.hasOwn(item, key))) fail('each skill is exactly {name, path, purpose, sha256}');
+    if (typeof item.name !== 'string' || !SKILL_NAME.test(item.name)) fail('a skill name matches ' + ROUTING_ID.source);
+    if (item.path !== '.claude/skills/' + item.name + '/SKILL.md') fail('skill ' + item.name + ' has the path .claude/skills/' + item.name + '/SKILL.md');
+    if (!text(item.purpose, 200)) fail('skill ' + item.name + ' has a purpose of at most 200 characters');
+    if (typeof item.sha256 !== 'string' || !HEX64.test(item.sha256)) fail('skill ' + item.name + ' records its sha256');
+    return { name: item.name, path: item.path, purpose: item.purpose, sha256: item.sha256 };
+  });
+  if (new Set(skills.map(skill => skill.name)).size !== skills.length) fail('skill names must be unique');
+  return skills;
+}
+/** The result `reported_application` (worker-reported): 1 to 8 {skill, status: applied|not-applied, note: null|text<=200}. */
+function reportedApplication(value) {
+  const fail = message => { throw new Error('Invalid reported_application: ' + message + '.'); };
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_ROUTING_ITEMS) fail('list 1 to 8 skills');
+  const entries = value.map(item => {
+    const fields = ['skill', 'status', 'note'];
+    if (!object(item) || Object.keys(item).some(key => !fields.includes(key)) || fields.some(key => !Object.hasOwn(item, key))) fail('each entry is exactly {skill, status, note}');
+    if (typeof item.skill !== 'string' || !SKILL_NAME.test(item.skill)) fail('skill names one dispatched skill (matching ' + ROUTING_ID.source + ')');
+    if (!['applied', 'not-applied'].includes(item.status)) fail('status is applied or not-applied');
+    if (item.note !== null && !text(item.note, 200)) fail('note is null or text of at most 200 characters');
+    return { skill: item.skill, status: item.status, note: item.note };
+  });
+  if (new Set(entries.map(entry => entry.skill)).size !== entries.length) fail('each skill is reported once');
+  return entries;
 }
 // Input mode validates coordinator-supplied events; stored mode also accepts runtime-only event types.
 function normalize(input, mode = 'input') {
@@ -323,11 +393,12 @@ function normalize(input, mode = 'input') {
       throw new Error('Invalid task override record.');
     }
   } else if (type === 'dispatch') {
-    keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'profile_evidence', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason'],
-      ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
+    keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'profile_evidence', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason',
+      'agent', 'skills'], ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
     event = { type, dispatch_id: input.dispatch_id, worker_id: input.worker_id, mode: input.mode, role: input.role,
       runtime_id: optionalText(input.runtime_id), profile: input.profile ?? null, phase: optionalText(input.phase), group: optionalText(input.group),
       dependencies: strings(input.dependencies), ownership: strings(input.ownership), snapshot: optionalText(input.snapshot), prompt_path: input.prompt_path, reason: optionalText(input.reason) };
+    if (event.mode === 'replacement' && !text(event.reason)) throw new Error('Invalid dispatch: a replacement records its reason.');
     if (!id(event.dispatch_id) || !id(event.worker_id) || !['new', 'resume', 'replacement'].includes(event.mode) || !text(event.role, 200) ||
         !pathOK(event.prompt_path) || !validStrings(event.dependencies) || !validStrings(event.ownership) ||
         ['runtime_id', 'phase', 'group', 'snapshot', 'reason'].some(key => event[key] !== null && !text(event[key])) ||
@@ -341,11 +412,15 @@ function normalize(input, mode = 'input') {
       if (event.profile !== null) throw new Error('profile_evidence and the legacy profile are mutually exclusive.');
       event.profile_evidence = profileEvidence(input.profile_evidence, event);
     }
+    // Optional agent routing fields (plan revision 2 section 3.4); omitted when absent so records without them keep their exact shape.
+    if (Object.hasOwn(input, 'agent')) event.agent = agentField(input.agent, event);
+    if (Object.hasOwn(input, 'skills')) event.skills = skillsField(input.skills);
   } else if (type === 'result') {
-    keys(input, ['type', 'dispatch_id', 'outcome', 'result_path', 'runtime_id'], ['type', 'dispatch_id', 'outcome', 'result_path']);
+    keys(input, ['type', 'dispatch_id', 'outcome', 'result_path', 'runtime_id', 'reported_application'], ['type', 'dispatch_id', 'outcome', 'result_path']);
     event = { type, dispatch_id: input.dispatch_id, outcome: input.outcome, result_path: input.result_path, runtime_id: optionalText(input.runtime_id) };
     if (!id(event.dispatch_id) || !['completed', 'partial', 'failed', 'cancelled'].includes(event.outcome) || !pathOK(event.result_path) ||
         (event.runtime_id !== null && !text(event.runtime_id))) throw new Error('Invalid result.');
+    if (Object.hasOwn(input, 'reported_application')) event.reported_application = reportedApplication(input.reported_application);
   } else if (type === 'follow-up') {
     const starting = input.action === 'start' || input.action === 'continue';
     const allowed = starting
@@ -515,22 +590,37 @@ function stateFor(records) {
           throw new Error('A resume must name the settings in effect from the worker\'s anchor dispatch.');
         }
       }
+      // Effective agent and skills (plan revision 2 section 3.4): a new dispatch states them or means built-in / none; a resume
+      // inherits them from the worker (a restatement must be equal, checked for new events only); a replacement states new values
+      // or inherits the previous ones. `from` is the dispatch that stated the value.
+      const effective = field => (event.mode !== 'resume' && Object.hasOwn(event, field) ? { value: event[field], from: event.dispatch_id }
+        : event.mode === 'new' ? { value: null, from: null } : prior[field + '_state'] ?? { value: null, from: null });
+      const agentState = effective('agent'), skillsState = effective('skills');
       // The anchor is the most recent new/replacement dispatch; a resume never moves it.
       const anchor = event.mode === 'resume' ? prior.anchor
-        : { dispatch_id: event.dispatch_id, sequence: record.sequence, profile_evidence: evidence ?? null, legacy_profile: event.profile ?? null };
+        : { dispatch_id: event.dispatch_id, sequence: record.sequence, profile_evidence: evidence ?? null, legacy_profile: event.profile ?? null,
+          agent: agentState.value, skills: skillsState.value };
       // Runtime IDs retired by replacements accumulate; a resume or a result never clears them. Replay never rejects on them
       // (historical records stay readable); new events are checked in enforceRuntimeIdentity.
       const retired = [...(prior?.retired_runtime_ids ?? [])];
       if (event.mode === 'replacement' && prior.runtime_id !== null && !retired.includes(prior.runtime_id)) retired.push(prior.runtime_id);
-      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor, retired_runtime_ids: retired };
+      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor, retired_runtime_ids: retired,
+        agent_state: agentState, skills_state: skillsState };
       state.workers.set(event.worker_id, worker);
-      state.dispatches.set(event.dispatch_id, { event, result: null, scope: state.active_follow_up?.id ?? null });
+      state.dispatches.set(event.dispatch_id, { event, result: null, scope: state.active_follow_up?.id ?? null, agent: agentState, skills: skillsState });
       state.delivery = null;
     } else if (event.type === 'result') {
       const dispatch = state.dispatches.get(event.dispatch_id);
       if (!dispatch || dispatch.result) throw new Error('Result needs one unfinished dispatch.');
       const worker = state.workers.get(dispatch.event.worker_id);
       if (event.runtime_id !== null && worker.runtime_id !== null && event.runtime_id !== worker.runtime_id) throw new Error('Result runtime ID conflicts with dispatch.');
+      // Worker-reported application names only the skills in effect for that dispatch (stated or inherited).
+      if (event.reported_application) {
+        const names = (dispatch.skills.value ?? []).map(skill => skill.name);
+        const unknown = event.reported_application.filter(entry => !names.includes(entry.skill)).map(entry => entry.skill);
+        if (unknown.length) throw new Error('reported_application names skills that dispatch ' + event.dispatch_id + ' did not carry: ' + unknown.join(', ') +
+          ' (in effect: ' + (names.join(', ') || 'none') + ').');
+      }
       worker.runtime_id = event.runtime_id ?? worker.runtime_id;
       worker.active = false; worker.outcome = event.outcome;
       dispatch.result = event;
@@ -686,12 +776,28 @@ export function workerState(records) {
       retired_runtime_ids: [...worker.retired_runtime_ids],
       anchor:worker.anchor ? { dispatch_id: worker.anchor.dispatch_id, sequence: worker.anchor.sequence,
         profile_evidence: worker.anchor.profile_evidence ? structuredClone(worker.anchor.profile_evidence) : null,
-        legacy_profile: worker.anchor.legacy_profile ? { ...worker.anchor.legacy_profile } : null } : null };
+        legacy_profile: worker.anchor.legacy_profile ? { ...worker.anchor.legacy_profile } : null,
+        agent: worker.anchor.agent ? structuredClone(worker.anchor.agent) : null, skills: worker.anchor.skills ? structuredClone(worker.anchor.skills) : null } : null,
+      // Effective agent and skills (null: the built-in role / none) and the dispatch that stated them.
+      agent: worker.agent_state.value ? structuredClone(worker.agent_state.value) : null, skills: worker.skills_state.value ? structuredClone(worker.skills_state.value) : null,
+      agent_from: worker.agent_state.from, skills_from: worker.skills_state.from };
   }
   const context = state.active_follow_up?.continuations.at(-1)?.event ?? state.active_follow_up?.start.event ?? null;
   return { workers,
     reuse_context: { follow_up_id: state.active_follow_up?.id ?? null, session_id: context?.session_id ?? null, context_mode: context?.context_mode ?? null },
     config_records: [...state.config_records], latest_config_record: state.config_records.at(-1) ?? null };
+}
+/**
+ * Effective agent and skills per dispatch (stated or inherited; null is the built-in role / none recorded) with the dispatch that
+ * stated them, from already verified records: Map dispatch_id -> { agent, agent_from, skills, skills_from }. Used by the report.
+ */
+export function dispatchRouting(records) {
+  const routing = new Map();
+  for (const [dispatchId, entry] of stateFor(records).dispatches) {
+    routing.set(dispatchId, { agent: entry.agent.value ? structuredClone(entry.agent.value) : null, agent_from: entry.agent.from,
+      skills: entry.skills.value ? structuredClone(entry.skills.value) : null, skills_from: entry.skills.from });
+  }
+  return routing;
 }
 /**
  * New-event-only runtime identity check (configured and unconfigured tasks; never applied to historical records): a runtime ID
@@ -781,7 +887,83 @@ const PROFILE_ROLE = new RegExp('^kordrun:(' + PROFILE_ROLES.join('|') + ')$');
  * New-event-only enforcement for configured tasks (never applied to historical records): kordrun:<role> dispatches need
  * profile_evidence equal to the runtime recomputation from the latest resolution, the worker's anchor and the installed definitions.
  */
-function enforceProfile(task, records, event, installedProfiles) {
+/** The effective agent of a dispatch about to be recorded: stated, or inherited on a resume or replacement; null is the built-in role. */
+function dispatchAgent(prior, event) {
+  if (event.mode !== 'resume' && Object.hasOwn(event, 'agent')) return event.agent;
+  return event.mode === 'new' ? null : prior?.agent ?? null;
+}
+/**
+ * New-event-only agent and skill rules (plan revision 2 section 3.4; never applied on replay). A resume restating agent or skills
+ * must equal the worker's effective values and checks no repository file. A new or replacement dispatch whose effective agent is a
+ * project agent, or whose effective skills are not empty, needs the repository dependency (plugin runtime) and: a configured task, the
+ * specialist declared for the bare role in the latest resolution, tags among its declared tags, an ok definition with an equal hash;
+ * each skill eligible with an equal hash and its path in the dispatch prompt. "Only path and purpose" beyond that is protocol.
+ */
+function enforceRouting(task, records, event, repository) {
+  if (event.type !== 'dispatch') return;
+  // Without either field only a replacement can carry routing (inherited from its worker), so other dispatches skip the replay.
+  if (!Object.hasOwn(event, 'agent') && !Object.hasOwn(event, 'skills') && (event.mode === 'new' || event.mode === 'resume')) return;
+  if (records.some(record => record.event.type === 'dispatch' && record.event.dispatch_id === event.dispatch_id)) return;
+  const state = workerState(records);
+  const prior = Object.hasOwn(state.workers, event.worker_id) ? state.workers[event.worker_id] : null;
+  // The replay reports structural errors (resume or replacement without a worker, new on an existing one) with its own messages.
+  if ((event.mode === 'new') === Boolean(prior)) return;
+  if (event.mode === 'resume') {
+    for (const field of ['agent', 'skills']) {
+      if (Object.hasOwn(event, field) && canonical(event[field]) !== canonical(prior[field])) {
+        throw new Error('A resume inherits ' + field + ' from ' + (prior[field + '_from'] ?? 'its anchor (none recorded)') + '; omit ' + field +
+          ' or restate it exactly, and record a replacement to change it.');
+      }
+    }
+    return;
+  }
+  const agent = dispatchAgent(prior, event);
+  const skills = Object.hasOwn(event, 'skills') ? event.skills : event.mode === 'replacement' ? prior?.skills ?? null : null;
+  const project = agent?.source === 'project';
+  if (!project && !skills?.length) return;
+  if (!object(repository) || typeof repository.agent !== 'function' || typeof repository.skill !== 'function') throw new Error(ROUTING_REPOSITORY_REQUIRED);
+  if (project) {
+    const resolutions = records.filter(record => record.event.type === 'config-resolution');
+    if (!resolutions.length) throw new Error('project agent ' + agent.name + ' is recorded only for configured tasks with declared specialists (no configuration resolution record exists).');
+    const role = event.role.slice('kordrun:'.length);
+    const specialists = resolutionEvidence(task, resolutions.at(-1)).resolution.effective?.agents?.specialists ?? [];
+    const declared = specialists.find(item => item.agent === agent.name);
+    if (!declared || !declared.roles.includes(role)) throw new Error('project agent ' + agent.name + ' is not a specialist declared for ' + role + ' in the latest configuration resolution.');
+    const outside = agent.tags.filter(tag => !declared.tags.includes(tag));
+    if (outside.length) throw new Error('project agent ' + agent.name + ' tags must be among its declared tags (' + declared.tags.join(', ') + '); not declared: ' + outside.join(', ') + '.');
+    const now = repository.agent(agent.name);
+    if (now.status !== 'ok') throw new Error('project agent ' + agent.name + ' definition ' + agent.definition + ' is ' + now.status + '; commit an unmodified definition and rerun dispatch-profile.');
+    if (now.definition_sha256 !== agent.definition_sha256) {
+      throw new Error('project agent ' + agent.name + ' definition hash differs from the current ' + agent.definition + ' (' + now.definition_sha256 + '); rerun routing and record the current hash.');
+    }
+  }
+  if (skills?.length) {
+    let prompt;
+    try { prompt = utf8.decode(readFileSync(file(task, event.prompt_path))).replaceAll('\r\n', '\n'); } catch { prompt = null; }
+    for (const skill of skills) {
+      const now = repository.skill(skill.name);
+      if (now.status === 'manual-only') throw new Error('skill ' + skill.name + ' is manual-only (disable-model-invocation: true).');
+      if (now.status !== 'eligible') throw new Error('skill ' + skill.name + ' is not eligible (' + now.status + '); select only skills listed as eligible by runtime routing.');
+      if (now.sha256 !== skill.sha256) throw new Error('skill ' + skill.name + ' changed: its sha256 differs from the current ' + skill.path + ' (' + now.sha256 + '); rerun routing.');
+      if (prompt === null || !prompt.includes(skill.path)) throw new Error('skill ' + skill.name + ': its path ' + skill.path + ' must occur in the dispatch prompt ' + event.prompt_path + '.');
+    }
+  }
+}
+/** `installed` for the profile evaluation: the built-in definition, a project agent's live definition, or on a resume the anchor's snapshot. */
+function installedFor(prior, event, installedProfiles, repository, role) {
+  const agent = dispatchAgent(prior, event);
+  if (agent?.source !== 'project') return { installed: installedProfiles[role] ?? null, definition: null };
+  if (event.mode === 'resume') {
+    const snapshot = anchorInstalled(prior?.anchor);
+    if (snapshot) return { installed: snapshot, definition: { definition: snapshot.definition, definition_sha256: snapshot.definition_sha256 } };
+  }
+  if (!object(repository) || typeof repository.agent !== 'function') throw new Error(ROUTING_REPOSITORY_REQUIRED);
+  const now = repository.agent(agent.name);
+  return { installed: { model: now.model, effort: now.effort, max_turns: now.max_turns, max_turns_raw: now.max_turns_raw },
+    definition: { definition: now.definition, definition_sha256: now.definition_sha256 } };
+}
+const withDefinition = (evidence, definition) => (evidence && definition ? { ...evidence, installed: { ...evidence.installed, ...definition } } : evidence);
+function enforceProfile(task, records, event, installedProfiles, repository) {
   const resolutions = records.filter(record => record.event.type === 'config-resolution');
   if (!resolutions.length) {
     if (event.profile_evidence) throw new Error('profile_evidence is recorded only for configured tasks (no configuration resolution record exists).');
@@ -799,23 +981,30 @@ function enforceProfile(task, records, event, installedProfiles) {
   if (records.some(record => record.event.type === 'dispatch' && record.event.dispatch_id === event.dispatch_id)) return;
   const latest = resolutionEvidence(task, resolutions.at(-1)).resolution;
   const { anchor, reuseContext } = evaluationInput(state, event.worker_id);
+  // A project agent's definition supplies `installed` (enforceRouting has checked it for new and replacement dispatches).
+  const { installed, definition } = installedFor(prior, event, installedProfiles, repository, role);
   const result = evaluateProfile({ role, configured: latest.configured_profiles?.[role] ?? null, effective: latest.effective?.profiles?.effective?.[role] ?? {},
-    installed: installedProfiles[role] ?? null, anchor, reuseContext });
+    installed, anchor, reuseContext });
   if (result.decision === 'blocked') {
     throw new Error(event.role + ' is blocked by its profile: ' + result.diagnostics.filter(item => item.severity === 'error').map(item => item.message).join(' ') +
       ' Do not dispatch; record a checkpoint with this diagnostic.');
   }
+  // A replacement that changes the agent is required, with the generated reason naming both agents (decision 004 item 3).
+  const fromName = prior?.agent?.name ?? event.role, toName = dispatchAgent(prior, event)?.name ?? event.role;
+  const agentReason = prior && event.mode === 'replacement' && fromName !== toName ? agentChangeReason(prior.anchor?.dispatch_id ?? 'the previous dispatch', fromName, toName) : null;
+  const decision = agentReason ? 'replacement-required' : result.decision;
   const allowed = { new: ['dispatch'], resume: ['resume'], replacement: ['resume', 'replacement-required'] }[event.mode];
-  if (!allowed.includes(result.decision)) {
-    throw new Error('Dispatch mode ' + event.mode + ' does not match the runtime decision ' + result.decision + (result.reason ? ' (' + result.reason + ')' : '') + '.');
+  if (!allowed.includes(decision)) {
+    throw new Error('Dispatch mode ' + event.mode + ' does not match the runtime decision ' + decision + (result.reason ? ' (' + result.reason + ')' : '') + '.');
   }
-  const expected = event.mode === 'replacement' ? result.fresh_profile_evidence : result.profile_evidence;
+  const expected = withDefinition(event.mode === 'replacement' ? result.fresh_profile_evidence : result.profile_evidence, definition);
   if (canonical(event.profile_evidence) !== canonical(expected)) {
     throw new Error('profile_evidence differs from the runtime-computed profile; rerun dispatch-profile (the configuration or installed definitions may have changed) and record its output verbatim.');
   }
   // A required replacement records the generated reason verbatim; a replacement chosen for another reason keeps free text.
-  if (event.mode === 'replacement' && result.decision === 'replacement-required' && event.reason !== result.reason) {
-    throw new Error('A required replacement must record the generated reason from dispatch-profile verbatim: ' + result.reason);
+  const requiredReason = agentReason ?? (result.decision === 'replacement-required' ? result.reason : null);
+  if (event.mode === 'replacement' && requiredReason !== null && event.reason !== requiredReason) {
+    throw new Error('A required replacement must record the generated reason from dispatch-profile verbatim: ' + requiredReason);
   }
 }
 const IMPLEMENTER = /(^|:)implementer$/;
@@ -900,6 +1089,24 @@ function settingsInEffect(worker) {
   if (anchor?.legacy_profile) return 'profile (coordinator-reported, legacy): model ' + (anchor.legacy_profile.model ?? 'unavailable') + ', effort ' + (anchor.legacy_profile.effort ?? 'unavailable');
   return 'not recorded';
 }
+/** Ledger dispatch detail for the agent routing fields; empty without them, so other ledgers stay byte-identical. */
+function routingDetail(e, entry) {
+  const parts = [];
+  if (Object.hasOwn(e, 'agent')) parts.push(e.agent.source === 'project' ? 'agent project:' + e.agent.name + ' (tags ' + e.agent.tags.join(', ') + ')' : 'agent built-in (' + e.agent.reason + ')');
+  else if (e.mode !== 'new' && entry?.agent.value) parts.push('agent inherited from ' + entry.agent.from);
+  if (Object.hasOwn(e, 'skills')) parts.push(e.skills.length ? 'skills: ' + e.skills.map(skill => skill.name).join(', ') : 'skills: none selected');
+  else if (e.mode !== 'new' && entry?.skills.value) parts.push('skills inherited from ' + entry.skills.from);
+  return parts;
+}
+/** Ledger result detail for worker-reported skill application. */
+function applicationDetail(e) {
+  if (!e.reported_application) return [];
+  const names = status => e.reported_application.filter(entry => entry.status === status).map(entry => entry.skill).join(', ');
+  const applied = names('applied'), skipped = names('not-applied');
+  return [[...(applied ? ['applied: ' + applied] : []), ...(skipped ? ['not applied: ' + skipped] : [])].join('; ') + ' (worker-reported)'];
+}
+/** Status Agent cell: the worker's effective agent. */
+const agentCell = worker => (worker.agent_state.value?.source === 'project' ? 'project:' + worker.agent_state.value.name : 'built-in');
 function progressDetail(e) {
   const parts = [e.phase];
   if (e.step) parts.push(e.step);
@@ -962,8 +1169,9 @@ function views(records) {
     '| Recorded at (UTC) | Event | Dispatch / worker | Details |', '| --- | --- | --- | --- |'];
   for (const record of records) {
     const e = record.event, reference = evidencePath(e);
-    let detail = e.type === 'dispatch' ? [e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable'), ...(configured ? profileDetail(e) : [])].join(' · ')
-      : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
+    let detail = e.type === 'dispatch' ? [e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable'), ...(configured ? profileDetail(e) : []),
+      ...routingDetail(e, state.dispatches.get(e.dispatch_id))].join(' · ')
+      : e.type === 'result' ? [e.outcome, ...applicationDetail(e)].join(' · ') : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
         : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
         : e.type === 'progress' ? progressDetail(e) : e.type === 'progress-state' ? progressStateDetail(e) : e.type === 'route' ? routeDetail(e)
         : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none')
@@ -1001,7 +1209,15 @@ function views(records) {
   if (!state.reconciled) status.push('', 'Historical open items (not reconciled at delivery); inspect the evidence and PR:');
   else status.push('', state.open_items.length ? 'Recorded open items:' : 'Recorded open items: none.');
   status.push(...state.open_items.map(item => '- ' + md(item)));
-  if (configured) {
+  // An Agent column only when some dispatch carries `agent`, so every other status view stays byte-identical.
+  const agentColumn = records.some(record => record.event.type === 'dispatch' && Object.hasOwn(record.event, 'agent'));
+  if (agentColumn) {
+    status.push('', '| Worker | Role | Agent | Runtime ID | Reported state' + (configured ? ' | Settings in effect |' : ' |'), configured ? '| --- | --- | --- | --- | --- | --- |' : '| --- | --- | --- | --- | --- |');
+    for (const worker of state.workers.values()) {
+      status.push('| ' + [worker.worker_id, worker.role, agentCell(worker), worker.runtime_id, worker.active ? 'active / awaiting result' : worker.outcome,
+        ...(configured ? [settingsInEffect(worker)] : [])].map(md).join(' | ') + ' |');
+    }
+  } else if (configured) {
     status.push('', '| Worker | Role | Runtime ID | Reported state | Settings in effect |', '| --- | --- | --- | --- | --- |');
     for (const worker of state.workers.values()) {
       status.push('| ' + [worker.worker_id, worker.role, worker.runtime_id, worker.active ? 'active / awaiting result' : worker.outcome, settingsInEffect(worker)].map(md).join(' | ') + ' |');
@@ -1078,24 +1294,25 @@ export function recordTask(root, taskPath, input, options = {}) {
   }
 }
 /** Validate one input event against the accumulated records (every record-time rule) and build its record; writes nothing. */
-function newRecord(task, records, input, { installedProfiles, workflow, fixedTime }, batch = null) {
+function newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository }, batch = null) {
   const event = normalize(input);
   if (event.type === 'delivery' && !Object.hasOwn(event, 'open_items')) {
     throw new Error('New delivery records require explicit open_items; use [] only when no gates remain.');
   }
   enforceRuntimeIdentity(records, event);
   enforceRoute(task, records, event, workflow);
-  if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles);
+  enforceRouting(task, records, event, repository);
+  if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles, repository);
   enforceConfiguredRules(task, records, event);
   const record = { schema_version: 1, sequence: records.length + 1, recorded_at: fixedTime ?? new Date().toISOString(), event, evidence: evidence(task, event) };
   if (batch) record.batch = batch;
   stateFor([...records, record]);
   return record;
 }
-function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow } = {}) {
+function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
-  const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime });
+  const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository });
   const targets = viewTargets(task, adoptLegacy);
   directory(task, 'records', true);
   writeFileSync(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
@@ -1108,7 +1325,7 @@ function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoo
  * must be the next sequential one), then every remaining event validated in order against the accumulated records before
  * the first record is written. Interrupted writes are completed by retrying the same input.
  */
-function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow } = {}) {
+function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
   const fail = message => { throw new Error('Invalid batch: ' + message + '.'); };
@@ -1159,7 +1376,7 @@ function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRo
   for (let index = existing.length; index < count; index++) {
     let record;
     try {
-      record = newRecord(task, accumulated, events[index], { installedProfiles, workflow, fixedTime }, { id, index: index + 1, count, sha256 });
+      record = newRecord(task, accumulated, events[index], { installedProfiles, workflow, fixedTime, repository }, { id, index: index + 1, count, sha256 });
     } catch (error) {
       if (error && typeof error.message === 'string') error.message = 'Batch ' + id + ' event ' + (index + 1) + ': ' + error.message + ' Nothing was written.';
       throw error;
@@ -1651,7 +1868,11 @@ export function latestConfigResolution(root, taskPath, { tasksRoot } = {}) {
   return null;
 }
 
-export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow } = {}) {
+/**
+ * CLI (also the runtime `record` command). `repository` ({agent(name), skill(name)} from routing.repositoryDeps) is passed only by the
+ * plugin runtime; without it, dispatches with a project agent or non-empty skills are refused (fail closed).
+ */
+export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow, repository } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     input: { type: 'string' }, render: { type: 'boolean' }, 'adopt-legacy': { type: 'boolean' }, help: { type: 'boolean' },
   } });
@@ -1669,7 +1890,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
-  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow };
+  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow, repository };
   if (values.render) renderTask(root, positionals[0], options);
   else {
     const source = resolve(cwd, values.input), stat = lstatSync(source);

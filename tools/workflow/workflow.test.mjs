@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { startTask, launchSpec, main } from './start-task.mjs';
 import { fingerprint, manifest, compareManifests, validateManifest } from './fingerprint.mjs';
 import { recordTask, renderTask, readTaskRecords } from './task-record.mjs';
-import { validate } from './validate.mjs';
+import { validate, templateProfiles } from './validate.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const date = new Date('2026-12-03T10:20:30.000Z');
@@ -278,13 +278,13 @@ test('tooling validator detects writable reviewer tools and permission expansion
     'tools/workflow/audit-store.mjs', 'tools/workflow/claude-settings.mjs', 'tools/workflow/collector.mjs',
     'tools/workflow/collector-windows.mjs', 'tools/workflow/collector.test.mjs', 'tools/workflow/collector-lifecycle.test.mjs',
     '.github/workflows/workflow-tools.yml']) put(root, path, 'fixture\n');
-  assert.deepEqual(validate(root), []);
+  assert.deepEqual(validate(root, { profiles: templateProfiles(projectRoot) }), []);
   const critic = '.claude/agents/dayflow-plan-critic.md';
   put(root, critic, readFileSync(join(root, critic), 'utf8').replace('Read, Glob, Grep', 'Read, Glob, Grep, Bash'));
   put(root, '.claude/settings.json', JSON.stringify({
     autoMemoryEnabled: false, permissions: { allow: ['Bash(*)'] },
   }));
-  const errors = validate(root);
+  const errors = validate(root, { profiles: templateProfiles(projectRoot) });
   assert.ok(errors.some(message => /read-only/.test(message)), errors.join('\n'));
   assert.ok(errors.some(message => /permission expansion/.test(message)), errors.join('\n'));
 });
@@ -543,7 +543,7 @@ test('validator enforces the intended model and effort profiles for all seven ro
     'tools/workflow/audit-store.mjs', 'tools/workflow/claude-settings.mjs', 'tools/workflow/collector.mjs',
     'tools/workflow/collector-windows.mjs', 'tools/workflow/collector.test.mjs', 'tools/workflow/collector-lifecycle.test.mjs',
     '.github/workflows/workflow-tools.yml']) put(root, path, 'fixture\n');
-  assert.deepEqual(validate(root), []);
+  assert.deepEqual(validate(root, { profiles: templateProfiles(projectRoot) }), []);
   const profiles = {
     planner: ['opus', 'high'], 'plan-critic': ['opus', 'xhigh'],
     implementer: ['opus', 'high'], 'test-writer': ['sonnet', 'high'],
@@ -556,12 +556,12 @@ test('validator enforces the intended model and effort profiles for all seven ro
     assert.match(original, new RegExp('^model: ' + model + '$', 'm'));
     assert.match(original, new RegExp('^effort: ' + effort + '$', 'm'));
     put(root, path, original.replace('model: ' + model, 'model: inherit'));
-    assert.ok(validate(root).some(message => message.startsWith(path) && /model\/effort/.test(message)));
+    assert.ok(validate(root, { profiles: templateProfiles(projectRoot) }).some(message => message.startsWith(path) && /model\/effort/.test(message)));
     put(root, path, original.replace('effort: ' + effort, 'effort: low'));
-    assert.ok(validate(root).some(message => message.startsWith(path) && /model\/effort/.test(message)));
+    assert.ok(validate(root, { profiles: templateProfiles(projectRoot) }).some(message => message.startsWith(path) && /model\/effort/.test(message)));
     put(root, path, original);
   }
-  assert.deepEqual(validate(root), []);
+  assert.deepEqual(validate(root, { profiles: templateProfiles(projectRoot) }), []);
 });
 
 

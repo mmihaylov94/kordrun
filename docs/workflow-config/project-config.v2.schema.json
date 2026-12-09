@@ -119,7 +119,7 @@
     "agents": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["profiles"],
+      "anyOf": [{ "required": ["profiles"] }, { "required": ["specialists"] }],
       "properties": {
         "$comment": { "$ref": "#/$defs/comment" },
         "profiles": {
@@ -135,6 +135,12 @@
             "docs-updater": { "$ref": "#/$defs/profile" },
             "bug-investigator": { "$ref": "#/$defs/profile" }
           }
+        },
+        "specialists": {
+          "type": "array",
+          "$comment": "Project agents (.claude/agents/<agent>.md at the repository root) eligible for workflow roles. The loader checks the document only; the runtime checks each definition at routing, dispatch-profile and record time.",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/specialist" }
         }
       }
     },
@@ -324,6 +330,30 @@
         "$comment": { "$ref": "#/$defs/comment" },
         "path": { "$ref": "#/$defs/relativePath" },
         "when": { "$ref": "#/$defs/text", "$comment": "\"always\" or a condition sentence." }
+      }
+    },
+    "specialist": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "roles", "tags"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "agent": { "$ref": "#/$defs/id", "$comment": "Must not start with kordrun (loader rule specialists.kordrun-prefix)." },
+        "roles": {
+          "type": "array",
+          "$comment": "Writer roles and independent roles (code-reviewer, plan-critic) must not be mixed (loader rule specialists.independence).",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["planner", "plan-critic", "implementer", "test-writer", "code-reviewer", "docs-updater", "bug-investigator"] }
+        },
+        "tags": {
+          "type": "array",
+          "$comment": "At most 8 (loader rule specialists.too-many-tags).",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "description": { "$ref": "#/$defs/text" }
       }
     },
     "profile": {

@@ -18,6 +18,8 @@ import { main as fingerprint, manifest as manifestOf, compareManifests, validate
 // The hook never resolves configuration: hook processes do not load project-context.mjs or the loader.
 const hookEntry = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href && process.argv[2] === 'hook';
 const ctx = hookEntry ? null : await import('./project-context.mjs');
+// Project skill and specialist checks (routing, dispatch-profile, and the recorder's repository deps): never loaded on the hook path.
+const routing = hookEntry ? null : await import('./routing.mjs');
 
 export const RUNTIME = 'kordrun-bootstrap-v1';
 const pluginRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -565,6 +567,21 @@ function recordedProfile(root, taskPath, role) {
     return { model: typeof profile?.model === 'string' ? profile.model : null, effort: typeof profile?.effort === 'string' ? profile.effort : null };
   } catch { return { model: null, effort: null }; }
 }
+/**
+ * Hook mapping for a project agent type in a configured task (plan revision 2 section 3.4, M3): a specialist declared for exactly
+ * one role in the latest resolution gets that role's recorded profile; any other type (several roles, undeclared) gets null, and
+ * the report's hook-time configured values note applies. Reads the recorded resolution only (no loader on the hook path).
+ */
+function specialistProfile(root, taskPath, agentType) {
+  try {
+    const resolution = latestConfigResolution(root, taskPath, { tasksRoot: parentOf(taskPath) })?.resolution;
+    const declared = (resolution?.effective?.agents?.specialists ?? []).find(item => item?.agent === agentType);
+    const roleList = Array.isArray(declared?.roles) ? declared.roles.filter(role => roles.has(role)) : [];
+    if (roleList.length !== 1 || declared.roles.length !== 1) return { model: null, effort: null };
+    const profile = resolution.configured_profiles?.[roleList[0]];
+    return { model: typeof profile?.model === 'string' ? profile.model : null, effort: typeof profile?.effort === 'string' ? profile.effort : null };
+  } catch { return { model: null, effort: null }; }
+}
 /** Store failures that must propagate (nothing written) instead of falling back to the checkout store. */
 const storeFailure = error => STORE_ERROR_CODES.includes(error?.code);
 export function captureHook(payload, { cwd = process.cwd(), store, installedRoot = pluginRoot } = {}) {
@@ -603,6 +620,15 @@ export function captureHook(payload, { cwd = process.cwd(), store, installedRoot
         event.configured_model = source.match(/^model: (.+)$/m)?.[1].trim() ?? null;
         event.configured_effort = source.match(/^effort: (.+)$/m)?.[1].trim() ?? null;
       }
+    }
+  } else if (typeof event.agent_type === 'string' && event.agent_type) {
+    // A project agent type in a configured task: only a specialist declared for exactly one role maps to that role's recorded profile.
+    let configured;
+    try { configured = isConfiguredForHook(root, binding.task_path, task); } catch { configured = true; }
+    if (configured) {
+      const profile = specialistProfile(root, binding.task_path, event.agent_type);
+      event.configured_model = profile.model;
+      event.configured_effort = profile.effort;
     }
   }
   deliverEvent(root, event, storeDir, store);
@@ -654,6 +680,12 @@ export function consumerDeps(root, cwd = root, command = null) {
     root, cwd, taskConfiguration, listBranchTasks, git, gitBytes, preconditionError,
     readTaskRecords: (taskPath, options) => readTaskRecords(root, taskPath, options), workerState,
     ...(command === 'dispatch-profile' ? { installedProfiles: ctx.installedProfiles(agentsDirectory()), env: process.env } : {}),
+    // Live project agent and skill checks (routing.mjs, detectConfig git pattern) for dispatch-profile --agent and runtime routing.
+    ...(command === 'dispatch-profile' || command === 'routing' ? {
+      inspectAgent: name => routing.inspectAgentDefinition(root, name, git),
+      inspectSkill: name => routing.inspectSkill(root, name, git),
+      scanSkills: () => routing.scanSkills(root, git),
+    } : {}),
     readTaskFile: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
     taskFileExists: (taskPath, rel) => taskFileExists(root, taskPath, rel),
     writeTaskFile: (taskPath, rel, data, options) => writeTaskFile(root, taskPath, rel, data, options),
@@ -711,6 +743,7 @@ async function consumer(command, args, root, cwd) {
       }
     } else if (command === 'verify') result = await (await import('./verification.mjs')).verifyMain(args, deps);
     else if (command === 'dispatch-profile') result = await (await import('./dispatch-profile.mjs')).dispatchProfileMain(args, deps);
+    else if (command === 'routing') result = await routing.routingMain(args, deps);
     else if (command === 'delivery-context') result = await (await import('./delivery.mjs')).deliveryContextMain(args, deps);
     else result = await (await import('./ci-readiness.mjs')).ciReadinessMain(args, deps);
     console.log(JSON.stringify(result.output, null, 2));
@@ -966,8 +999,12 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('progress <task-dir> [--record] [--now <iso>]   (read-only live view without --record; --record appends progress-state records on change;');
     console.log('  JSON on stdout; exit 0 any state except probable-stall, 1 probable-stall, 2 invalid input, 3 precondition. Kordrun never stops processes)');
     console.log('delivery-context <task-dir> | ci-readiness <task-dir> --input <bundle>   (JSON on stdout; exit 0 ok, 1 stale/not ready/problems, 2 invalid input, 3 precondition)');
-    console.log('dispatch-profile <task-dir> --role <role> --worker <worker-id>   (before every kordrun: Agent call or SendMessage resume: Agent parameters,');
-    console.log('  profile_evidence and the decision dispatch|resume|replacement-required|blocked; exit 0 decided, 1 blocked, 2 invalid input, 3 precondition)');
+    console.log('dispatch-profile <task-dir> --role <role> --worker <worker-id> [--agent <project-agent>|kordrun:<role>]   (before every Agent call or SendMessage resume:');
+    console.log('  Agent parameters, profile_evidence and the decision dispatch|resume|replacement-required|blocked; --agent names a project specialist declared');
+    console.log('  for the role, or kordrun:<role> for the built-in agent; without it a worker keeps its recorded agent; an --agent that differs from an anchored');
+    console.log('  worker\'s agent gives replacement-required with a generated reason; exit 0 decided, 1 blocked, 2 invalid input, 3 precondition)');
+    console.log('routing <task-dir> [--role <role>] [--tags <t1,t2>]   (read-only: eligible project skills, specialist candidates for a role, recorded selections;');
+    console.log('  JSON on stdout; exit 0 ok, 2 invalid input, 3 precondition)');
     console.log('override <task-dir> --input <file>   (configured tasks: record one explicit user instruction {pointer, value, evidence_path, quote};');
     console.log('  JSON on stdout; exit 0 recorded, 1 rejected by the loader, 2 invalid input, 3 precondition)');
     console.log('<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a repository with a committed kordrun.config.json.');
@@ -982,7 +1019,9 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     // The running artifact's own agent definitions: the recorder recomputes configured-task profile_evidence from them.
     // The task's workflow (task.json) drives the lightweight-route dispatch rules (P2); a held task lock is exit 3 (P1).
     try {
-      return await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow });
+      // Live project agent and skill checks for new and replacement dispatches (routing.mjs, detectConfig git pattern).
+      return await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
+        repository: routing.repositoryDeps(root, git) });
     } catch (error) {
       if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
       throw error;
@@ -994,7 +1033,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
   if (command === 'override') return overrideCommand(args, root, cwd);
   if (command === 'progress') return progressCommand(args, root);
-  if (['verify', 'ci', 'delivery-context', 'ci-readiness', 'dispatch-profile'].includes(command)) return consumer(command, args, root, cwd);
+  if (['verify', 'ci', 'delivery-context', 'ci-readiness', 'dispatch-profile', 'routing'].includes(command)) return consumer(command, args, root, cwd);
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
       'prompt-file': { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });

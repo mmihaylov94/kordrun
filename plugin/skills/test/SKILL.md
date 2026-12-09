@@ -9,6 +9,7 @@ Use one check runner on stable content. Record before/after manifests using the 
 fingerprint --manifest, command/cwd/environment, results, counts, coverage and artifacts.
 Prefer relevant scoped checks; use a full suite when the change warrants it. Reuse valid checks
 after reviewing content/environment deltas. Missing tests or required unavailable checks are not PASS.
+Before dispatching any worker to run checks, reuse current evidence for the same snapshot (verify run already-verified for version 2, fingerprint --compare otherwise); a dedicated test writer gets one compact handoff: changed behavior, relevant files, existing coverage and the scoped test command.
 Keep UI/manual acceptance separate. Do not introduce tests that merely mirror implementation.
 
 Configured tasks. The runtime is node "${CLAUDE_PLUGIN_ROOT}/tools/workflow/plugin-runtime.mjs"; read

@@ -63,15 +63,36 @@ const V1_GOLDEN = {
   'hypothetical:windows': '497bd0f26afe2a87036acc899a28da4cffa761977ccb751b8f2cba28a8a108d1',
   'hypothetical:linux': '73a6d3d0d5c87d0436ed8c6472bd27e0960095abf6feec625ce98a8d9431cae5'
 };
+// The goldens predate decision 003 (shared test-writer effort high -> medium). Before hashing, the result is mapped back to the old
+// shared defaults: the defaults hash becomes the old one and, for a project that sets no test-writer effort of its own (rewriteEffort),
+// a test-writer effort "medium" (only the shared value can produce it there) becomes "high". A project that states its own effort
+// (Dayflow's "high") is never rewritten, so a dropped override would change the digest. Anything else that changed still fails.
+const OLD_DEFAULTS_SHA256 = '16f0421ae139b606425244fa916662d53d44ddfda6b9f691481bea86e2e65bde';
+function asBeforeDefaultsChange(value, { rewriteEffort }) {
+  const currentHash = lfHash(readFileSync(join(REPO, 'tools/workflow/config-defaults.v1.json')));
+  const walk = node => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (node && typeof node === 'object') {
+      return Object.fromEntries(Object.entries(node).map(([key, item]) => [key,
+        rewriteEffort && key === 'test-writer' && item && item.effort === 'medium' ? walk({ ...item, effort: 'high' }) : walk(item)]));
+    }
+    return node === currentHash ? OLD_DEFAULTS_SHA256 : node;
+  };
+  return walk(JSON.parse(JSON.stringify(value)));
+}
 const V1_SCHEMA_LF_SHA256 = '0cb9533fb5221bf4672e5ddbaad6ca380ce0ab868ef72ff83fdff258d97430b6';
 
 test('AC1 version 1 documents resolve byte-identically to the pre-change loader (config and resolution)', () => {
   for (const name of ['dayflow', 'hypothetical']) {
     const config = example(name);
     materialize(ROOT, config);
+    // Dayflow states test-writer effort itself (high); the hypothetical example leaves it to the shared default (medium).
+    const projectEffort = config.agents?.profiles?.['test-writer']?.effort ?? null;
+    assert.equal(projectEffort, name === 'dayflow' ? 'high' : null, name + ': the example sets what this test assumes');
     for (const platform of ['windows', 'linux']) {
       const result = good(config, { platform });
-      const digest = createHash('sha256').update(JSON.stringify({ config: result.config, resolution: result.resolution })).digest('hex');
+      assert.equal(result.config.profiles.effective['test-writer'].effort, projectEffort ?? 'medium', name + ': the effective test-writer effort before any mapping');
+      const digest = createHash('sha256').update(JSON.stringify(asBeforeDefaultsChange({ config: result.config, resolution: result.resolution }, { rewriteEffort: projectEffort === null }))).digest('hex');
       assert.equal(digest, V1_GOLDEN[`${name}:${platform}`], `${name}/${platform}: a version 1 result changed`);
     }
   }

@@ -85,6 +85,10 @@ Route records, batch envelope fields and schema 3 verification evidence are addi
 any of them, an older runtime cannot read the whole task: resume, render, report and token export refuse
 it. Use the runtime version named in the user workflows guide, as for progress records.
 
+The dispatch `agent` and `skills` fields and the result `reported_application` field need a runtime whose
+`runtime help` lists `routing`. One record with any of them makes an older runtime fail verification for the
+whole task: resume, report, dispatch-profile (`task-invalid`) and the hook's profile lookup.
+
 Records are exclusive numbered files under records/. The helper supplies recorded_at from the
 process clock and hashes referenced evidence as sha256-utf8-lf-v1 (valid UTF-8 text with CRLF normalized to LF for hashing only). Files remain unchanged; ordinary text edits still fail validation, while Git newline conversion does not. That time is when the entry was saved, not the
 agent's start/finish time. Use captured lifecycle hooks for runtime intervals. If recording is late,
@@ -158,6 +162,72 @@ rewritten.
 
 Outcome is completed, partial, failed or cancelled. A completed call is not a passed acceptance gate.
 Save actual results without rewriting them as a coordinator summary.
+
+### Agent, skills and reported application (optional fields)
+
+Selection happens at scoping through `runtime routing` (WORKFLOW.md, Project skills and specialist agents).
+A dispatch may carry the actual agent and the selected project skills; a result may carry what the worker
+reported applying:
+
+    "agent": { "source": "project", "name": "android-ui", "definition": ".claude/agents/android-ui.md",
+               "definition_sha256": "<hex64>", "tags": ["compose"], "reason": null }
+    "agent": { "source": "builtin", "name": "kordrun:implementer", "definition": null,
+               "definition_sha256": null, "tags": [], "reason": "no-eligible-specialist" }
+    "skills": [ { "name": "translate", "path": ".claude/skills/translate/SKILL.md",
+                  "purpose": "<description, at most 200 characters>", "sha256": "<hex64>" } ]
+    "reported_application": [ { "skill": "translate", "status": "applied", "note": null } ]
+
+- `role` stays the logical role (`kordrun:implementer`) when a project agent fills the slot, so route
+  limits, concurrency caps, worker identity and reviewer independence apply unchanged.
+- `agent`, `project`: 1 to 8 `tags`; `reason` null or text of at most 400 characters. `builtin`: `name`
+  equals `role`, 0 to 8 `tags`, and a required `reason` (a fallback code such as `no-eligible-specialist`,
+  or text of at most 400 characters, for example a user instruction not to use a specialist).
+- `skills`: 0 to 8 entries with unique names, `path` exactly `.claude/skills/<name>/SKILL.md` and `purpose`
+  at most 200 characters. `[]` records "evaluated, none selected".
+- `reported_application`: 1 to 8 entries, `status` `applied` or `not-applied`, `note` null or at most 200
+  characters. Each skill must be in the dispatch's effective skills (inherited ones included). These
+  entries are worker-reported and labelled so; they are not proof that a skill was used.
+
+Absent means the same for both dispatch fields. On a new dispatch, an absent `agent` means the built-in role
+agent and an absent `skills` means none. On a resume or a replacement, an absent field is inherited from the
+worker's current values (those of its anchor, the latest new or replacement dispatch). A resume's present
+field must canonically equal the worker's, and changing either needs a replacement. A replacement states new
+values: a `builtin` agent returns a specialist worker to the built-in agent, and `skills: []` clears the
+skills. A replacement that inherits a project agent whose definition has changed since it was recorded
+restates `agent` with the current hash. Stored events omit
+absent keys, so records without the new fields keep their exact stored shape.
+
+Recorder rules apply to new events only, never on replay:
+
+- A new or replacement dispatch with a `project` agent requires a configured task, the agent declared in
+  `agents.specialists` for the bare role in the latest resolution, `tags` that are a subset of its declared
+  tags with at least one overlap, and the definition currently tracked, unmodified, with a matching
+  frontmatter `name` and an equal `definition_sha256`. The profile evidence is recomputed against that
+  definition (the dispatch's effective agent, inherited on a replacement; the anchor's recorded definition on a resume) instead of the built-in definition.
+- `builtin` requires `name` equal to `role`.
+- Each skill must currently be eligible (root `.claude/skills/<name>/SKILL.md`, tracked, unmodified, name
+  and description present, not manual-only) with an equal `sha256`, and its `path` must occur in the
+  dispatch prompt file. That "only the path and purpose" reach the worker is protocol and is not otherwise
+  enforced.
+- A replacement may change agent or skills; when dispatch-profile decided `replacement-required`, the
+  generated reason is still required verbatim.
+- A resume is checked only for equality with the anchor; repository files are not re-checked, because they
+  may legitimately change later (`runtime routing` lists such changes as advisory `drift`).
+- A new or replacement dispatch whose effective agent is a `project` agent or whose effective skills are non-empty, recorded without
+  the plugin runtime's repository checks is refused with "record dispatches with project agents or skills
+  through the plugin runtime" (this includes the legacy recorder CLI).
+
+Views render these fields only when present: the ledger dispatch detail adds `agent project:android-ui
+(tags compose)`, `agent built-in (<reason>)` or `agent inherited from D003`, and `skills: translate`,
+`skills: none selected` or `skills inherited from D003`; the result detail adds `applied: a; not applied: b
+(worker-reported)`. The status worker table gains an `Agent` column (`project:<name>` or `built-in`) only
+when some dispatch carries `agent`. `runtime report` adds a `routing` list to agents.json (dispatch, worker,
+logical role, agent source and name, inherited-from IDs, skills, reported application, observed agent types
+and `agent_match`: `match`, `differs` or `unknown` for shared or unjoined runtime IDs) and an "Agent routing
+and skills" section to summary.md, only when some dispatch carries `agent`, `skills` or
+`reported_application`. In a configured task the hook takes configured_* for a project agent from the
+logical role's recorded profile only when that agent is declared as a specialist in exactly one role;
+otherwise they stay null with the existing report note.
 
 ### Final outcome
 

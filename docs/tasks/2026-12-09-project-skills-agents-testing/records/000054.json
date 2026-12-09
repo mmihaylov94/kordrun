@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence": 54,
+  "recorded_at": "2026-12-09T22:31:01.612Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify-3",
+    "next_action": "Wait for the scoped S3 checks; then write outcomes/001.md, commit, publish the PR and wait for both required checks.",
+    "open_items": [
+      "Scoped S3 checks",
+      "Outcome report",
+      "Deliver PR with both required checks",
+      "Commit PR #16 ci/005 evidence unchanged"
+    ],
+    "summary": "W-reviewer closed the gate on 829077f9 (agents/022). Minor n1 and n2 accepted (decisions/007): one WORKFLOW.md sentence and the replay header wording. S3 manifest evidence/006 (901824c6), delta two files; scoped checks running."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B009",
+    "index": 2,
+    "count": 2,
+    "sha256": "bf6b485f589d9470f0e1b00349ca253140343812a8491e34383baeeefc36a033"
+  }
+}

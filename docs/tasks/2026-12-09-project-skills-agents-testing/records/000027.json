@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 27,
+  "recorded_at": "2026-12-09T18:45:05.442Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "implement-2",
+    "next_action": "Resume W-impl-runtime for A2 and W-tests for run 1.",
+    "open_items": [
+      "A2 recorder/views/report/hook slice",
+      "W-tests run against A1/B, then A2",
+      "Integrated tests",
+      "Freeze, manifest, npm run check",
+      "Review and docs draft (B docs mention usage.agent-anchor; correct after review)",
+      "Replay evidence",
+      "Deliver PR with both required checks",
+      "Commit PR #16 ci/005 evidence unchanged"
+    ],
+    "summary": "Wave 1 joined (A1, B, W-tests phase 1); decisions/003 and 004 settle the test-writer default blocker, AC4 diagnostics, agent-change replacement and ownership moves."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B003",
+    "index": 2,
+    "count": 4,
+    "sha256": "50b0c1838d856bf9e9b3638cf590d63ef1278b14bbb5bfa42481f81d6b1de798"
+  }
+}

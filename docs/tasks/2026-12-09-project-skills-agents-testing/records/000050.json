@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sequence": 50,
+  "recorded_at": "2026-12-09T21:46:41.021Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify-2",
+    "next_action": "Wait for S2, then resume W-reviewer with actual results.",
+    "open_items": [
+      "npm run check S2",
+      "Targeted re-review by W-reviewer",
+      "Replay evidence file",
+      "Deliver PR with both required checks",
+      "Commit PR #16 ci/005 evidence unchanged"
+    ],
+    "summary": "Repair round 1 joined (A D019, W-tests D020/D021, coordinator prose per decision 006 plus name-invalid in WORKFLOW.md and VALIDATION_CASES.md). Writes frozen; manifest evidence/003-content-manifest.json (fingerprint 829077f9). Coordinator runs npm run check S2; targeted re-review follows with its result."
+  },
+  "evidence": null
+}

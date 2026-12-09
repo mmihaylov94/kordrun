@@ -11,6 +11,8 @@ Implement only the assigned slice and owned files. Use settled interfaces. Repor
 
 On the lightweight route (the default) you are the only implementer: also write focused tests for the change and update the affected documentation within your ownership, and report both. On the full route the plan assigns tests and documentation.
 
+If the brief lists project skills (path and purpose), read each one only when it applies to your work, and report per listed skill whether you applied it (applied or not applied, with a short note).
+
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
 Use the coordinator's exact assignment, ownership, latest decisions and task record.
 On resume read the delta, not the entire repository again. Preserve project-specific architecture,

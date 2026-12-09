@@ -124,9 +124,10 @@ function scenario(t) {
     api(13, 'agent-impl', { observed_model: 'claude-opus-5-5', observed_effort: 'high' }),
     stop(14, 'agent-impl', 'implementer', 'high'),
     start(21, 'agent-test', 'test-writer'),
-    agentCall(22, 'agent-test', 'test-writer', { requested_model: null, requested_effort: 'high', observed_model: FULL_ID, models_used: [FULL_ID], configured_model: FULL_ID, configured_effort: 'high' }),
-    api(23, 'agent-test', { observed_model: FULL_ID, observed_effort: 'high' }),
-    stop(24, 'agent-test', 'test-writer', 'high'),
+    // The test writer's prescribed effort is the shared default medium (task 2026-12-09-project-skills-agents-testing, decision 003).
+    agentCall(22, 'agent-test', 'test-writer', { requested_model: null, requested_effort: 'medium', observed_model: FULL_ID, models_used: [FULL_ID], configured_model: FULL_ID, configured_effort: 'medium' }),
+    api(23, 'agent-test', { observed_model: FULL_ID, observed_effort: 'medium' }),
+    stop(24, 'agent-test', 'test-writer', 'medium'),
     start(31, 'agent-review', 'code-reviewer'),
     agentCall(32, 'agent-review', 'code-reviewer', { requested_model: null, requested_effort: 'xhigh', observed_model: 'claude-opus-5-5', models_used: ['claude-opus-5-5'], configured_model: 'inherit', configured_effort: 'xhigh' }),
     api(33, 'agent-review', { observed_model: 'claude-opus-5-5', observed_effort: 'xhigh' }),

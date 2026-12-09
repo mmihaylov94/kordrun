@@ -850,6 +850,8 @@ function versionTwoRules(state, add, ok) {
   pathRule(['verification', 'neutral_paths'], 'neutral.path-rule');
   pathRule(['device_acceptance', 'shared_paths'], 'device.path-rule');
 
+  specialistRules(state, add, ok);
+
   const thresholds = valueAt(doc, ['progress', 'thresholds']);
   if (isObject(thresholds) && !isInvalid(state, '/progress/thresholds')) {
     const quiet = thresholds.quiet_minutes ?? PROGRESS_ORDER_DEFAULTS.quiet_minutes;
@@ -861,6 +863,56 @@ function versionTwoRules(state, add, ok) {
         related: [{ layer: 'project', source: P, pointer: '/progress/thresholds/probable_stall_minutes' }] });
     }
   }
+}
+
+const SPECIALIST_WRITER_ROLES = ['planner', 'implementer', 'test-writer', 'docs-updater', 'bug-investigator'];
+const SPECIALIST_INDEPENDENT_ROLES = ['code-reviewer', 'plan-critic'];
+const SPECIALIST_MAX_TAGS = 8;
+
+/**
+ * Version 2 agents.specialists rules: document only. The loader never reads .claude/agents; definition presence, tracking,
+ * frontmatter name, maxTurns and hash are runtime checks (routing, dispatch-profile, recorder).
+ */
+function specialistRules(state, add, ok) {
+  const { doc } = state;
+  const list = valueAt(doc, ['agents', 'specialists']);
+  if (!Array.isArray(list) || isInvalidExact(state, '/agents/specialists')) return;
+  const seen = new Map();
+  list.forEach((entry, index) => {
+    if (!isObject(entry)) return;
+    const base = ['agents', 'specialists', index];
+    const agentAt = [...base, 'agent'];
+    if (ok(agentAt)) {
+      const agent = valueAt(doc, agentAt);
+      const pointer = joinPointer(agentAt);
+      if (seen.has(agent)) {
+        add(agentAt, { code: 'specialists.duplicate-agent', problem: `specialist '${echo(agent)}' is declared more than once (first at ${seen.get(agent)})`,
+          expected: 'one entry per agent (list every role it fills in that entry)', fix: 'merge the entries or remove one of them',
+          related: [{ layer: 'project', source: P, pointer: seen.get(agent) }] });
+      } else seen.set(agent, pointer);
+      if (agent.startsWith('kordrun')) {
+        add(agentAt, { code: 'specialists.kordrun-prefix', problem: `specialist '${echo(agent)}' starts with 'kordrun' (reserved for the built-in plugin agents)`,
+          expected: 'a project agent name that does not start with kordrun', fix: 'rename the project agent and its .claude/agents file' });
+      }
+    }
+    const rolesAt = [...base, 'roles'];
+    if (ok(rolesAt) && Array.isArray(valueAt(doc, rolesAt))) {
+      const roles = valueAt(doc, rolesAt);
+      const writers = roles.filter(role => SPECIALIST_WRITER_ROLES.includes(role));
+      const independent = roles.filter(role => SPECIALIST_INDEPENDENT_ROLES.includes(role));
+      if (writers.length > 0 && independent.length > 0) {
+        add(rolesAt, { code: 'specialists.independence',
+          problem: `specialist roles mix writer roles (${writers.map(echo).join(', ')}) with independent roles (${independent.map(echo).join(', ')})`,
+          expected: `either writer roles (${SPECIALIST_WRITER_ROLES.join(', ')}) or independent roles (${SPECIALIST_INDEPENDENT_ROLES.join(', ')})`,
+          fix: 'declare separate agents for writing and for independent review' });
+      }
+    }
+    const tagsAt = [...base, 'tags'];
+    if (ok(tagsAt) && Array.isArray(valueAt(doc, tagsAt)) && valueAt(doc, tagsAt).length > SPECIALIST_MAX_TAGS) {
+      add(tagsAt, { code: 'specialists.too-many-tags', problem: `specialist has ${valueAt(doc, tagsAt).length} tags`,
+        expected: `1 to ${SPECIALIST_MAX_TAGS} tags`, fix: `keep at most ${SPECIALIST_MAX_TAGS} tags` });
+    }
+  });
 }
 
 function hasErrorExact(state, pointer) {
@@ -1512,7 +1564,11 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
     ci: project.ci ? { required_checks: project.ci.required_checks } : null,
     manual_acceptance: project.manual_acceptance ?? [],
     docs: project.docs ?? [],
-    agents: { profiles: effective },
+    // Version 2 specialists: the declared values only (no hash, no definition data), present only when declared so that
+    // resolutions without specialists stay byte-identical.
+    agents: v2 && Array.isArray(project.agents?.specialists)
+      ? { profiles: effective, specialists: project.agents.specialists.map(item => ({ agent: item.agent, roles: [...item.roles], tags: [...item.tags], description: item.description ?? null })) }
+      : { profiles: effective },
     profiles: { configured, effective: toPlain(effective) },
     concurrency,
     task: {

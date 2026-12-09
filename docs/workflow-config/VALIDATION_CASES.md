@@ -432,3 +432,16 @@ Coverage only; fixture-tested, no live Dayflow or Claude result and no CI result
 | Dayflow-shaped comparison | route counts for recorded Dayflow-shaped snapshots | `tests/verification-dayflow-shape.test.mjs` (a temporary git repository; the Dayflow checkout is not read) | Fixture; time savings not established |
 | Device | each `device.*` rule and the five `device_status` values; CI-readiness device reasons | `tests/device-scope.test.mjs`, `tests/ci-readiness.test.mjs` | Fixture |
 | Progress | the eight states, precedence, measures, recording after the fact, resume integration, no process control | `tests/progress-classifier.test.mjs`, `tests/progress-runtime.test.mjs` | Fixture; default thresholds are untested starting points |
+
+## 20. Specialist agents and project skills (schema version 2)
+
+Coverage only; fixture-tested, no live Dayflow or Claude result and no CI result claimed. `agents.specialists` is described in contract section 17; routing, record fields and views in `plugin/docs/WORKFLOW.md` and `plugin/docs/AUDIT.md`.
+
+| Area | Cases | Covered by | Fixture or live |
+| --- | --- | --- | --- |
+| Loader rules | a valid `agents.specialists`; `agents` with only `specialists`; `specialists.duplicate-agent`, `specialists.kordrun-prefix`, `specialists.independence`, `specialists.too-many-tags`; schema errors for an empty list, an unknown role, an unknown key; version 1 `specialists` an unknown key; version 2 without `specialists` byte-identical; no hash in effective values | `tests/config-specialists.test.mjs` | Fixture |
+| Skill eligibility | root `.claude/skills` only; `manual-only`, `manual-only-unparsed`, `frontmatter-unparsed`, `name-mismatch`, `name-invalid`, `description-missing`, `untracked`, `modified`; `user-invocable: false` stays eligible; translation, copywriting and an unrelated task | `tests/routing-skills.test.mjs` | Fixture (temporary git repositories) |
+| Specialist routing and dispatch-profile | ranking, every `fallback_reason`, excluded definitions, missing or higher `maxTurns` blocked, `--agent` on new, resume and replacement (`kordrun:<role>` explicit built-in; blocked takes precedence over replacement) | `tests/routing-agents.test.mjs` | Fixture |
+| Record fields, resume reuse and views | recorder rules, inheritance, drift, fail-closed path, batches, views, report, hook mapping, historical records unchanged | `tests/routing-record.test.mjs` | Fixture |
+| Test-writer routing | compact handoff text, profile overrides, same-worker repairs, lightweight refusal | `tests/test-writer-routing.test.mjs` | Fixture |
+| Replay | a structural what-if over the PR #16 records (dispatch and verification counts; not a benchmark) | `tests/routing-replay.test.mjs` | Fixture |

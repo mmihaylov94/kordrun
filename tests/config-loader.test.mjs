@@ -1179,8 +1179,8 @@ test('O-03 merge semantics: scalars replace, objects merge per key, arrays repla
   const caps = good({ ...minimal(), concurrency: { max_active_agents: 3, max_implementers: 2 } });
   assert.deepEqual({ ...caps.config.concurrency }, { max_active_agents: 3, max_implementers: 2 });
   const profile = good({ ...minimal(), agents: { profiles: { 'test-writer': { max_turns: 40 } } } });
-  assert.deepEqual({ ...profile.config.agents.profiles['test-writer'] }, { model: 'sonnet', effort: 'high', max_turns: 40 });
-  assert.deepEqual({ ...profile.config.profiles.configured['test-writer'] }, { model: 'sonnet', effort: 'high', max_turns: 40 });
+  assert.deepEqual({ ...profile.config.agents.profiles['test-writer'] }, { model: 'sonnet', effort: 'medium', max_turns: 40 });
+  assert.deepEqual({ ...profile.config.profiles.configured['test-writer'] }, { model: 'sonnet', effort: 'medium', max_turns: 40 });
   assert.equal(profile.config.agents.profiles.planner.max_turns, pluginProfiles().planner.max_turns);
   const explicitBase = good({ ...minimal(), tasks: { root: 'docs/tasks', new_task: { base: 'origin/develop' } } });
   assert.equal(explicitBase.config.tasks.new_task.base, 'origin/develop');
@@ -2134,7 +2134,9 @@ test('V-01 / V-07 the Dayflow example resolves to today\'s hard-coded constants 
     assert.equal(config.tasks.new_task.base, 'origin/main');
     assert.deepEqual([...config.repository.protected_branches], []);
     assert.deepEqual([...config.ci.required_checks], ['Android checks', 'Workflow tooling checks (Linux)', 'Workflow tooling checks (Windows)']);
-    assert.deepEqual(JSON.parse(JSON.stringify(config.agents.profiles)), pluginProfiles());
+    // The example keeps test-writer effort high as a project override of the shared medium (decision 003); all else is shared.
+    assert.deepEqual(JSON.parse(JSON.stringify(config.agents.profiles)), { ...pluginProfiles(), 'test-writer': { ...pluginProfiles()['test-writer'], effort: 'high' } });
+    assert.equal(pluginProfiles()['test-writer'].effort, 'medium');
     assert.deepEqual({ ...config.concurrency }, { max_active_agents: 3, max_implementers: 2 });
     assert.equal(config.task.delivery_mode, 'pull-request');
     const gradle = platform === 'windows' ? './gradlew.bat' : './gradlew';
@@ -2162,7 +2164,7 @@ test('V-02 / V-09 the hypothetical example resolves with trunk, .workflow paths 
     assert.deepEqual([...config.resolved_commands.tests.argv], platform === 'windows' ? ['py', '-m', 'pytest'] : ['python3', '-m', 'pytest']);
     assert.equal(config.resolved_commands.tests.extra_args, true);
     assert.deepEqual({ ...config.concurrency }, { max_active_agents: 2, max_implementers: 1 });
-    assert.deepEqual({ ...config.agents.profiles['test-writer'] }, { model: 'sonnet', effort: 'high', max_turns: 40 });
+    assert.deepEqual({ ...config.agents.profiles['test-writer'] }, { model: 'sonnet', effort: 'medium', max_turns: 40 });
     assert.equal(config.agents.profiles.planner.max_turns, pluginProfiles().planner.max_turns);
     assert.deepEqual([...config.ci.required_checks], ['Python checks']);
     assert.deepEqual([...config.manual_acceptance], []);

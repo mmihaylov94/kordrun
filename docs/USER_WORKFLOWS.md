@@ -588,6 +588,75 @@ permission rules check that call, not each command inside it, so a broad allow r
 `plugin-runtime.mjs` lets it run without a new prompt. Kordrun's permission profiles add no such rule.
 Batched records, `verify run` and `ci wait` are fixture-tested only.
 
+### Project skills and specialist agents
+
+At scoping the coordinator runs `runtime routing <task-dir>` (read-only) and selects project skills and,
+in configured projects, project specialist agents for the workers it dispatches. This is fixture-tested
+only; there is no live Dayflow or Claude acceptance.
+
+**Where Kordrun looks.** Only the repository root: `<repo>/.claude/skills/<name>/SKILL.md` and
+`<repo>/.claude/agents/<name>.md`. Personal skills (`~/.claude/skills`), plugin skills and skills or agents
+in nested directories are not considered.
+
+**How skills are selected.** A root skill is eligible when it is committed (tracked in HEAD) and
+unmodified, its frontmatter `name` equals its folder name, it has a `description`, and
+`disable-model-invocation` is absent or `false`. A skill with `disable-model-invocation: true` is
+manual-only: it is listed as excluded and never selected, so only you can invoke it. `user-invocable:
+false` only hides a skill from the slash menu and does not exclude it. Code decides eligibility; the
+coordinator chooses which eligible skills fit each work item from their descriptions and the project's
+AGENTS.md/CLAUDE.md. A translation task might get a `translate` skill, a copywriting task a
+`copywriting` skill, and an unrelated task none. The worker's brief carries only each selected skill's
+path and purpose; the worker reads the skill when it needs it and reports per skill whether it applied
+it (recorded as worker-reported, not as proof). On resume and in follow-ups the recorded selection is
+reused; a replacement that omits `agent` or `skills` inherits the worker's current ones, and a new worker
+that omits them gets the built-in agent and no skills. The recorder checks that each selected skill is eligible, unchanged and that its path appears in
+the brief. That the brief carries nothing more than the path and purpose is protocol only and is not
+enforced.
+
+**How to declare specialists** (configured projects, `schema_version: 2`). Commit the agent definition
+`.claude/agents/<name>.md` (frontmatter `name: <name>` and a `maxTurns` no higher than the role's
+`max_turns`) and declare it in `kordrun.config.json`:
+
+```json
+"agents": {
+  "specialists": [
+    { "agent": "android-ui", "roles": ["implementer"], "tags": ["compose", "ui"], "description": "Compose UI changes" }
+  ]
+}
+```
+
+`roles` are workflow roles (`implementer`, `test-writer`, `code-reviewer`, ...). `tags` (1 to 8) describe the
+work the agent fits; the coordinator tags each work item from the declared tags, and the specialist with
+the most matching tags (then declaration order) is selected. The loader refuses a duplicate entry, a name
+starting with `kordrun`, more than 8 tags, and one entry that mixes writing roles with independent review
+roles (`code-reviewer`, `plan-critic`). The logical role's profile (model and effort) is sent as for the
+built-in agent. A specialist whose definition is missing, uncommitted, modified, misnamed, or has a
+missing or higher `maxTurns` is not used, and the built-in `kordrun:<role>` agent fills the slot with a
+recorded reason. Unconfigured projects always use the built-in agents. To move an existing worker to another agent, or back
+to the built-in, run dispatch-profile with `--agent <name>` or `--agent kordrun:<role>`; it returns
+`replacement-required` with a generated reason. A specialist fills an existing
+slot: route limits (one implementer on the lightweight route), concurrency caps, repair limits and
+independent review are unchanged. Status, ledger and report show the logical role, the actual agent,
+the selected skills and what the worker reported applying. Contract: [section 17](WORKFLOW_CONFIG_CONTRACT.md#17-schema-version-2-project-specialist-agents).
+
+**Test writer.** Routine tests in a lightweight feature stay with the implementer. A dedicated test writer
+(full route, or a bug's failing regression) gets one compact brief: changed behavior, relevant files,
+existing coverage and the scoped test command. Its default profile is Sonnet at medium effort (the shared
+`test-writer` default in `tools/workflow/config-defaults.v1.json`). For harder work raise it in the project
+file (`"agents": {"profiles": {"test-writer": {"effort": "high"}}}`, as the Dayflow example does) or for one task with a recorded user
+instruction (`runtime override`, pointer `/agents/profiles/test-writer/effort`). Repairs resume the same
+test-writer worker, bugs keep a failing-first regression where practical, and a check that already passed
+on the same snapshot is reused (`verify run` reports `already-verified`) instead of being run again.
+The shared default changed from high to medium. In-flight configured tasks pay a one-time cost: the next
+`resume` appends one `config-resolution` naming the `shared` source, an existing test-writer worker whose
+profile changes needs a replacement (dispatch-profile `replacement-required`), and earlier verification
+evidence becomes stale and needs one re-run. In a project that sets the test-writer effort itself (like the Dayflow
+example) the effective profile does not change, so no replacement follows; the resolution is still appended.
+
+**Older runtimes.** These record fields need the minimum runtime below (one whose `runtime help` lists
+`routing`). One record with them makes an older runtime refuse the whole task: resume, report,
+dispatch-profile (`task-invalid`) and the hook's profile lookup. Upgrade every machine first.
+
 ## Configured and unconfigured projects
 
 - Without `kordrun.config.json`: fixed defaults `origin`, its advertised default branch, `docs/tasks/`,
@@ -712,6 +781,12 @@ Route records, batched records (their `batch` envelope field) and schema 3 verif
 need a runtime whose `runtime help` lists `verify run` and `ci wait`. Once a task holds any of them, an older runtime
 cannot read the whole task: resume, render, report and the token export refuse it. Install the newer plugin on every
 machine before using these on a task; there is no rollback for such a task either.
+
+Dispatch `agent` and `skills` fields and result `reported_application` (project skills and specialist agents)
+need a runtime whose `runtime help` lists `routing`. One record with any of them makes an older runtime fail
+verification for the whole task: resume, report, dispatch-profile (`task-invalid`) and the hook's profile lookup.
+A version 2 configuration with `agents.specialists` is refused by a loader that predates it
+(`schema.unknown-key`). Install the newer plugin on every machine first; there is no rollback for such a task.
 
 ### Reading the verification route (version 2 configurations)
 

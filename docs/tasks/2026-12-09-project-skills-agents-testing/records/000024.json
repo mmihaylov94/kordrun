@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "sequence": 24,
+  "recorded_at": "2026-12-09T18:28:59.912Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D011",
+    "worker_id": "W-impl-config-docs",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a0581043508b389b9",
+    "profile": null,
+    "phase": "implement",
+    "group": "G4",
+    "dependencies": [
+      "D010"
+    ],
+    "ownership": [
+      "tools/workflow/config-defaults.v1.json",
+      "plugin/agents/test-writer.md",
+      "plugin/docs/WORKFLOW.md",
+      "docs/USER_WORKFLOWS.md",
+      "tools/workflow/validate.mjs",
+      "tests/dayflow-equality.test.mjs",
+      "docs/workflow-config/examples/dayflow.example.json",
+      "tests/config-loader.test.mjs",
+      "tests/config-v2.test.mjs",
+      "tests/validator-profiles.test.mjs",
+      "README.md",
+      "AGENTS.md"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/011-impl-b-default-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/011-impl-b-default-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "046178713829a56572a45a7ee41fabd9766f9b14cb3e00488180c845cd2383f0"
+  }
+}

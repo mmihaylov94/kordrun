@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 5,
+  "recorded_at": "2026-12-09T17:49:31.845Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D001",
+    "outcome": "partial",
+    "result_path": "agents/001-planner-result-partial.md",
+    "runtime_id": "a620f619326e97818"
+  },
+  "evidence": {
+    "path": "agents/001-planner-result-partial.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "5bd5d14f1ed4f156e27201238a213b903bb5c62596b3e752f30af961088c00ea"
+  }
+}
