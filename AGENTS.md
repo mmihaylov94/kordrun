@@ -13,11 +13,11 @@ workflow bootstrap; see docs/USER_WORKFLOWS.md. The step 5 configuration loader 
 tools/workflow/config-*.mjs (docs/CONFIG_LOADER.md), and plugin task startup and resume consume it
 through tools/workflow/project-context.mjs. For configured tasks the runtime's verify,
 delivery-context and ci-readiness commands (test, commit and ci skills) also consume it; they render
-commands but never execute them. Its dispatch-profile command evaluates configured agent profiles
+commands but never execute them, except `verify run`, which executes committed version 2 argv in one call. Its dispatch-profile command evaluates configured agent profiles
 before each kordrun: dispatch (fixture-tested only). The legacy start-task CLI, validator profiles, user-instruction override
 recording (runtime override), the machine-local file and the Kordrun names with DAYFLOW_* fallback are implemented with fixture
 tests in the step 5 closeout. Live Dayflow and Claude results are recorded in the roadmap checklist and the task audit, hosted CI
-results in the pull request; never assume them. Plugin artifact build, verify and install by path are fixture-tested, with live acceptance in the roadmap step 6 checklist; the packaged kordrun command (release tarball, init, check, update, rollback, remove, recover, collector switch with restore, F-05 collector identity) is fixture-tested and accepted in isolated live runs (roadmap step 7 checklist). Permission profiles (step 8) are fixture-tested (`kordrun permissions`; static, user-level, applied only by explicit `apply`); live acceptance is recorded in the roadmap step 8 checklist. Verification reuse and coverage (config schema version 2), scoped device acceptance evidence and progress/stall detection (`runtime progress`) are fixture-tested, with no live Dayflow or Claude acceptance. A Linux service (step 9), the migration and pilot (step 10), PostgreSQL (steps 11-13) and npm publication (not planned) are not delivered. Do not
+results in the pull request; never assume them. Plugin artifact build, verify and install by path are fixture-tested, with live acceptance in the roadmap step 6 checklist; the packaged kordrun command (release tarball, init, check, update, rollback, remove, recover, collector switch with restore, F-05 collector identity) is fixture-tested and accepted in isolated live runs (roadmap step 7 checklist). Permission profiles (step 8) are fixture-tested (`kordrun permissions`; static, user-level, applied only by explicit `apply`); live acceptance is recorded in the roadmap step 8 checklist. Verification reuse and coverage (config schema version 2), scoped device acceptance evidence and progress/stall detection (`runtime progress`) are fixture-tested, with no live Dayflow or Claude acceptance. The lightweight default route (route records enforced by the recorder; `--full` or an escalation for the full workflow), batched audit recording, `verify run` and `ci wait` are fixture-tested only; the live Dayflow pilot is pending. A Linux service (step 9), the migration and pilot (step 10), PostgreSQL (steps 11-13) and npm publication (not planned) are not delivered. Do not
 describe inactive templates or untested platform support as operational.
 
 The definitions under templates/dayflow/.claude are inactive source material. Do not invoke them as
@@ -38,10 +38,14 @@ for ordinary direct work. Follow a full agent workflow only when explicitly invo
 
 Inspect changes and stage explicit paths for authorized commits. Never merge automatically.
 For PRs targeting main, require the current source head's Linux and Windows tooling checks.
+Kordrun's own delivery waits for them with `ci wait --timeout-minutes 45`. The Windows check is an
+aggregate job over four test shards with `if: always()`, so the CI bundle records a job decision
+for `Workflow tooling checks (Windows)` (job layout in docs/CI.md).
 Update this file and CLAUDE.md consistently, and keep README setup aligned with implemented behavior.
 
-For new explicitly invoked full Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
-conversation. Accept the command and full multiline request as one message, including an explicit
+For new explicitly invoked Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
+conversation. They run the lightweight route by default; `--full` or an explicit request selects the full
+workflow, and the coordinator records escalations with a trigger code and reason. Accept the command and full multiline request as one message, including an explicit
 pasted request routed through the Skill tool. Do not require a separate command/prompt exchange or
 re-invoke the workflow after it loads. Ordinary coding requests do not start a full workflow.
 For bounded corrections use /kordrun:follow-up in the original conversation, with the original task

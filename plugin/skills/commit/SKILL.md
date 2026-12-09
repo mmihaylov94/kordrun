@@ -7,8 +7,8 @@ description: Verify current task evidence, commit reviewed project changes on it
 # Verified task delivery
 
 This skill is available to the task coordinator; it does not itself grant publication authority.
-Read the recorded task scope and delivery instructions. An explicit full kordrun:task or kordrun:bug
-workflow authorizes its recorded branch commit/push/PR. A standalone commit request authorizes only a local commit
+Read the recorded task scope and delivery instructions. An explicit kordrun:task or kordrun:bug
+workflow (lightweight or full route) authorizes its recorded branch commit/push/PR. A standalone commit request authorizes only a local commit
 unless push/PR was also requested. Respect plan-only, local-only and wait-for-review instructions.
 A user instruction for a local commit only is recorded with runtime override (/task/delivery_mode
 local-commit); delivery-context then returns delivery_mode local-commit, argv {} and its note. For
@@ -32,8 +32,10 @@ and stop with exactly "committed locally; CI not run; not ready".
    earlier evidence, identify inherited work and do not claim this task verified unrelated changes.
    Preserve unrelated staged/unstaged changes. If ownership is mixed within a file, isolate safely or
    ask; never include unrelated hunks just because the filename belongs to the task.
-2. Check the latest plan, implementation review and documentation report. Feature tasks require
-   critique dispositions. Ordinary bug tasks instead require confirmed diagnosis, reproduction
+2. Check the recorded route of each scope (lightweight by default, full after --full, an explicit request
+   or an escalation). A lightweight feature scope requires the implementer's brief with acceptance criteria,
+   its focused tests and docs, and the independent code review that checked them; a full feature scope
+   requires the latest plan, critique dispositions, implementation review and documentation report. Ordinary bug tasks instead require confirmed diagnosis, reproduction
    evidence (preferably the original failing regression), short fix plan and final passing checks.
    A risky bug plan that needed critique also requires its dispositions. Expected RED evidence belongs
    in the audit; it never replaces the final GREEN gate.

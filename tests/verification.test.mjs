@@ -700,7 +700,7 @@ else registerHooks({ resolve(specifier, context, next) { const result = next(spe
     const options = { nodeArgs: ['--import', pathToFileURL(preload).href], env: { KORDRUN_LOAD_LOG: logFile } };
     const loaded = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8') : '');
     const forbidden = ['verification.mjs', 'ci-readiness.mjs', 'delivery.mjs', 'command-render.mjs', 'config-loader.mjs', 'project-context.mjs',
-      'verification-route.mjs', 'device-scope.mjs', 'progress.mjs'];
+      'verification-route.mjs', 'device-scope.mjs', 'progress.mjs', 'process-runner.mjs', 'verify-run.mjs', 'ci-wait.mjs'];
     const hook = p.run(['hook'], { ...options, input: JSON.stringify({ hook_event_name: 'SubagentStart', cwd: p.root, session_id: 'isolation-session', agent_id: 'isolation-agent', agent_type: 'kordrun:planner' }) });
     assert.equal(hook.status, 0, hook.out);
     const seen = loaded();
@@ -719,6 +719,8 @@ else registerHooks({ resolve(specifier, context, next) { const result = next(spe
     for (const name of ['verification.mjs', 'command-render.mjs', 'config-loader.mjs']) assert.ok(after.includes('/' + name), `verify did not load ${name}`);
     assert.ok(!after.includes('/ci-readiness.mjs') && !after.includes('/delivery.mjs'), 'a command loads only its own module');
     assert.ok(!after.includes('/progress.mjs'), 'verify never loads the progress classifier');
+    // Criterion 30: verify context, like the hook, never loads the modules that execute commands or poll gh (only verify run and ci wait load them).
+    for (const name of ['process-runner.mjs', 'verify-run.mjs', 'ci-wait.mjs']) assert.ok(!after.includes('/' + name), `verify context loaded ${name}`);
   });
 
   await step('AT-12 no execution: verify and delivery-context leave the working tree and permission files untouched (G-03)', async () => {
@@ -1001,6 +1003,15 @@ test('AT-12 static guard: the import scanner finds real imports and ignores text
   assert.deepEqual(importsOf("import { a } from './a.mjs';\nconst s = 'text from \\'./not.mjs\\'';\n// from './not-either.mjs'\nexport { b } from './b.mjs';"), ['./a.mjs', './b.mjs']);
 });
 
+/** Criterion 30: every way to start a process. `.exec(` is a RegExp method, so exec is matched only as a free call. */
+const PROCESS_CALL = /\b(?:execFileSync|execFile|execSync|spawnSync|spawn|fork)\s*\(|(?<![\w$.])exec\s*\(/;
+
+test('AT-12 static guard: the process-call pattern finds every spelling and ignores regular expression exec (criterion 30)', () => {
+  for (const call of ["exec('x')", "execFile('x')", "execSync('x')", "execFileSync('x')", "spawn('x')", "spawnSync('x')", "fork('x')", "cp.spawn ('x')",
+    "childProcess.execFile('x')", "await exec('x')"]) assert.ok(PROCESS_CALL.test(call), call);
+  for (const text of ['const m = /a(b)/.exec(line);', 'GH_ERROR.exec(text)', 'const execution = 1;', 'forked(1)', 'preexec (x)']) assert.equal(PROCESS_CALL.test(text), false, text);
+});
+
 test('AT-12 static guard: the new modules never import child_process and only delivery-neutral dependencies', () => {
   const expected = {
     'command-render.mjs': [],
@@ -1016,13 +1027,17 @@ test('AT-12 static guard: the new modules never import child_process and only de
     'delivery.mjs': [],
     // The profile evaluator is imported by task-record.mjs and project-context.mjs, so it is also loaded on the hook path:
     // no local import and no process API keeps that path loader-free (plan delta 008, section 2.1).
-    'dispatch-profile.mjs': []
+    'dispatch-profile.mjs': [],
+    // verify run and ci wait receive their process and gh access through injected functions (criterion 30): no child_process import and no
+    // process call. verify-run builds on the verification module, ci-wait on the readiness and delivery modules, nothing else.
+    'verify-run.mjs': ['./verification.mjs'],
+    'ci-wait.mjs': ['./ci-readiness.mjs', './delivery.mjs']
   };
   for (const [file, allowedLocal] of Object.entries(expected)) {
     const text = readFileSync(join(REPO, 'tools/workflow', file), 'utf8');
     const imports = importsOf(text);
     assert.ok(!imports.some(item => /child_process/.test(item)), `${file} imports child_process`);
-    assert.ok(!/\b(?:execFileSync|execSync|spawnSync|spawn|fork)\s*\(/.test(text.replace(/\/\/.*$/gm, '')), `${file} calls a process API`);
+    assert.ok(!PROCESS_CALL.test(text.replace(/\/\/.*$/gm, '')), `${file} calls a process API`);
     // The evaluator is loaded on the hook path and must stay pure: no process object at all (the environment is injected).
     if (file === 'progress.mjs') assert.deepEqual(imports, [], 'progress.mjs has no import at all');
     if (file === 'verification-route.mjs' || file === 'device-scope.mjs') for (const item of imports) assert.equal(item, 'node:crypto', `${file} imports ${item}`);
@@ -1031,6 +1046,18 @@ test('AT-12 static guard: the new modules never import child_process and only de
     for (const item of imports.filter(entry => entry.startsWith('node:'))) assert.ok(!/child_process|worker_threads|cluster|net|http|https/.test(item), `${file} imports ${item}`);
   }
   const cli = readFileSync(join(REPO, 'tools/workflow/plugin-runtime.mjs'), 'utf8');
+  // Criterion 30: process-runner.mjs is the only new module that starts processes and has no local import; the three new modules are
+  // reached only through dynamic imports (verify run and ci wait), never when the runtime loads.
+  const runner = readFileSync(join(REPO, 'tools/workflow/process-runner.mjs'), 'utf8');
+  assert.deepEqual(importsOf(runner).filter(item => !item.startsWith('node:')), [], 'process-runner.mjs imports no local module');
+  assert.ok(importsOf(runner).includes('node:child_process'), 'process-runner.mjs is the one place that starts processes');
+  for (const name of ['process-runner', 'verify-run', 'ci-wait']) {
+    assert.match(cli, new RegExp(`import\\(\\s*['"]\\./${name}\\.mjs['"]\\s*\\)`), `${name}.mjs is imported dynamically`);
+    assert.ok(!new RegExp(`^\\s*(?:import|export)\\b[^\\n]*${name}\\.mjs`, 'm').test(cli), `${name}.mjs has no static import in the runtime`);
+  }
+  for (const name of ['task-record.mjs', 'audit-report.mjs', 'project-context.mjs', 'dispatch-profile.mjs']) {
+    assert.ok(!/process-runner|verify-run|ci-wait/.test(readFileSync(join(REPO, 'tools/workflow', name), 'utf8')), `${name} (loaded on the hook path) never refers to the new modules`);
+  }
   for (const name of ['verification', 'delivery', 'ci-readiness']) assert.match(cli, new RegExp(`import\\(\\s*['"]\\./${name}\\.mjs['"]\\s*\\)`), `${name}.mjs is imported dynamically`);
   assert.match(cli, /import\(\s*['"]\.\/progress\.mjs['"]\s*\)/, 'progress.mjs is imported dynamically');
   assert.ok(!/^\s*import\b[^\n]*progress\.mjs/m.test(cli), 'progress.mjs has no static import in the runtime');
@@ -1042,11 +1069,11 @@ test('AC14 the artifact contains the new modules and no tests or audits', t => {
   const dir = tempDir(t, 'kordrun-runtime-');
   const artifact = buildPlugin({ output: join(dir, 'artifact') });
   const meta = verifyPlugin(artifact.destination);
-  for (const name of ['command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile', 'verification-route', 'device-scope', 'progress']) assert.ok(meta.files[`tools/workflow/${name}.mjs`], name);
+  for (const name of ['command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile', 'verification-route', 'device-scope', 'progress', 'process-runner', 'verify-run', 'ci-wait']) assert.ok(meta.files[`tools/workflow/${name}.mjs`], name);
   assert.ok(meta.files['docs/workflow-config/project-config.v2.schema.json'], 'the version 2 schema ships');
   const names = Object.keys(meta.files);
   assert.equal(names.some(name => name.startsWith('tests/') || name.startsWith('docs/tasks') || /fixtures/.test(name)), false);
-  for (const name of ['verification', 'delivery', 'ci-readiness', 'command-render', 'dispatch-profile', 'verification-route', 'device-scope', 'progress']) {
+  for (const name of ['verification', 'delivery', 'ci-readiness', 'command-render', 'dispatch-profile', 'verification-route', 'device-scope', 'progress', 'process-runner', 'verify-run', 'ci-wait']) {
     const text = readFileSync(join(artifact.destination, 'tools/workflow', name + '.mjs'), 'utf8');
     for (const specifier of importsOf(text).filter(item => /^\.{1,2}\//.test(item))) assert.ok(meta.files['tools/workflow/' + specifier.replace(/^\.\//, '')], `${name} imports ${specifier}`);
   }

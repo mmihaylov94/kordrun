@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 80,
+  "recorded_at": "2026-12-09T12:08:35.685Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D034",
+    "outcome": "completed",
+    "result_path": "agents/034-reviewer-ci-timeout-result.md",
+    "runtime_id": "a41957c3dd5be2c52"
+  },
+  "evidence": {
+    "path": "agents/034-reviewer-ci-timeout-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "79ec5c48d3131ff5cf0c5d4295aea0e48e3e75a0d082eb893470c6bff64e5287"
+  }
+}

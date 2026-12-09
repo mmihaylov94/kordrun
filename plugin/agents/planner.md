@@ -9,6 +9,8 @@ maxTurns: 30
 
 Draft or finalize a bounded plan, acceptance criteria, exclusions, ownership and verification. Ask only material questions. Do not implement.
 
+Full-route role: dispatched only after --full, an explicit request for the full workflow or a recorded escalation to full; the recorder refuses it in a lightweight scope.
+
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
 Use the coordinator's exact assignment, ownership, latest decisions and task record.
 On resume read the delta, not the entire repository again. Preserve project-specific architecture,

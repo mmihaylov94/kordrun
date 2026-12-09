@@ -18,6 +18,34 @@ override): there is no push, PR or CI. Do not run this skill's steps; ci-readine
 with reason code local-commit without reading a bundle. Report exactly "committed locally; CI not run;
 not ready" and record only a local-complete delivery.
 
+Preferred: `ci wait` (configured and unconfigured tasks). Write a gates file in the scratch directory:
+`{schema_version: 1, decisions, exclusions, manual_acceptance, carried_gates, verification, note?}` with the
+meanings of step 2 below (the bundle without its observation sources). Record the CI-wait `progress` start (kind
+`ci`, `ref` the head SHA) with its own record call before launching. Then start
+`plugin-runtime.mjs ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes 30 (max 120)]
+[--interval-seconds 60 (min 15)] [--settle-minutes 5]` once with the Bash tool in the background and yield; do
+not poll in turns. Make no commits or pushes while a wait runs. It calls only the read-only gh templates of
+step 1 (rulesets, branch and branch protection once per wait), saves a poll directory under evidence/ci/NNN/
+only when the outputs changed, evaluates with ci-readiness, re-fetches the head before a full final evaluation
+and writes wait.json last. It never runs gh pr ready, merges, commits, pushes or writes records. Read `outcome`,
+`decision`, `reasons`, `run_links` and `next_action` from its JSON: `ci-terminal` (CI finished; `ready` with
+`ready_observed_at` only when every gate passed, valid only at that time), `ci-failed`, `unverified`,
+`head-drift` (resolve the newer head; never overwrite it), `pr-state`, `timeout` (checkpoint the pending run
+links and leave draft), `observation-failed` (three failed polls in a row, or a failed pr view or run list
+under `--once`), `local-commit` (no gh calls). Exit 3 is a precondition (`gh-unavailable`, `gh-parameter-invalid`
+for a repository slug or default branch a read-only gh call cannot take, `head-unavailable`,
+`base-branch-unknown`, `config-changed-unresolved`), named in `code`; wait.json is still written when an evidence
+directory was already allocated. `ci_state`
+covers CI and the required set only; `decision` covers every gate. Intermediate polls do not check the verification
+evidence: their decision carries the pending reason `verification-not-checked` (never ready, never an invalid
+verification claim), and a stop before the final evaluation (for example `timeout`) reports that decision with
+`verification_checked: false`; only a final evaluation (`ci-terminal`, `--once`) checks it. If no completion
+notice arrives, check once or read wait.json on resume (a missing wait.json marks an interrupted wait; start
+a new one); never loop in turns. Record the CI-wait end in the post-wait batch with the delivery records.
+Immediately before gh pr ready, run `ci wait <task-dir> --pr <n> --gates <file> --once` (exactly one full
+evaluation with a fresh head recheck, in a new NNN) and run gh pr ready only on its decision ready. The manual
+steps 1-4 below remain the fallback (for example where the runtime is older than this command).
+
 1. Save each observation as task evidence under evidence/ci/NNN/ (a new NNN per evaluation) through
    the Bash tool (or PowerShell 7): gh ... > out.json 2> out.stderr, then record the exit status
    ($? in Bash, $LASTEXITCODE in PowerShell 7).

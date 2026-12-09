@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "sequence": 77,
+  "recorded_at": "2026-12-09T12:07:10.517Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify-5",
+    "next_action": "Dispatch the scoped check runner and the targeted reviewer on snapshot 5, then commit, push and wait for both required checks.",
+    "open_items": [
+      "Scoped check on snapshot 5 (D033)",
+      "Targeted review of the timeout change (D034)",
+      "New head: required Linux and Windows checks",
+      "Mark ready only after the final head passes (kordrun:ci)",
+      "Live Dayflow pilot of the lightweight route, verify run and ci wait (token and elapsed-time savings unmeasured)",
+      "Explicit install of the updated plugin before using the new commands",
+      "Follow-up: collector test fixture port-allocation race (tests/kordrun-fixtures.mjs freePort)"
+    ],
+    "summary": "D032 joined: CI job timeout 15 -> 30 minutes. Snapshot 5 frozen: evidence/009-content-manifest.json, delta evidence/009-manifest-delta.json, fingerprint 20e82f53."
+  },
+  "evidence": null
+}

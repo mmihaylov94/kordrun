@@ -15,33 +15,19 @@ concurrency:
   group: kordrun-tooling-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# Required check names: "Workflow tooling checks (Linux)" and "Workflow tooling checks (Windows)".
+# Linux runs everything in one job. Windows (about 18 minutes in one job) runs the same test files as parallel shards
+# with a static, balanced assignment from scripts/test-shards.mjs; the "Workflow tooling checks (Windows)" job then
+# passes only when every shard succeeded and the shard result files cover package.json's test list exactly once.
 jobs:
-  tooling:
-    # Check names: "Workflow tooling checks (Linux)" and "Workflow tooling checks (Windows)".
-    name: Workflow tooling checks (${{ matrix.label }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Linux
-            os: ubuntu-24.04
-          - label: Windows
-            os: windows-2025
+  linux:
+    name: Workflow tooling checks (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
-      - name: Use the runner temp directory and keep checkout line endings identical to Linux
-        if: ${{ matrix.label == 'Windows' }}
-        # The runner context is not available in job-level env, so TEMP/TMP are exported here.
-        env:
-          RUNNER_TEMP_DIR: ${{ runner.temp }}
-        run: |
-          git config --global core.autocrlf false
-          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP_DIR" "$RUNNER_TEMP_DIR" >> "$GITHUB_ENV"
-
       - name: Check out the source branch commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,11 +41,12 @@ jobs:
           package-manager-cache: false
 
       - name: Validate definitions and test tooling and local packaging
-        # All service tests use isolated fixtures; no real collector or publication.
+        # All service tests use isolated fixtures; no real collector or publication. npm run check also runs
+        # scripts/test-shards.mjs check, so a test file missing from the Windows shard assignment fails here.
         run: npm run check
 
       - name: Build and verify the Claude plugin artifact
-        # Builds into dist/ (ignored), verifies the destination and prints the identity line compared across both jobs.
+        # Builds into dist/ (ignored), verifies the destination and prints the identity line compared across both platforms.
         run: |
           set -euo pipefail
           built="$(node scripts/plugin-package.mjs build)"
@@ -75,8 +62,8 @@ jobs:
           ' "$built" "$verified"
 
       - name: Build and verify the Kordrun release tarball
-        # Packs dist/kordrun-<version>.tgz (ignored; never published) and prints the release line compared across both jobs.
-        # Only release_hash must be equal on both jobs; plugin_source_hash differs from the line above by design
+        # Packs dist/kordrun-<version>.tgz (ignored; never published) and prints the release line compared across both platforms.
+        # Only release_hash must be equal on both platforms; plugin_source_hash differs from the line above by design
         # (the release plugin embeds the release version), and tarball_sha256 identifies this job's file only.
         run: |
           set -euo pipefail
@@ -96,3 +83,145 @@ jobs:
             }
             console.log(`Kordrun release: version=${packed.version} release_hash=${packed.release_hash} plugin_source_hash=${packed.plugin_source_hash} tarball_sha256=${packed.tarball_sha256}`);
           ' "$packed"
+
+  windows-shards:
+    # Not required by name; the aggregate job below is the required Windows check.
+    name: Windows tests (shard ${{ matrix.shard }} of 4)
+    runs-on: windows-2025
+    # The longest shard is expected to take about 7 minutes (its longest test file alone is about 6.3 minutes).
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Use the runner temp directory and keep checkout line endings identical to Linux
+        # The runner context is not available in job-level env, so TEMP/TMP are exported here.
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          git config --global core.autocrlf false
+          printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP_DIR" "$RUNNER_TEMP_DIR" >> "$GITHUB_ENV"
+
+      - name: Check out the source branch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Run this shard's test files (and the validator in its shard)
+        # All service tests use isolated fixtures; no real collector or publication. Writes the shard result file.
+        # Runs through npm because tests/package.test.mjs requires npm's environment (npm_execpath), as under npm test.
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npm run test:shard -- "$SHARD" --result "$RUNNER_TEMP/shard-result.json"
+
+      - name: Build and verify the Claude plugin artifact
+        # Builds into dist/ (ignored), verifies the destination and prints the identity line compared across both platforms.
+        if: ${{ matrix.shard == 4 }}
+        run: |
+          set -euo pipefail
+          built="$(node scripts/plugin-package.mjs build)"
+          destination="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).destination)' "$built")"
+          verified="$(node scripts/plugin-package.mjs verify "$destination")"
+          node -e '
+            const built = JSON.parse(process.argv[1]), verified = JSON.parse(process.argv[2]);
+            if (!/^[a-f0-9]{64}$/.test(verified.source_hash) || verified.source_hash !== built.source_hash || verified.version !== built.version) {
+              console.error("Build and verify disagree on the plugin identity.");
+              process.exit(1);
+            }
+            console.log(`Kordrun plugin artifact: version=${verified.version} source_hash=${verified.source_hash}`);
+          ' "$built" "$verified"
+
+      - name: Build and verify the Kordrun release tarball
+        # Packs dist/kordrun-<version>.tgz (ignored; never published) and prints the release line compared across both platforms.
+        # Only release_hash must be equal on both platforms; plugin_source_hash differs from the line above by design
+        # (the release plugin embeds the release version), and tarball_sha256 identifies this job's file only.
+        if: ${{ matrix.shard == 4 }}
+        run: |
+          set -euo pipefail
+          packed="$(npm run --silent release:pack | tail -n 1)"
+          node -e '
+            const { createHash } = require("node:crypto");
+            const { readFileSync } = require("node:fs");
+            const packed = JSON.parse(process.argv[1]);
+            const sidecar = JSON.parse(readFileSync(packed.sidecar, "utf8"));
+            const sha = createHash("sha256").update(readFileSync(packed.tarball)).digest("hex");
+            const hex = /^[a-f0-9]{64}$/;
+            if (![packed.release_hash, packed.plugin_source_hash, packed.tarball_sha256].every(value => hex.test(value)) || sha !== packed.tarball_sha256
+              || sidecar.tarball_sha256 !== sha || sidecar.release_hash !== packed.release_hash || sidecar.version !== packed.version
+              || !packed.version.endsWith(".r" + packed.release_hash.slice(0, 12))) {
+              console.error("The release pack output, its sidecar and the tarball disagree.");
+              process.exit(1);
+            }
+            console.log(`Kordrun release: version=${packed.version} release_hash=${packed.release_hash} plugin_source_hash=${packed.plugin_source_hash} tarball_sha256=${packed.tarball_sha256}`);
+          ' "$packed"
+
+      - name: Record that the packaging steps passed
+        if: ${{ matrix.shard == 4 }}
+        run: node scripts/test-shards.mjs mark-packaging --result "$RUNNER_TEMP/shard-result.json"
+
+      - name: Upload the shard result
+        # Uploaded only when every step above passed; a failed shard has no result and fails the aggregate check.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard-result.json
+          if-no-files-found: error
+          retention-days: 7
+          # "Re-run all jobs" uploads the same artifact name again; replace it instead of failing.
+          overwrite: true
+
+  windows:
+    # The required Windows check: an aggregate of the shards. It runs even when a shard failed or was cancelled
+    # (if: always()) and fails unless the shard job succeeded and all four result files cover the test list exactly once.
+    # A job-level condition is outside the ci-readiness inventory subset, so Kordrun's own ci wait gates record a job
+    # decision for it (expected check "Workflow tooling checks (Windows)"); see AGENTS.md.
+    name: Workflow tooling checks (Windows)
+    needs: [windows-shards]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require every Windows shard to have succeeded
+        env:
+          SHARDS_RESULT: ${{ needs.windows-shards.result }}
+        run: |
+          if [ "$SHARDS_RESULT" != "success" ]; then
+            echo "Windows shards did not all succeed (result: $SHARDS_RESULT); a failed, cancelled, skipped or missing shard fails this check." >&2
+            exit 1
+          fi
+
+      - name: Check out the source branch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Download the shard results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-shard-*
+          path: ${{ runner.temp }}/shard-results
+          merge-multiple: false
+
+      - name: Require complete, exact coverage by passing shards
+        run: node scripts/test-shards.mjs aggregate --dir "$RUNNER_TEMP/shard-results"

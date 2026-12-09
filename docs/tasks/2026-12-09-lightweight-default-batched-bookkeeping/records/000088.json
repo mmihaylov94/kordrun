@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "sequence": 88,
+  "recorded_at": "2026-12-09T12:31:39.359Z",
+  "event": {
+    "type": "delivery",
+    "state": "ready",
+    "evidence_path": "evidence/011-delivery-ready.md",
+    "head_sha": "16fdc9a54d355c9204b3ecf46c3176c4ea6eaaf1",
+    "pr_url": "https://github.com/mmihaylov94/kordrun/pull/16",
+    "open_items": [
+      "Human review of PR #16 (never merged automatically)",
+      "Live Dayflow pilot of the lightweight route, verify run and ci wait (token and elapsed-time savings unmeasured)",
+      "Explicit install of the updated plugin before using the new commands",
+      "Follow-up: Windows tooling suite duration (about 18 min of the 30-minute limit); split or parallelize; use ci wait --timeout-minutes 45 here",
+      "Follow-up: collector test fixture port-allocation race (tests/kordrun-fixtures.mjs freePort)",
+      "Follow-up: Windows process listing fails open in the run-in-progress check",
+      "Follow-up: outcome 002 minor review points (WSL-launcher skip via link target, unverified app-alias fallback, relative PATH entries)"
+    ]
+  },
+  "evidence": {
+    "path": "evidence/011-delivery-ready.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "550d0bf0f84dc90a1c4b9ca0feb08011f0666b68d643b6d5efd65ea4ca2a0f9f"
+  }
+}

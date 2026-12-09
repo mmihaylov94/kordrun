@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "sequence": 52,
+  "recorded_at": "2026-12-09T09:57:04.200Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D024",
+    "worker_id": "W-impl-b",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a68c3a960cf1fc832",
+    "profile": null,
+    "phase": "repair-2",
+    "group": "G10",
+    "dependencies": [
+      "D022",
+      "D023"
+    ],
+    "ownership": [
+      "tools/workflow/verify-run.mjs",
+      "tools/workflow/process-runner.mjs",
+      "tools/workflow/ci-wait.mjs",
+      "tools/workflow/plugin-runtime.mjs",
+      "plugin/skills/test/SKILL.md"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/024-impl-b-repair2-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/024-impl-b-repair2-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "0910d9e2d120c1b6c48b8cead9884351ae499024d4be580f021345c83d1ca3f8"
+  }
+}

@@ -1,0 +1,676 @@
+// verify run (plan revision 2, criteria 15-24): one runtime call that plans exactly like verify select (planVerification),
+// executes only the route's run lines sequentially through the declared shell, captures scrubbed output tails, writes
+// schema 3 evidence and checks it with verify check. Version 2 configurations only; unconfigured tasks run nothing.
+// Processes are started only through the injected deps.runLine / deps.resolveShell (process-runner.mjs); this module
+// never imports child_process. Files are written only through deps.writeTaskFile / deps.makeTaskDir.
+//
+// Evidence layout (task-relative): evidence/NNN-content.json (manifest, before any command), evidence/NNN-run/state.json
+// (run identity), evidence/NNN-run/SS-<id>.json (per-command result, written when it finishes), .stdout.txt/.stderr.txt
+// (scrubbed tails), evidence/NNN-after-content.json (only when content changed), evidence/NNN-verification.json (last).
+import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { homedir, hostname, tmpdir, userInfo } from 'node:os';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { EXECUTION_RUNNER, checkEvidence, decodeText, evidenceSha256, evidenceShapeDiagnostics, inputErrorCode, isV2Family, leakPointers, planVerification,
+  readJsonInput } from './verification.mjs';
+
+const KIND = 'kordrun-verification-run';
+const STATE_KIND = 'kordrun-verification-run-state';
+const NOT_RECORDED = 'configuration not recorded';
+const GUIDANCE = 'No configuration applies to this task: follow the project instructions and the unconfigured test-skill path; verify run executes nothing.';
+const CHANGED_NOTE = 'configuration changed since the last resolution';
+const USAGE = 'verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--rerun]';
+/** Committed tail per stream (after scrubbing) and the raw bytes kept for scrubbing (tail plus a margin for replacements). */
+export const OUTPUT_TAIL_BYTES = 64 * 1024;
+const CAPTURE_BYTES = OUTPUT_TAIL_BYTES + 8 * 1024;
+export const WITHHELD_TEXT = '<withheld: leak check>\n';
+const DEFAULT_TIMEOUT_MINUTES = 60;
+const MAX_TIMEOUT_MINUTES = 1440;
+const ANNOTATION_KEYS = ['review_only_results', 'manual', 'additional_checks', 'device'];
+const MAX_RESULT_FILE = 256 * 1024;
+
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** Canonical JSON: sorted object keys, no whitespace (the decisions and context identity hashes). */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (isObject(value)) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+  return JSON.stringify(value);
+}
+const pad = (value, width = 3) => String(value).padStart(width, '0');
+const iso = ms => new Date(ms).toISOString();
+const diagnosticsResult = diagnostics => ({ output: { kind: 'kordrun-diagnostics', diagnostics }, exitCode: 2 });
+const usage = message => diagnosticsResult([{ code: 'usage', pointer: '', message }]);
+const precondition = (code, message, details = {}) => ({ output: { kind: 'kordrun-precondition', code, message, details }, exitCode: 3 });
+const json = value => JSON.stringify(value, null, 2) + '\n';
+
+// ---------------------------------------------------------------------------------------------------------
+// Scrubbing (section 2.6): tokens, secret environment values, repository root, temp, home, user name, host name; then the
+// last 64 KiB and a fail-closed leak check.
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SECRET_NAME = /TOKEN|SECRET|PASSWORD|KEY/i;
+const TOKEN_PATTERNS = [/\bgh[opsur]_[A-Za-z0-9]{10,}/g, /\bgithub_pat_[A-Za-z0-9_]{10,}/g, /\bnpm_[A-Za-z0-9]{10,}/g, /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/g];
+
+/** Every spelling of an absolute directory: native, real paths, forward and back slashes, JSON-escaped and MSYS /c/ forms. */
+function pathForms(base) {
+  const bases = new Set();
+  if (typeof base !== 'string' || base.length < 3) return { forms: [], insensitive: false };
+  bases.add(base);
+  try { bases.add(realpathSync(base)); bases.add(realpathSync.native(base)); } catch { /* keep the given form */ }
+  const forms = new Set();
+  let insensitive = false;
+  for (const value of bases) {
+    const trimmed = value.replace(/[\\/]+$/, '');
+    if (trimmed.length < 3) continue;
+    const windows = /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/]/.test(value);
+    insensitive ||= windows;
+    const slash = trimmed.replaceAll('\\', '/'), back = trimmed.replaceAll('/', '\\');
+    for (const form of [trimmed, slash, back, back.replaceAll('\\', '\\\\')]) forms.add(form);
+    const drive = trimmed.match(/^([A-Za-z]):/);
+    if (drive) { forms.add('/' + drive[1].toLowerCase() + slash.slice(2)); forms.add('/' + drive[1].toUpperCase() + slash.slice(2)); }
+  }
+  return { forms: [...forms].sort((a, b) => b.length - a.length), insensitive };
+}
+
+/**
+ * The scrubber for one run. machine (tests plant values here): { home, tmp, user, host, env }; defaults from node:os and
+ * process.env. Returns { scrub(text), residual(text) } where residual reports whether any planted value survived.
+ */
+export function makeScrubber(root, machine = {}) {
+  const env = machine.env ?? process.env;
+  let user = machine.user;
+  if (user === undefined) { try { user = userInfo().username; } catch { user = null; } }
+  const host = machine.host === undefined ? (() => { try { return hostname(); } catch { return null; } })() : machine.host;
+  const rules = [];
+  for (const pattern of TOKEN_PATTERNS) rules.push({ regex: pattern, replace: '<redacted>' });
+  const secrets = Object.entries(env ?? {}).filter(([name, value]) => SECRET_NAME.test(name) && typeof value === 'string' && value.length >= 6)
+    .sort((a, b) => b[1].length - a[1].length);
+  for (const [name, value] of secrets) rules.push({ regex: new RegExp(escapeRegExp(value), 'g'), replace: '<redacted:' + name + '>' });
+  const literal = [];
+  for (const [base, label] of [[root, '<repo>'], [machine.tmp ?? tmpdir(), '<tmp>'], [machine.home ?? homedir(), '<home>']]) {
+    const { forms, insensitive } = pathForms(base);
+    for (const form of forms) { rules.push({ regex: new RegExp(escapeRegExp(form), insensitive ? 'gi' : 'g'), replace: label }); literal.push({ form, insensitive }); }
+  }
+  const words = [];
+  for (const [value, label] of [[user, '<user>'], [host, '<host>']]) {
+    if (typeof value !== 'string' || value.length < 3) continue;
+    const regex = new RegExp('(?<![A-Za-z0-9_])' + escapeRegExp(value) + '(?![A-Za-z0-9_])', 'gi');
+    rules.push({ regex, replace: label });
+    words.push(regex);
+  }
+  return {
+    scrub(text) { let value = text; for (const rule of rules) value = value.replace(rule.regex, rule.replace); return value; },
+    residual(text) {
+      const lowerText = text.toLowerCase();
+      if (TOKEN_PATTERNS.some(pattern => new RegExp(pattern.source).test(text))) return true;
+      if (secrets.some(([, value]) => text.includes(value))) return true;
+      if (literal.some(item => (item.insensitive ? lowerText.includes(item.form.toLowerCase()) : text.includes(item.form)))) return true;
+      return words.some(regex => new RegExp(regex.source, 'i').test(text));
+    },
+  };
+}
+
+function decodeLenient(buffer) {
+  try { return decodeText(buffer); } catch { return new TextDecoder('utf-8').decode(buffer); }
+}
+/** Last `limit` UTF-8 bytes of a text, cut at a character boundary. */
+function lastBytes(text, limit) {
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= limit) return text;
+  let start = bytes.length - limit;
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  return bytes.subarray(start).toString('utf8');
+}
+
+/** One captured stream -> { text (file content), entry fields except path }. */
+export function scrubStream(captured, scrubber, root) {
+  let text = scrubber.scrub(decodeLenient(captured.tail ?? Buffer.alloc(0)));
+  let truncated = Boolean(captured.truncated);
+  if (Buffer.byteLength(text, 'utf8') > OUTPUT_TAIL_BYTES) { text = lastBytes(text, OUTPUT_TAIL_BYTES); truncated = true; }
+  // A cut tail starts mid-line: drop that partial first line so no partial path or token survives at the boundary.
+  if (truncated) { const newline = text.indexOf('\n'); text = newline === -1 ? '' : text.slice(newline + 1); }
+  const withheld = leakPointers(text, root).length > 0 || scrubber.residual(text);
+  if (withheld) text = WITHHELD_TEXT;
+  return { text, withheld, entry: { sha256: evidenceSha256(text), raw_sha256: captured.raw_sha256, bytes: captured.bytes, truncated, withheld } };
+}
+
+/** The scrubbed last non-empty output line (stdout first, then stderr), at most 200 characters; null when any stream is withheld (plan 2.6). */
+function summaryOf(streams, root, scrubber) {
+  if (streams.some(stream => stream.withheld)) return null;
+  for (const stream of streams) {
+    const line = stream.text.split(/\r?\n/).map(item => item.replace(/\u001b\[[0-9;]*[A-Za-z]|[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim()).filter(Boolean).at(-1);
+    if (!line) continue;
+    const value = line.slice(0, 200);
+    if (value.trim() && !leakPointers(value, root).length && !scrubber.residual(value)) return value;
+    return null;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Annotations (section 2.3)
+
+function readAnnotations(deps, file, plan) {
+  let input;
+  try { input = readJsonInput(deps, file); } catch (error) {
+    return { diagnostics: [{ code: 'annotations.read', pointer: '', message: 'the annotations file cannot be read as JSON (' + inputErrorCode(error) + ')' }] };
+  }
+  const diagnostics = [];
+  if (!isObject(input)) return { diagnostics: [{ code: 'annotations.shape', pointer: '', message: 'annotations must be an object with a subset of ' + ANNOTATION_KEYS.join(', ') }] };
+  for (const key of Object.keys(input)) if (!ANNOTATION_KEYS.includes(key)) diagnostics.push({ code: 'annotations.unknown-field', pointer: '/' + key, message: 'unknown annotations field ' + JSON.stringify(key) });
+  for (const at of leakPointers(input, deps.root)) diagnostics.push({ code: 'annotations.absolute-path', pointer: at, message: 'contains an absolute path, the repository root, or the home or temporary directory; record repository- or task-relative text only' });
+  if (diagnostics.length) return { diagnostics };
+  const parts = {};
+  for (const key of ANNOTATION_KEYS) parts[key] = Object.hasOwn(input, key) ? input[key] : plan.template[key];
+  // The existing shape and device rules, applied to a template that carries these parts.
+  const candidate = { ...plan.template, content: { manifest_path: 'evidence/000-content.json', fingerprint: plan.manifest.fingerprint, after_manifest_path: null }, ...parts };
+  const relevant = item => item.code === 'device.shape' || ANNOTATION_KEYS.some(key => item.pointer === '/' + key || item.pointer.startsWith('/' + key + '/'));
+  diagnostics.push(...evidenceShapeDiagnostics(candidate).filter(relevant));
+  if (!diagnostics.length) {
+    const reviewIds = parts.review_only_results.map(item => item.rule_id);
+    const expected = plan.selection.review_only;
+    if (reviewIds.length !== expected.length || new Set(reviewIds).size !== reviewIds.length || expected.some(id => !reviewIds.includes(id))) {
+      diagnostics.push({ code: 'annotations.review-only-coverage', pointer: '/review_only_results', message: 'review_only_results need exactly one entry per applicable review-only rule: ' + (expected.join(', ') || '(none)') });
+    }
+    const manualIds = parts.manual.map(item => item.id).sort();
+    const known = plan.decisions.manual_acceptance.map(item => item.id).sort();
+    if (!isDeepStrictEqual(manualIds, known)) diagnostics.push({ code: 'annotations.manual-coverage', pointer: '/manual', message: 'manual needs exactly one entry per decided manual acceptance ID: ' + (known.join(', ') || '(none)') });
+  }
+  return { diagnostics, parts };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Run directories: identity, resume and allocation
+
+const readJson = (deps, taskPath, rel, maxBytes = MAX_RESULT_FILE) => JSON.parse(decodeText(deps.readTaskFile(taskPath, rel, { maxBytes })));
+const resultName = (sequence, id) => pad(sequence, 2) + '-' + id;
+
+/** Completed per-command results of an interrupted run, as a prefix of run_order; null when they cannot be trusted. */
+function completedPrefix(deps, taskPath, runDir, order) {
+  const names = new Set(deps.listTaskDir(taskPath, runDir));
+  const done = [];
+  let gap = false;
+  for (const [index, id] of order.entries()) {
+    const name = resultName(index + 1, id) + '.json';
+    if (!names.has(name)) { gap = true; continue; }
+    if (gap) return null;
+    let entry;
+    try { entry = readJson(deps, taskPath, runDir + '/' + name); } catch { return null; }
+    if (!isObject(entry) || entry.command_id !== id || entry.sequence !== index + 1 || !isObject(entry.stdout) || !isObject(entry.stderr)) return null;
+    for (const stream of [entry.stdout, entry.stderr]) {
+      try { if (evidenceSha256(deps.readTaskFile(taskPath, stream.path, { maxBytes: 1024 * 1024 })) !== stream.sha256) return null; } catch { return null; }
+    }
+    done.push(entry);
+  }
+  return done;
+}
+
+/** state.json of one run directory, or null when it is missing or unreadable. */
+function readState(deps, taskPath, runDir) {
+  try { const state = readJson(deps, taskPath, runDir + '/state.json'); return state?.kind === STATE_KIND ? state : null; } catch { return null; }
+}
+const defaultAlive = pid => {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
+};
+
+/** Run directories that any run's state.json lists as abandoned (an earlier call confirmed them not running). */
+function abandonedEarlier(deps, taskPath, names) {
+  const earlier = new Set();
+  for (const name of names.filter(item => /^[0-9]{3,6}-run$/.test(item))) {
+    for (const item of readState(deps, taskPath, 'evidence/' + name)?.abandoned ?? []) if (typeof item === 'string') earlier.add(item);
+  }
+  return earlier;
+}
+
+/**
+ * M1: an unfinished run whose recorded runner process or active command process is still alive. A retry then refuses
+ * (run-in-progress) and runs nothing. A reused process ID can make this conservative; it never lets two runs overlap.
+ * R1: a run that an earlier call abandoned is never checked again. That call found nothing running there, and an abandoned
+ * run is never resumed (scanRuns), so its recorded PIDs can only belong to unrelated processes by now.
+ * F3: a command whose status is 'unknown' (the Windows process listing failed) is not provably stopped. Without a run that
+ * is provably alive, the result is { unknown: true, ... } and verify run refuses with run-status-unknown.
+ */
+function runInProgress(deps, taskPath, names, ownPid) {
+  const alive = deps.processAlive ?? defaultAlive;
+  const present = new Set(names);
+  const earlier = abandonedEarlier(deps, taskPath, names);
+  let uncertain = null;
+  for (const name of names.filter(item => /^[0-9]{3,6}-run$/.test(item))) {
+    if (present.has(name.replace(/-run$/, '-verification.json')) || earlier.has('evidence/' + name)) continue;
+    const active = readState(deps, taskPath, 'evidence/' + name)?.active;
+    if (!isObject(active)) continue;
+    const runner = active.runner_pid !== ownPid && alive(active.runner_pid) === true;
+    const status = active.child_pid === null || active.child_pid === undefined ? false : alive(active.child_pid, { tree: true, sinceMs: Date.parse(active.started_at) });
+    const child = status === true;
+    if (runner || child) return { run_dir: 'evidence/' + name, command_id: active.command_id ?? null, runner_alive: runner, command_alive: child };
+    if (status === 'unknown' && !uncertain) uncertain = { unknown: true, run_dir: 'evidence/' + name, command_id: active.command_id ?? null, runner_alive: false, command_status: 'unknown' };
+  }
+  return uncertain;
+}
+
+/**
+ * Interrupted runs (a run directory without its verification file): the resumable one, and the runs this call abandons.
+ * A run already listed as abandoned in any run's state.json was abandoned by an earlier call: it is neither listed again
+ * (m5) nor resumed (R1: runInProgress no longer watches it), and it stays on disk, untouched.
+ */
+function scanRuns(deps, taskPath, identity) {
+  const names = deps.listTaskDir(taskPath, 'evidence');
+  const present = new Set(names);
+  const runs = names.filter(name => /^[0-9]{3,6}-run$/.test(name));
+  const earlier = abandonedEarlier(deps, taskPath, names);
+  const incomplete = runs.filter(name => !present.has(name.replace(/-run$/, '-verification.json'))).sort((a, b) => Number.parseInt(b, 10) - Number.parseInt(a, 10));
+  let resume = null;
+  const abandoned = [];
+  for (const name of incomplete) {
+    const runDir = 'evidence/' + name;
+    if (earlier.has(runDir)) continue;
+    if (!resume) {
+      const state = readState(deps, taskPath, runDir);
+      const number = name.replace(/-run$/, '');
+      if (state && isDeepStrictEqual(state.identity, identity) && present.has(number + '-content.json')) {
+        const done = completedPrefix(deps, taskPath, runDir, identity.run_order);
+        if (done) { resume = { number, runDir, state, done }; continue; }
+      }
+    }
+    abandoned.push(runDir);
+  }
+  return { resume, abandoned: abandoned.sort(), names };
+}
+
+/** Allocate the next NNN with an exclusive directory creation (NNN above every numbered evidence entry). */
+function allocate(deps, taskPath, names) {
+  let next = Math.max(0, ...names.map(name => name.match(/^([0-9]{3,6})-/)).filter(Boolean).map(match => Number.parseInt(match[1], 10))) + 1;
+  for (let attempt = 0; attempt < 20; attempt++, next++) {
+    const number = pad(next);
+    try { deps.makeTaskDir(taskPath, 'evidence/' + number + '-run', { exclusive: true }); return number; } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+    }
+  }
+  throw new Error('could not allocate a verification run directory');
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Admission lock (F001 F1). One exclusive file, evidence/verify-run.lock, holds {pid, token, acquired_at} while one call
+// runs the completed-evidence recheck, the active-run and run-status-unknown checks, scanRuns and the claim of a new or
+// interrupted run. It is removed before the first command starts and on every return or throw inside admission; commands
+// never run under it. A second call waits (polling) while the holder is alive and then refuses run-in-progress.
+
+const LOCK_REL = 'evidence/verify-run.lock';
+const LOCK_KIND = 'kordrun-verify-run-admission-lock';
+const LOCK_WAIT_MS = 60_000;
+const LOCK_POLL_MS = 100;
+/** An unreadable, empty or malformed lock seen continuously this long is stale (its writer died between create and write). */
+const LOCK_INVALID_STALE_MS = 5_000;
+/** Admission never takes this long; an older lock is stale even when its PID now belongs to another process. */
+const LOCK_MAX_AGE_MS = 10 * 60_000;
+/** Serializes the recovery of a stale lock (breakStaleLock); held for a few file operations only. */
+const BREAK_REL = LOCK_REL + '.break';
+const BREAK_KIND = 'kordrun-verify-run-admission-lock-break';
+const BREAK_MAX_AGE_MS = 30_000;
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+/** A marker file's parsed content, null when it does not exist, or 'invalid' (empty, unreadable or not of `kind`). */
+function readMarker(deps, taskPath, rel, kind) {
+  if (!deps.taskFileExists(taskPath, rel)) return null;
+  try {
+    const marker = readJson(deps, taskPath, rel, 4096);
+    return marker?.kind === kind && Number.isSafeInteger(marker.pid) && typeof marker.token === 'string' && Number.isFinite(marker.acquired_ms) ? marker : 'invalid';
+  } catch { return deps.taskFileExists(taskPath, rel) ? 'invalid' : null; }
+}
+const readLock = (deps, taskPath) => readMarker(deps, taskPath, LOCK_REL, LOCK_KIND);
+/** A marker that no live process holds: a dead or reused holder PID, our own PID (a predecessor's), or older than maxAgeMs. */
+function markerStale(deps, marker, ownPid, maxAgeMs) {
+  const alive = deps.processAlive ?? defaultAlive;
+  return marker.pid === ownPid || alive(marker.pid) !== true || Date.now() - marker.acquired_ms > maxAgeMs;
+}
+const lockStale = (deps, lock, ownPid) => markerStale(deps, lock, ownPid, LOCK_MAX_AGE_MS);
+/** Whether an 'invalid' marker has now been seen continuously for LOCK_INVALID_STALE_MS (first-seen times kept in `seen`). */
+function invalidLongEnough(seen, rel) {
+  seen[rel] ??= Date.now();
+  return Date.now() - seen[rel] >= LOCK_INVALID_STALE_MS;
+}
+const marker = (kind, pid, token) => { const ms = Date.now(); return json({ schema_version: 1, kind, pid, token, acquired_ms: ms, acquired_at: iso(ms) }); };
+
+/**
+ * Recover the stale lock that was judged stale (`judged`: its content, or 'invalid'). Recoverers are serialized by an
+ * exclusively created evidence/verify-run.lock.break. Under it the lock is read again and moved aside (then deleted) only
+ * when it is still the very lock judged stale: the same token, or still invalid. While a stale lock exists nobody can
+ * create a new one, its dead holder cannot release it, and no other recoverer can move it, so the moved file is always
+ * the one judged stale. The caller then retries acquisition by exclusive creation. Returns true when the caller should
+ * retry at once, false when it should poll (another recoverer holds the break file).
+ * A break file whose holder ended (dead PID, older than BREAK_MAX_AGE_MS, or invalid for 5 s) is removed after reading it
+ * again (same token, or still invalid). Remaining limit: if two calls judge the same break file stale at once, the second
+ * removal can hit a break file the first has just created; that needs a process that died inside the break section,
+ * which lasts a few file operations.
+ */
+function breakStaleLock(deps, taskPath, ownPid, judged, seen) {
+  const token = ownPid + '-break-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  try { deps.createTaskFile(taskPath, BREAK_REL, marker(BREAK_KIND, ownPid, token)); } catch (error) {
+    if (error?.code !== 'EEXIST') return false;
+    const other = readMarker(deps, taskPath, BREAK_REL, BREAK_KIND);
+    if (other === null) { delete seen[BREAK_REL]; return true; }
+    const stale = other === 'invalid' ? invalidLongEnough(seen, BREAK_REL) : (delete seen[BREAK_REL], markerStale(deps, other, ownPid, BREAK_MAX_AGE_MS));
+    if (!stale) return false;
+    const again = readMarker(deps, taskPath, BREAK_REL, BREAK_KIND);
+    if (other === 'invalid' ? again === 'invalid' : again !== null && again !== 'invalid' && again.token === other.token) {
+      try { deps.removeTaskFile(taskPath, BREAK_REL); } catch { /* busy: polled again */ }
+    }
+    delete seen[BREAK_REL];
+    return false;
+  }
+  try {
+    const current = readLock(deps, taskPath);
+    const same = current !== null && (judged === 'invalid' ? current === 'invalid' : current !== 'invalid' && current.token === judged.token);
+    if (same) {
+      const aside = LOCK_REL + '.stale-' + ownPid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      deps.moveTaskFile(taskPath, LOCK_REL, aside);
+      try { deps.removeTaskFile(taskPath, aside); } catch { /* left behind under its unique name; never read again */ }
+    }
+    return true;
+  } catch { return false; } finally {
+    const mine = readMarker(deps, taskPath, BREAK_REL, BREAK_KIND);
+    if (mine !== null && mine !== 'invalid' && mine.token === token) { try { deps.removeTaskFile(taskPath, BREAK_REL); } catch { /* recovered later by the same rule */ } }
+  }
+}
+/**
+ * Acquire the admission lock. Returns { token } or { refused: { admission, holder_pid, waited_ms } } when a live holder kept
+ * it for the whole wait (deps.admissionWaitMs, default 60 s; deps.admissionPollMs, default 100 ms).
+ */
+async function acquireAdmission(deps, taskPath, ownPid, { waitMs = deps.admissionWaitMs ?? LOCK_WAIT_MS } = {}) {
+  const pollMs = deps.admissionPollMs ?? LOCK_POLL_MS;
+  const started = Date.now();
+  const token = ownPid + '-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  const seen = {};
+  let holder = null, busySince = null;
+  const platform = deps.platform ?? process.platform;
+  const busyLimitMs = deps.publishBusyLimitMs ?? LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      deps.createTaskFile(taskPath, LOCK_REL, marker(LOCK_KIND, ownPid, token));
+      return { token };
+    } catch (error) {
+      if (error?.code !== 'EEXIST') {
+        // F002 m2: at publication (unbounded wait, every command already ran) a Windows lock file that is briefly busy or
+        // delete-pending (EPERM, EACCES, EBUSY) is polled instead of failing the owner, but only on Windows and only while
+        // these errors have lasted less than LOCK_WAIT_MS (deps.publishBusyLimitMs in tests); then the original error is
+        // thrown. The claim stays with the owner's PID, so once the owner has exited a retry resumes and publishes with
+        // nothing executed again. Admission (bounded wait) fails on these errors at once, before anything ran.
+        const busy = waitMs === Infinity && platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code);
+        if (busy) {
+          busySince ??= Date.now();
+          if (Date.now() - busySince < busyLimitMs) { await sleep(pollMs); continue; }
+        }
+        throw error;
+      }
+      busySince = null;
+    }
+    const lock = readLock(deps, taskPath);
+    if (lock === null) { delete seen[LOCK_REL]; continue; }
+    let stale;
+    if (lock === 'invalid') stale = invalidLongEnough(seen, LOCK_REL);
+    else { delete seen[LOCK_REL]; holder = lock.pid; stale = lockStale(deps, lock, ownPid); }
+    if (stale && breakStaleLock(deps, taskPath, ownPid, lock, seen)) { delete seen[LOCK_REL]; continue; }
+    if (Date.now() - started >= waitMs) return { refused: { admission: true, holder_pid: holder, waited_ms: Date.now() - started } };
+    await sleep(pollMs);
+  }
+}
+/** True while the lock file is still ours (a defensive check before the claim; recovery only moves a lock judged stale). */
+const ownsAdmission = (deps, taskPath, token) => { const lock = readLock(deps, taskPath); return lock !== null && lock !== 'invalid' && lock.token === token; };
+/** Remove the lock if it is still ours. */
+function releaseAdmission(deps, taskPath, token) {
+  if (!ownsAdmission(deps, taskPath, token)) return;
+  try { deps.removeTaskFile(taskPath, LOCK_REL); } catch { /* a later call recovers it once this process has ended */ }
+}
+
+/** Completed evidence for the content fingerprint, listed afresh under the lock (a call that finished meanwhile counts). */
+function completedEvidence(deps, taskPath, fingerprint, known) {
+  const found = new Set(known);
+  for (const name of deps.listTaskDir(taskPath, 'evidence')) {
+    if (!/^[0-9]{3,6}-verification\.json$/.test(name) || found.has('evidence/' + name)) continue;
+    try { if (readJson(deps, taskPath, 'evidence/' + name, 2 * 1024 * 1024)?.content?.fingerprint === fingerprint) found.add('evidence/' + name); } catch { /* not evidence */ }
+  }
+  return [...found].sort();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Output
+
+function commandsOutput(route, execution, results, reused) {
+  return route.map(item => {
+    if (item.action === 'run') {
+      const ran = execution.find(entry => entry.command_id === item.command_id);
+      const result = results.find(entry => entry.command_id === item.command_id);
+      return { command_id: item.command_id, action: 'run', outcome: result?.outcome ?? null, duration_ms: ran?.duration_ms ?? null,
+        stdout_path: ran?.stdout.path ?? null, stderr_path: ran?.stderr.path ?? null };
+    }
+    const result = item.action === 'reused' ? reused.find(entry => entry.command_id === item.command_id)?.result : null;
+    return { command_id: item.command_id, action: item.action, outcome: result?.outcome ?? null, duration_ms: null, stdout_path: null, stderr_path: null };
+  });
+}
+function checkSummary(check) {
+  if (check?.kind !== 'kordrun-verification-check') {
+    return { status: null, verdict: null, device_status: null, route_summary: null, pending: null, diagnostics: check?.diagnostics ?? [{ code: check?.code ?? 'check-failed', pointer: '', message: check?.message ?? 'verify check did not accept the evidence' }] };
+  }
+  return { status: check.status, verdict: check.verdict, device_status: check.device_status ?? null, route_summary: check.route_summary ?? null, pending: check.pending };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// CLI
+
+/**
+ * verify run <task-dir> ... Returns { output, exitCode }. deps: the consumer deps of plugin-runtime (consumerDeps) plus
+ * runLine and resolveShell (process-runner.mjs), optional now() in milliseconds and machine (scrub values for tests).
+ */
+export async function verifyRunMain(args, deps) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: {
+      decisions: { type: 'string' }, shell: { type: 'string' }, prior: { type: 'string' }, context: { type: 'string' }, annotations: { type: 'string' },
+      'timeout-minutes': { type: 'string' }, rerun: { type: 'boolean' } } });
+  } catch (error) { return usage(String(error.message).split(/\r?\n/)[0] + '; usage: ' + USAGE); }
+  const { values, positionals } = parsed;
+  if (positionals.length !== 1) return usage('usage: ' + USAGE);
+  let timeoutMinutes = DEFAULT_TIMEOUT_MINUTES;
+  if (values['timeout-minutes'] !== undefined) {
+    if (!/^[1-9][0-9]{0,3}$/.test(values['timeout-minutes']) || Number(values['timeout-minutes']) > MAX_TIMEOUT_MINUTES) {
+      return usage('--timeout-minutes must be a whole number of minutes from 1 to ' + MAX_TIMEOUT_MINUTES);
+    }
+    timeoutMinutes = Number(values['timeout-minutes']);
+  }
+  const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
+  const now = deps.now ?? Date.now;
+  const configuration = deps.taskConfiguration(deps.root, taskPath);
+  if (!configuration.configured) return { output: { kind: KIND, configured: false, configuration: NOT_RECORDED, guidance: GUIDANCE }, exitCode: 0 };
+  if (configuration.state === 'changed-unresolved') {
+    return precondition('config-changed-unresolved', CHANGED_NOTE + '; run runtime resume ' + taskPath + ' first', { changed_sources: [...(configuration.changed_sources ?? [])] });
+  }
+  const planned = planVerification(configuration, deps, { decisions: values.decisions, shell: values.shell, prior: values.prior, context: values.context });
+  if (!planned.ok) return planned.result;
+  const plan = planned.plan;
+  const shell = values.shell;
+  let parts = Object.fromEntries(ANNOTATION_KEYS.map(key => [key, plan.template[key]]));
+  if (values.annotations !== undefined) {
+    const read = readAnnotations(deps, values.annotations, plan);
+    if (read.diagnostics.length) return diagnosticsResult(read.diagnostics);
+    parts = read.parts;
+  }
+  const warnings = plan.warnings.filter(item => !item.startsWith('existing-evidence-for-snapshot:'));
+  const runOrder = plan.run.map(item => item.command_id);
+
+  // Shell: resolved before anything is written; required only when something runs. Without completed evidence for this
+  // snapshot nothing can be reused, so a missing shell refuses here, before the evidence directory or the lock exists.
+  const resolved = deps.resolveShell(shell);
+  const shellMissing = !resolved?.ok && runOrder.length > 0;
+  const shellUnavailable = () => precondition('shell-unavailable', resolved?.message ?? 'the declared shell is not available', { shell });
+  if (shellMissing && !plan.existing.length && !deps.listTaskDir(taskPath, 'evidence').some(name => /^[0-9]{3,6}-verification\.json$/.test(name))) return shellUnavailable();
+  const label = resolved?.ok ? resolved.label : null;
+  const ownPid = deps.pid ?? process.pid;
+
+  // Admission (F001 F1) under the lock: recheck, active-run checks, scan and claim. Released before any command runs.
+  deps.makeTaskDir(taskPath, 'evidence');
+  const admission = await acquireAdmission(deps, taskPath, ownPid);
+  if (admission.refused) {
+    return precondition('run-in-progress', 'another verify run (process ' + (admission.refused.holder_pid ?? 'unknown') + ') is admitting a run for this task; wait for it, then run verify run again',
+      admission.refused);
+  }
+  let claim;
+  try {
+    claim = await admit();
+  } finally {
+    releaseAdmission(deps, taskPath, admission.token);
+  }
+  if (claim.result) return claim.result;
+  const { number, runDir, startedMs, done, status, idle, writeState, scan } = claim;
+
+  /** Admission under the lock: returns { result } for every early return, otherwise the claim of a new or resumed run. */
+  async function admit() {
+    // already-verified: completed evidence for the same snapshot and inputs (listed afresh under the lock).
+    for (const rel of completedEvidence(deps, taskPath, plan.manifest.fingerprint, plan.existing).reverse()) {
+      let evidence;
+      try { evidence = readJson(deps, taskPath, rel, 2 * 1024 * 1024); } catch { continue; }
+      if (!isV2Family(evidence) || evidence.shell !== shell || !isDeepStrictEqual(evidence.configuration, plan.reference) ||
+          !isDeepStrictEqual(evidence.decisions, plan.decisions) || !isDeepStrictEqual(evidence.prior, plan.template.prior) ||
+          !isDeepStrictEqual(evidence.execution_context, plan.context) || ANNOTATION_KEYS.some(key => !isDeepStrictEqual(evidence[key], parts[key]))) continue;
+      const checked = await checkEvidence(taskPath, rel, deps, { configuration });
+      const check = checked.output;
+      if (check?.kind !== 'kordrun-verification-check' || check.status !== 'current') continue;
+      if (checked.exitCode === 0) {
+        return { result: { output: { kind: KIND, configured: true, status: 'already-verified', evidence_path: rel, evidence_sha256: check.evidence_sha256, check: checkSummary(check),
+          commands: commandsOutput(plan.route, evidence.execution?.commands ?? [], evidence.results, evidence.reused_results), abandoned_runs: [], warnings }, exitCode: 0 } };
+      }
+      if (!values.rerun) {
+        return { result: precondition('failed-evidence-exists', rel + ' already records this snapshot and these inputs with verdict ' + check.verdict + '; fix the cause, or pass --rerun to execute again',
+          { evidence_path: rel, verdict: check.verdict, device_status: check.device_status ?? null }) };
+      }
+      break;
+    }
+
+    // M1: an unfinished run whose runner or active command is still alive blocks this call; nothing runs.
+    const busy = runInProgress(deps, taskPath, deps.listTaskDir(taskPath, 'evidence'), ownPid);
+    if (busy?.unknown) {
+      const { unknown, ...details } = busy;
+      return { result: precondition('run-status-unknown', busy.run_dir + (busy.command_id ? ' (' + busy.command_id + ')' : '') +
+        ' may still be running: its command status could not be determined (the process listing failed); make sure it has ended, then run verify run again', details) };
+    }
+    if (busy) {
+      return { result: precondition('run-in-progress', busy.run_dir + ' is still running' + (busy.command_id ? ' (' + busy.command_id + ')' : '') +
+        '; wait for it to finish or stop it, then run verify run again', busy) };
+    }
+    if (shellMissing) return { result: shellUnavailable() };
+
+    const identity = {
+      fingerprint: plan.manifest.fingerprint, configuration: { record_sequence: plan.reference.record_sequence, resolution_sha256: plan.reference.resolution_sha256 },
+      decisions_sha256: sha256(canonicalJson(plan.decisions)), context_sha256: sha256(canonicalJson(plan.context)), shell, shell_executable: label,
+      platform: configuration.platform, prior: plan.template.prior, run_order: runOrder,
+    };
+    // TEST-ONLY admission hold (F001 F1 race regression): plugin-runtime supplies deps.admissionHold only when the
+    // environment variable KORDRUN_TEST_VERIFY_ADMISSION_HOLD names a file; it is inert (undefined) otherwise. It pauses
+    // inside the locked admission, between the checks above and the claim below, so a test can line up two processes.
+    if (typeof deps.admissionHold === 'function') await deps.admissionHold();
+    // Defensive: should the lock no longer be ours (see the break-file limit in breakStaleLock), this call does not claim.
+    if (!ownsAdmission(deps, taskPath, admission.token)) {
+      return { result: precondition('run-in-progress', 'the admission lock of this task was taken over by another verify run; run verify run again', { admission: true, holder_pid: null, waited_ms: 0 }) };
+    }
+    const scan = scanRuns(deps, taskPath, identity);
+    let number, runDir, startedMs, done = [], status = 'recorded', state;
+    // state.json: identity, start, the runs this run abandoned (m5) and, while it runs, the active runner and command PIDs (M1).
+    const idle = { runner_pid: ownPid, child_pid: null, command_id: null, sequence: null, started_at: null };
+    const writeState = active => { state = { ...state, active }; deps.writeTaskFile(taskPath, runDir + '/state.json', json(state), { exclusive: false }); };
+    if (scan.resume) {
+      ({ number, runDir } = scan.resume);
+      done = scan.resume.done;
+      startedMs = Date.parse(scan.resume.state.started_at);
+      status = 'resumed';
+      state = { ...scan.resume.state, abandoned: [...new Set([...(scan.resume.state.abandoned ?? []), ...scan.abandoned])].sort() };
+      writeState(idle);
+    } else {
+      number = allocate(deps, taskPath, scan.names);
+      runDir = 'evidence/' + number + '-run';
+      startedMs = now();
+      deps.writeTaskFile(taskPath, 'evidence/' + number + '-content.json', json(plan.manifest));
+      state = { schema_version: 1, kind: STATE_KIND, identity, started_at: iso(startedMs), abandoned: scan.abandoned, active: idle };
+      // The run directory was created exclusively, so this call is its only writer. state.json is rewritten in place for
+      // each command; it is never created as a hard link (on Windows a rename over a hard-linked target can fail with EPERM).
+      deps.writeTaskFile(taskPath, runDir + '/state.json', json(state), { exclusive: false });
+    }
+    return { number, runDir, startedMs, done, status, idle, writeState, scan };
+  }
+
+  // Execute only the remaining run lines, one after another.
+  const scrubber = makeScrubber(deps.root, deps.machine ?? {});
+  const executed = [...done];
+  const resolvedCommands = plan.effective.resolved_commands ?? {};
+  for (const item of plan.run.slice(done.length)) {
+    const expected = resolvedCommands[item.command_id]?.expected_minutes;
+    const minutes = Number.isFinite(expected) && expected > 0 ? expected * 3 : timeoutMinutes;
+    const onStart = pid => writeState({ ...idle, child_pid: Number.isSafeInteger(pid) ? pid : null, command_id: item.command_id, sequence: item.sequence, started_at: iso(now()) });
+    const ran = await deps.runLine({ shell: resolved, line: item.line, cwd: deps.root, timeoutMs: minutes * 60_000, tailBytes: CAPTURE_BYTES, onStart });
+    const base = runDir + '/' + resultName(item.sequence, item.command_id);
+    const out = scrubStream(ran.stdout, scrubber, deps.root), err = scrubStream(ran.stderr, scrubber, deps.root);
+    deps.writeTaskFile(taskPath, base + '.stdout.txt', out.text, { exclusive: false });
+    deps.writeTaskFile(taskPath, base + '.stderr.txt', err.text, { exclusive: false });
+    const started = Math.round(ran.started_ms), finished = Math.max(Math.round(ran.finished_ms), started);
+    const entry = {
+      command_id: item.command_id, sequence: item.sequence, started_at: iso(started), finished_at: iso(finished), duration_ms: finished - started,
+      exit_status: ran.timed_out ? null : (Number.isInteger(ran.exit_status) ? ran.exit_status : null), timed_out: Boolean(ran.timed_out),
+      stdout: { path: base + '.stdout.txt', ...out.entry }, stderr: { path: base + '.stderr.txt', ...err.entry },
+      summary: summaryOf([out, err], deps.root, scrubber), error: ran.error ?? null,
+    };
+    deps.writeTaskFile(taskPath, base + '.json', json(entry));
+    executed.push(entry);
+    writeState(idle);
+  }
+  // F002: the claim stays in state.json until the evidence is published (phase 'publishing', this runner's PID), so a call
+  // admitted meanwhile sees a live owner (run-in-progress) instead of a finished run it could resume and publish itself.
+  // An owner that dies here is recovered by the resume path: every result is complete, nothing executes, it publishes.
+  writeState({ ...idle, phase: 'publishing', started_at: iso(now()) });
+  // TEST-ONLY publication hold (F002 regression; inert unless KORDRUN_TEST_VERIFY_PUBLISH_HOLD is set, see plugin-runtime).
+  if (typeof deps.publishHold === 'function') await deps.publishHold();
+
+  // Content after the run: a change is recorded for the audit and never passes.
+  let afterPath = null;
+  if (plan.run.length > done.length) {
+    const after = deps.manifest({ exclude: configuration.tasksRoot });
+    if (after.fingerprint !== plan.manifest.fingerprint) {
+      afterPath = 'evidence/' + number + '-after-content.json';
+      deps.writeTaskFile(taskPath, afterPath, json(after), { exclusive: false });
+    }
+  }
+  const commands = executed.map(entry => ({ command_id: entry.command_id, sequence: entry.sequence, started_at: entry.started_at, finished_at: entry.finished_at,
+    duration_ms: entry.duration_ms, exit_status: entry.exit_status, timed_out: entry.timed_out, stdout: entry.stdout, stderr: entry.stderr }));
+  const results = executed.map(entry => ({ command_id: entry.command_id, sequence: entry.sequence, exit_status: entry.exit_status,
+    outcome: entry.exit_status === 0 && !entry.timed_out ? 'passed' : 'failed', summary: entry.summary, counts: null }));
+  const firstStart = commands.length ? Date.parse(commands[0].started_at) : startedMs;
+  const lastEnd = commands.length ? Date.parse(commands.at(-1).finished_at) : startedMs;
+  const evidence = {
+    ...plan.template, schema_version: 3,
+    content: { manifest_path: 'evidence/' + number + '-content.json', fingerprint: plan.manifest.fingerprint, after_manifest_path: afterPath },
+    shell_detail: label, results, ...parts,
+    execution: { runner: EXECUTION_RUNNER, shell_executable: label, started_at: iso(Math.min(startedMs, firstStart)), finished_at: iso(Math.max(now(), lastEnd)),
+      resumed: status === 'resumed', run_dir: runDir, commands },
+  };
+  const evidencePath = 'evidence/' + number + '-verification.json';
+  const text = json(evidence);
+  // Publish under the admission lock (F002): write the evidence, then clear the claim, then release. A call holding the
+  // lock therefore sees either this live owner or the committed evidence, never the gap between them. The owner waits
+  // for a live admission without a bound: admission runs no commands, and a lock older than LOCK_MAX_AGE_MS is recovered
+  // as stale, so the wait ends. The after-run manifest above and checkEvidence below stay outside the lock.
+  const publication = await acquireAdmission(deps, taskPath, ownPid, { waitMs: Infinity });
+  try {
+    deps.writeTaskFile(taskPath, evidencePath, text);
+    writeState(null);
+  } finally {
+    releaseAdmission(deps, taskPath, publication.token);
+  }
+  const commandList = commandsOutput(plan.route, commands, results, plan.reused_results);
+  const base = { kind: KIND, configured: true, evidence_path: evidencePath, evidence_sha256: evidenceSha256(text), commands: commandList, abandoned_runs: scan.abandoned, warnings };
+  if (afterPath) {
+    return { output: { ...base, status: 'changed-during-run', after_manifest_path: afterPath,
+      check: { status: null, verdict: null, device_status: null, route_summary: null, pending: null,
+        diagnostics: [{ code: 'evidence.changed-during-run', pointer: '/content/after_manifest_path', message: 'files changed during the run; this evidence never passes' }] } }, exitCode: 1 };
+  }
+  const checked = await checkEvidence(taskPath, evidencePath, deps, { configuration });
+  return { output: { ...base, status, check: checkSummary(checked.output) }, exitCode: checked.exitCode === 0 ? 0 : checked.exitCode === 3 ? 3 : 1 };
+}

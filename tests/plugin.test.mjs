@@ -45,7 +45,7 @@ test('artifact is deterministic, includes portable components and has no audit/s
   const dir=fixture(t),a=buildPlugin({output:join(dir,'a')}),b=buildPlugin({output:join(dir,'b')});
   assert.equal(a.digest,b.digest);const meta=verifyPlugin(a.destination);
   assert.equal(a.source_hash,a.digest);assert.equal(a.file_count,Object.keys(meta.files).length+1);assert.equal(meta.source_hash,a.source_hash);assert.equal(meta.schema_version,2);
-  for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','skills/follow-up/SKILL.md','docs/FOLLOW_UP.md','docs/OUTCOMES.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs','tools/workflow/dispatch-profile.mjs']) assert.ok(meta.files[name],name+' ships in the artifact');
+  for(const name of ['skills/task/SKILL.md','skills/bug/SKILL.md','skills/follow-up/SKILL.md','docs/FOLLOW_UP.md','docs/OUTCOMES.md','agents/planner.md','hooks/hooks.json','tools/workflow/plugin-runtime.mjs','tools/workflow/dispatch-profile.mjs','tools/workflow/process-runner.mjs','tools/workflow/verify-run.mjs','tools/workflow/ci-wait.mjs']) assert.ok(meta.files[name],name+' ships in the artifact');
   for(const name of Object.keys(meta.files)) assert.doesNotMatch(name,/(?:docs\/tasks|collector|\.env|settings\.local|\.git\/)/);
   for(const name of ['tools/workflow/config-loader.mjs','tools/workflow/config-schema.mjs','tools/workflow/config-json.mjs','tools/workflow/project-context.mjs','tools/workflow/config-defaults.v1.json','docs/workflow-config/project-config.v1.schema.json','package.json']) assert.ok(meta.files[name],name+' ships with the loader');
   assert.equal(Object.keys(meta.files).some(name=>/kordrun\.config\.json$/.test(name)),false);
@@ -62,7 +62,7 @@ test('artifact identity ignores checkout CRLF differences and installer refuses 
  const dir=fixture(t),copy=join(dir,'source');mkdirSync(copy);cpSync(join(source,'plugin'),join(copy,'plugin'),{recursive:true});
  mkdirSync(join(copy,'tools/workflow'),{recursive:true});
  const crlf=file=>readFileSync(join(source,file),'utf8').replace(/\r?\n/g,'\r\n');
- for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','machine-local.mjs','ci-inventory.mjs','verification-route.mjs','device-scope.mjs','progress.mjs','config-defaults.v1.json']) {
+ for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','machine-local.mjs','ci-inventory.mjs','verification-route.mjs','device-scope.mjs','progress.mjs','process-runner.mjs','verify-run.mjs','ci-wait.mjs','config-defaults.v1.json']) {
   writeFileSync(join(copy,'tools/workflow',name),crlf('tools/workflow/'+name));
  }
  mkdirSync(join(copy,'docs/workflow-config'),{recursive:true});

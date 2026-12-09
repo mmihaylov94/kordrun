@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "sequence": 109,
+  "recorded_at": "2026-12-09T15:16:32.418Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D046",
+    "worker_id": "W-impl-a",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a47246cf4f36dc9d4",
+    "profile": null,
+    "phase": "follow-up-repair-1",
+    "group": "G17",
+    "dependencies": [
+      "D044"
+    ],
+    "ownership": [
+      "docs/CI.md",
+      ".github/workflows/workflow-tools.yml"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "follow-ups/F001/agents/046-impl-a-repair1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/046-impl-a-repair1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "707713affb20e856d87074d61c2b5df805757dcabcfa9f1b977f8235d5f1683f"
+  }
+}

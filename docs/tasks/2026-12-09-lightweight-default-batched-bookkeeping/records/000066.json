@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 66,
+  "recorded_at": "2026-12-09T11:07:11.633Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D029",
+    "worker_id": "W-impl-b",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a68c3a960cf1fc832",
+    "profile": null,
+    "phase": "ci-fix",
+    "group": "G13",
+    "dependencies": [
+      "D028"
+    ],
+    "ownership": [
+      "tools/workflow/process-runner.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/029-impl-b-label-fix-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/029-impl-b-label-fix-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "a32003c3f059ddd2d95bbc31388ddc650470572379b8243d51dc4cd62a99805e"
+  }
+}

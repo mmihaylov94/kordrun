@@ -461,7 +461,7 @@ Implement the requested feature. Include requirements and acceptance criteria he
 Claude may load the skill itself when the pasted command reaches it as ordinary text. No separate
 command submission, second prompt or nested session is needed. The workflow still requires an
 explicit request to run it; merely mentioning it or asking an ordinary coding question does not
-start the full workflow. A new task needs a fresh conversation, but loading the skill for that same
+start the workflow. A new task needs a fresh conversation, but loading the skill for that same
 request does not require clearing it again.
 
 To continue an existing task with new instructions, paste this whole block in one message:
@@ -497,9 +497,96 @@ the ignored scratch directory (the configured one, or `.kordrun/`), starts a new
 Claude session before delegation. A skill cannot erase conversation history; new unrelated tasks need a fresh conversation or /clear.
 An existing record resumes its recorded workflow and branch. Unrelated work is never stashed/reset.
 
-An explicit full workflow invocation authorizes its verified branch commit, push and PR unless the
-request narrows delivery. All applicable current-head CI and manual gates govern readiness. Never
-merge automatically. Default tool permissions still apply.
+An explicit workflow invocation (lightweight or full route) authorizes its verified branch commit, push
+and PR unless the request narrows delivery. All applicable current-head CI and manual gates govern
+readiness. Never merge automatically. Default tool permissions still apply.
+
+### Lightweight by default, full on request
+
+`/kordrun:task`, `/kordrun:bug` and `/kordrun:follow-up` run the lightweight route by default:
+
+- feature: one implementer, who also writes focused tests and updates the affected docs, then the checks
+  and an independent code reviewer who checks the change, its tests and its docs;
+- bug: the bug investigator establishes the root cause first, one test writer writes the failing
+  regression (or the reason it is impractical is recorded), then one implementer and an independent
+  code reviewer.
+
+For the full workflow (planner, plan critic, separate test writer and docs updater) add `--full` or ask
+for it explicitly in the request:
+
+```text
+/kordrun:task --full
+Implement the requested feature. Include requirements and acceptance criteria here.
+```
+
+The coordinator also escalates to full when a trigger applies (more than one implementer slice, an
+unresolved material question, risk to audit records, gates, security, the configuration contract or a
+public interface, two repair rounds used, or a design-level reviewer blocker) and records the trigger
+code and reason. The route is an audit record per task and per follow-up, shown as `Route:` in the
+task status; the recorder refuses full-route roles in a lightweight scope until an escalation is
+recorded. Independent review, required CI, pending manual acceptance and the final outcome report are
+the same on both routes. See [WORKFLOW.md, Routes](../plugin/docs/WORKFLOW.md). This behaviour is
+fixture-tested, and one live Dayflow pilot was run (task 2026-12-09-lightweight-default-batched-bookkeeping, follow-up F001, evidence 008): the default lightweight route and a recorded ambiguity escalation, real Gradle and adb checks through `verify run`, and a real `ci wait`. One run each, under shared load; it is not a benchmark.
+
+### Fewer bookkeeping calls
+
+- **Batched records.** Events that are ready together are recorded with one `runtime record <task-dir>
+  --input <batch.json>` call (`{"type": "batch", "batch_id": "B001", "events": [...]}`). Each event still
+  becomes its own numbered, hashed record; nothing is written if any event is invalid, and retrying the
+  same input is safe. A record or batch refused because another Kordrun command holds the task lock
+  exits 3 `task-locked` with nothing written. See [AUDIT.md](../plugin/docs/AUDIT.md), Batched recording.
+- **`verify run`** (version 2 configurations):
+  `runtime verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>]
+  [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--rerun]` selects the commands like
+  `verify select`, executes only the `run` entries from the committed configuration one after another
+  (per-command limit `expected_minutes` x3, otherwise `--timeout-minutes`, default 60), saves scrubbed output
+  tails (the last 64 KiB per stream) with hashes of the raw output, writes schema 3 evidence and checks it.
+  Its `status` is `recorded`, `resumed` (after an interruption only the remaining commands run),
+  `already-verified` (unchanged passed evidence; nothing runs) or `changed-during-run` (files changed during
+  the run; never passes). Exit 3 `failed-evidence-exists` refuses to repeat failed evidence for the same
+  inputs without `--rerun`; exit 3 `shell-unavailable` means the declared shell (pwsh or powershell.exe;
+  /bin/sh or Git Bash) is missing and nothing ran; exit 3 `run-in-progress` means another call still owns
+  the task's run (its runner or command is alive, including while it publishes its evidence) or is being admitted
+  (nothing ran; retry after it ends); exit 3 `run-status-unknown` (Windows) means
+  the process listing failed, so that command is not provably stopped (nothing ran); while the Windows PowerShell
+  `Get-CimInstance` listing keeps failing the task stays refused, with no override, until that listing works again.
+  Two calls on one task are admitted one at a time through `evidence/verify-run.lock`, which is removed
+  before any command runs: a call that meets another call's admission waits up to 60 s, then exits 3
+  `run-in-progress` (`admission: true`); a lock left by an ended process is recovered. The owner keeps its claim
+  until its evidence is published (under the same lock), so a call made after the last command but before publication
+  also gets `run-in-progress`. Interrupting the runtime normally kills the
+  running command, but a hard kill (for example closing the console on Windows) can leave it running until it
+  ends. `abandoned_runs` lists only the interrupted runs this call abandoned (an abandoned run is never resumed or
+  checked again). A signal during a command ends the runtime with 128 + the signal number (Ctrl+C gives 130,
+  SIGTERM 143) after killing the command; rerun with the same inputs to resume. For device acceptance run it once, do the device runs on
+  that evidence's fingerprint, then run it again with `--prior <first evidence> --annotations <file>`; it
+  executes nothing only when both calls pass the same `--context <file>` with tool versions (otherwise the
+  route reports `tools-unrecorded` and reruns the commands). Version 1 configurations keep `verify select` and
+  `verify check` (`verify run` is exit 2 `usage.v2-only`); unconfigured projects run nothing
+  (`configured: false`). Limitation: a stream that still looks machine-local after scrubbing is withheld
+  (`<withheld: leak check>`); on Windows any drive path left in the output (for example a tool path under
+  `C:\Program Files`) withholds the whole stream, so Gradle-style output may be withheld more often than
+  expected. The exit status is still recorded. Scrubbing also turns the user name into `<user>` (every word
+  `runner` on hosted GitHub runners) and redacts the values of environment variables named like KEY, TOKEN,
+  SECRET or PASSWORD wherever they appear.
+- **`ci wait`**: `runtime ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes 30]
+  [--interval-seconds 60] [--settle-minutes 5] [--once]` polls read-only GitHub observations of the exact
+  head, saves changed ones under `evidence/ci/NNN/` (`wait.json` last) and stops with an outcome:
+  `ci-terminal`, `head-drift`, `pr-state`, `ci-failed`, `unverified`, `timeout`, `observation-failed`,
+  `local-commit`, `invalid-bundle` or `precondition` (with `--once`, `pending` while CI runs and `observation-failed` when a PR or run read fails). Exit 0 means
+  ready at `ready_observed_at`; exit 3 codes are `config-changed-unresolved`, `head-unavailable`,
+  `base-branch-unknown`, `gh-parameter-invalid` (the repository slug or base branch fails the `gh` parameter
+  checks) and `gh-unavailable`. The saved `gh` output is not scrubbed, as in the manual protocol. Intermediate polls do not check the verification evidence: their
+  decision is `pending` with reason `verification-not-checked` and `verification_checked` is `false`; only the
+  final evaluation (`ci-terminal`, or `--once`) checks it. It never writes records, marks the PR ready or merges,
+  and also works for unconfigured tasks. The coordinator starts it in the background and makes no commits or pushes
+  while it runs; immediately before `gh pr ready` it runs `ci wait ... --once` and marks ready only on
+  `ready: true`.
+
+Approval boundary: `verify run` executes the configured commands inside one runtime call. Claude
+permission rules check that call, not each command inside it, so a broad allow rule for `node` or
+`plugin-runtime.mjs` lets it run without a new prompt. Kordrun's permission profiles add no such rule.
+Batched records, `verify run` and `ci wait` are fixture-tested only.
 
 ## Configured and unconfigured projects
 
@@ -529,7 +616,7 @@ merge automatically. Default tool permissions still apply.
   configured repository, with no backfill.
 - Consumed after startup: for a configured task the test skill (`runtime verify context|select|check`)
   selects and renders the configured commands, verification rules, manual acceptance and docs as one
-  line per shell-tool call, and `verify check` validates the immutable `evidence/NNN-verification.json`
+  line per shell-tool call (or, for version 2, executes them in one `verify run` call), and `verify check` validates the immutable `evidence/NNN-verification.json`
   (current or stale; verdict passed, failed, incomplete or review-only; content-delta reuse). A
   review-only verdict means no command ran and is never "verification passed". The commit skill uses
   `runtime delivery-context` (configured remote, default and protected branches, prefixes, repository
@@ -588,7 +675,8 @@ merge automatically. Default tool permissions still apply.
   stops hook capture even when `KORDRUN_AUDIT_HOME` is set (intended; it is always reported, never silent): fix or
   remove the file.
 - The legacy `start-task.mjs` hands a configured repository to the runtime start; without the file it is unchanged.
-- Not enforced or not migrated: the runtime never executes a configured command; full YAML parsing of workflow files
+- Not enforced or not migrated: the runtime executes configured commands only through `verify run` (committed
+  version 2 argv); every other command only renders them; full YAML parsing of workflow files
   (undeterminable facts need decisions); installer automation outside the packaged command line, a Linux service (step 9)
   and replacing an existing Dayflow collector. A repository must remove its legacy `agent-audit.mjs` hooks before Kordrun starts a task there. After
   that, only sessions bound to a task are retained; unbound sessions are deleted as unknown within 24 hours
@@ -619,6 +707,11 @@ version 2 evidence (`evidence.schema-version`). It cannot read a task that conta
 `progress-state` records ("Unknown audit event type"), which breaks resume, render and report. There is no
 rollback for such a task, so keep the newer runtime until the task is finished. Version 1 configurations and
 evidence behave as before.
+
+Route records, batched records (their `batch` envelope field) and schema 3 verification evidence from `verify run`
+need a runtime whose `runtime help` lists `verify run` and `ci wait`. Once a task holds any of them, an older runtime
+cannot read the whole task: resume, render, report and the token export refuse it. Install the newer plugin on every
+machine before using these on a task; there is no rollback for such a task either.
 
 ### Reading the verification route (version 2 configurations)
 

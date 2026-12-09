@@ -108,6 +108,50 @@ function instant(value, label) {
 }
 const nonNegativeInt = value => Number.isSafeInteger(value) && value >= 0;
 const waitKey = wait => wait.kind + ' ' + (wait.ref ?? '(no ref)');
+// Route records (schema revision 1): the coordinator chooses the route; the recorder validates codes and transitions.
+const ROUTES = ['lightweight', 'full'];
+const ROUTE_SOURCES = ['default', 'user-opt-in', 'escalation'];
+export const ROUTE_TRIGGERS = ['scope-breadth', 'ambiguity', 'risk-audit', 'risk-gate', 'risk-security', 'risk-config-contract', 'risk-public-interface',
+  'repair-exhausted', 'reviewer-escalation'];
+const FOLLOW_UP_ID = /^F[0-9]{3,6}$/;
+// Roles allowed while a scope's latest route is lightweight, with the number of distinct worker identities per scope.
+const LIGHTWEIGHT_ROLES = {
+  feature: { 'kordrun:implementer': 1, 'kordrun:code-reviewer': Infinity },
+  bug: { 'kordrun:bug-investigator': Infinity, 'kordrun:test-writer': 1, 'kordrun:implementer': 1, 'kordrun:code-reviewer': Infinity },
+};
+const WORKFLOWS = Object.keys(LIGHTWEIGHT_ROLES);
+// Batched recording: one input file, one immutable record per event, all validated before anything is written.
+const BATCH_ID = /^B[0-9]{3,6}$/;
+const MAX_BATCH_EVENTS = 50;
+const RUNTIME_ONLY_TYPES = ['config-resolution', 'task-override', 'progress-state'];
+const batchId = ordinal => 'B' + String(ordinal).padStart(3, '0');
+/** Input route record: { type, scope, route, source, triggers?, reason?, evidence_path, quote? } normalized with explicit values. */
+function routeEvent(input) {
+  keys(input, ['type', 'scope', 'route', 'source', 'triggers', 'reason', 'evidence_path', 'quote'], ['type', 'scope', 'route', 'source', 'evidence_path']);
+  const fail = message => { throw new Error('Invalid route record: ' + message + '.'); };
+  const event = { type: 'route', scope: input.scope, route: input.route, source: input.source, triggers: input.triggers ?? [],
+    reason: optionalText(input.reason), evidence_path: input.evidence_path, quote: optionalText(input.quote) };
+  if (event.scope !== null && (typeof event.scope !== 'string' || !FOLLOW_UP_ID.test(event.scope))) fail('scope must be null (the task) or a follow-up ID');
+  if (!ROUTES.includes(event.route)) fail('route must be lightweight or full');
+  if (!ROUTE_SOURCES.includes(event.source)) fail('source must be one of ' + ROUTE_SOURCES.join(', '));
+  if (!Array.isArray(event.triggers) || event.triggers.some(code => !ROUTE_TRIGGERS.includes(code)) || new Set(event.triggers).size !== event.triggers.length) {
+    fail('triggers must be distinct codes from ' + ROUTE_TRIGGERS.join(', '));
+  }
+  event.triggers = [...event.triggers];
+  if (event.reason !== null && !text(event.reason, 400)) fail('reason must be null or text of at most 400 characters');
+  if (event.quote !== null && !text(event.quote, 200)) fail('quote must be null or text of at most 200 characters');
+  if (!pathOK(event.evidence_path)) fail('evidence_path must be a task-relative file');
+  if (event.route === 'lightweight') {
+    if (event.source !== 'default' || event.triggers.length || event.quote !== null) fail('lightweight is recorded only with source default, no triggers and no quote');
+    const expected = event.scope === null ? /^prompts\/[0-9]{3}\.md$/.test(event.evidence_path) : event.evidence_path.startsWith('follow-ups/' + event.scope + '/');
+    if (!expected) fail('a default route cites the task prompt (prompts/NNN.md) or the follow-up\'s own prompt');
+  } else if (event.source === 'user-opt-in') {
+    if (event.triggers.length || event.quote === null) fail('a user opt-in records the verbatim quote and no triggers');
+  } else if (event.source === 'escalation') {
+    if (!event.triggers.length || event.reason === null || event.quote !== null) fail('an escalation records at least one trigger code, a reason and no quote');
+  } else fail('full is recorded only as a user opt-in or an escalation');
+  return event;
+}
 /** Input-mode progress record: { type, phase, step?, counter?, wait?, note? } normalized with explicit nulls. */
 function progressEvent(input) {
   keys(input, ['type', 'phase', 'step', 'counter', 'wait', 'note'], ['type', 'phase']);
@@ -344,6 +388,8 @@ function normalize(input, mode = 'input') {
     } else if (event.head_sha !== null || event.pr_url !== null) throw new Error('Local completion must not imply publication.');
   } else if (type === 'progress') {
     event = progressEvent(input);
+  } else if (type === 'route') {
+    event = routeEvent(input);
   } else if (type === 'progress-state') {
     if (mode !== 'stored') throw new Error('Progress states are written only by the runtime (runtime progress --record or resume).');
     event = progressStateEvent(input);
@@ -384,9 +430,15 @@ function evidence(task, event) {
 }
 function stateFor(records) {
   const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [],
-    config_records: [], overrides: [], progress: { phase: null, open: new Map(), states: [] } };
+    config_records: [], overrides: [], progress: { phase: null, open: new Map(), states: [] }, routes: [] };
   for (const record of records) {
     const event = record.event;
+    if (event.type === 'route') {
+      // Route only (no worker, follow-up, checkpoint or delivery transition; valid during active work). Its transition and
+      // dispatch rules are enforced when a record is written (enforceRoute), never on replay.
+      state.routes.push({ sequence: record.sequence, recorded_at: record.recorded_at, event });
+      continue;
+    }
     if (event.type === 'progress') {
       // Progress only (no worker, follow-up, checkpoint or delivery transition; valid during active work).
       const wait = event.wait, key = wait ? waitKey(wait) : null;
@@ -472,7 +524,7 @@ function stateFor(records) {
       if (event.mode === 'replacement' && prior.runtime_id !== null && !retired.includes(prior.runtime_id)) retired.push(prior.runtime_id);
       const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor, retired_runtime_ids: retired };
       state.workers.set(event.worker_id, worker);
-      state.dispatches.set(event.dispatch_id, { event, result: null });
+      state.dispatches.set(event.dispatch_id, { event, result: null, scope: state.active_follow_up?.id ?? null });
       state.delivery = null;
     } else if (event.type === 'result') {
       const dispatch = state.dispatches.get(event.dispatch_id);
@@ -535,9 +587,18 @@ function recordNames(task) {
 }
 function parseRecord(task, name, sequence) {
   const record = JSON.parse(readFileSync(file(task, 'records/' + name), 'utf8'));
-  keys(record, ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence'], ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence']);
+  keys(record, ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence', 'batch'], ['schema_version', 'sequence', 'recorded_at', 'event', 'evidence']);
   if (record.schema_version !== 1 || record.sequence !== sequence || typeof record.recorded_at !== 'string' ||
       !Number.isFinite(Date.parse(record.recorded_at)) || new Date(record.recorded_at).toISOString() !== record.recorded_at) throw new Error('Invalid stored record identity/time.');
+  // Optional envelope field of batched records only (single records never carry it, so their stored shape is unchanged).
+  if (Object.hasOwn(record, 'batch')) {
+    const batch = record.batch;
+    keys(batch, ['id', 'index', 'count', 'sha256'], ['id', 'index', 'count', 'sha256']);
+    if (typeof batch.id !== 'string' || !BATCH_ID.test(batch.id) || !Number.isSafeInteger(batch.count) || batch.count < 1 || batch.count > MAX_BATCH_EVENTS ||
+        !Number.isSafeInteger(batch.index) || batch.index < 1 || batch.index > batch.count || typeof batch.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(batch.sha256)) {
+      throw new Error('Invalid stored batch identity in record ' + sequence + '.');
+    }
+  }
   record.event = normalize(record.event, 'stored');
   if (record.event.type === 'config-resolution' && record.event.task_id !== basename(task)) {
     throw new Error('Configuration resolution record ' + sequence + ' names a different task.');
@@ -658,6 +719,62 @@ function enforceRuntimeIdentity(records, event) {
     throw new Error('A ' + (dispatch.event.mode === 'replacement' ? 'replacement ' : '') + 'result must not reuse a previous runtime ID of ' + worker.worker_id +
       ' (' + event.runtime_id + '); record the replacement\'s own runtime ID.');
   }
+}
+/**
+ * New-event-only route rules (never applied on replay, so historical records stay readable; table 2.1 of the plan).
+ * Route records: the scope is the task (null) before any follow-up starts and otherwise the active follow-up; the first
+ * route in a scope is lightweight/default, full/user-opt-in (the quote occurs verbatim in its evidence) or full/escalation;
+ * the only second route is an escalation from lightweight to full. Dispatches (new, resume and replacement): with a known
+ * workflow and any route record in the task, a scope whose latest route is lightweight allows only its workflow's roles and
+ * identity limits, and a follow-up scope without its own route refuses every dispatch. A task without route records, or
+ * without a workflow, stays unrestricted (it cannot be told apart from a legacy task).
+ */
+function enforceRoute(task, records, event, workflow) {
+  if (event.type !== 'route' && event.type !== 'dispatch') return;
+  const state = stateFor(records);
+  const scope = state.active_follow_up?.id ?? null;
+  if (event.type === 'route') {
+    if (state.follow_ups.length && !state.active_follow_up) throw new Error('Start the next follow-up before recording its route.');
+    if (event.scope !== scope) {
+      throw new Error('A route record must name ' + (scope === null ? 'the task (scope null) before any follow-up starts' : 'the active follow-up ' + scope) + '.');
+    }
+    const prior = state.routes.filter(item => item.event.scope === scope);
+    if (prior.length >= 2) throw new Error('A scope records at most two routes (a first route and one escalation to full).');
+    if (prior.length === 1 && !(prior[0].event.route === 'lightweight' && event.route === 'full' && event.source === 'escalation')) {
+      throw new Error('The only valid second route in a scope is an escalation from lightweight to full.');
+    }
+    if (event.source === 'default' && scope !== null) {
+      const round = state.active_follow_up;
+      const prompts = [round.start.event.prompt_path, ...round.continuations.map(item => item.event.prompt_path)];
+      if (!prompts.includes(event.evidence_path)) throw new Error('A follow-up default route cites that follow-up\'s own recorded prompt (' + prompts[0] + ').');
+    }
+    if (event.source === 'user-opt-in') {
+      let content;
+      try { content = utf8.decode(readFileSync(file(task, event.evidence_path))); } catch (error) {
+        if (error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') throw new Error('Audit evidence must be valid UTF-8 text.');
+        throw error;
+      }
+      if (!content.replaceAll('\r\n', '\n').includes(event.quote.replaceAll('\r\n', '\n'))) {
+        throw new Error('A user opt-in quote must occur verbatim in its evidence file (' + event.evidence_path + ').');
+      }
+    }
+    return;
+  }
+  if (workflow === undefined || workflow === null || !state.routes.length) return;
+  // The replay reports structural errors (duplicate dispatch IDs) with its own messages.
+  if (state.dispatches.has(event.dispatch_id)) return;
+  const latest = state.routes.filter(item => item.event.scope === scope).at(-1);
+  if (!latest) {
+    if (scope !== null) throw new Error('Record the follow-up route first: ' + scope + ' has no route record, and this task records routes.');
+    return;
+  }
+  if (latest.event.route === 'full') return;
+  const limits = LIGHTWEIGHT_ROLES[workflow];
+  const refuse = () => { throw new Error('route lightweight: record an escalation to full before dispatching ' + event.role); };
+  if (!Object.hasOwn(limits, event.role)) refuse();
+  const identities = new Set([...state.dispatches.values()].filter(item => item.scope === scope && item.event.role === event.role).map(item => item.event.worker_id));
+  identities.add(event.worker_id);
+  if (identities.size > limits[event.role]) refuse();
 }
 const PROFILE_ROLE = new RegExp('^kordrun:(' + PROFILE_ROLES.join('|') + ')$');
 /**
@@ -798,6 +915,22 @@ function progressStateDetail(e) {
   return e.state + ' / ' + e.reason_code + (e.detected_after_fact ? ' / after the fact ' + e.interval.from + ' to ' + e.interval.to : '') +
     (e.supersedes ? ' / supersedes record ' + e.supersedes : '');
 }
+function routeDetail(e) {
+  return [e.scope ?? 'task', e.route, e.source, ...(e.triggers.length ? ['triggers: ' + e.triggers.join(', ')] : []), ...(e.reason ? ['reason: ' + e.reason] : [])].join(' / ');
+}
+/** Status Route lines: one per scope in first-recorded order, the latest route with any earlier one it escalated from. */
+function routeStatus(state) {
+  const scopes = [...new Set(state.routes.map(item => item.event.scope))];
+  const lines = [''];
+  for (const scope of scopes) {
+    const routes = state.routes.filter(item => item.event.scope === scope), latest = routes.at(-1), e = latest.event;
+    const parts = [e.source, ...(e.triggers.length ? ['triggers: ' + e.triggers.join(', ')] : []), ...(e.reason ? ['reason: ' + md(e.reason)] : [])];
+    const earlier = routes.slice(0, -1).map(item => item.event.route + ' (' + item.event.source + ', record ' + item.sequence + ')');
+    lines.push('Route: ' + (scope ?? 'task') + ' ' + e.route + ' (' + parts.join('; ') + '), record ' + latest.sequence + ': ' + link(e.evidence_path) +
+      (earlier.length ? '; escalated from ' + earlier.join(', ') : '') + '.');
+  }
+  return lines;
+}
 /** Status section: the last recorded state and the declared waits still open. Never a live classification. */
 function progressStatus(state) {
   const lines = ['', '## Progress (recorded)', '', 'Recorded state, not live; run `runtime progress <task>`.', ''];
@@ -832,9 +965,11 @@ function views(records) {
     let detail = e.type === 'dispatch' ? [e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable'), ...(configured ? profileDetail(e) : [])].join(' · ')
       : e.type === 'result' ? e.outcome : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
         : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
-        : e.type === 'progress' ? progressDetail(e) : e.type === 'progress-state' ? progressStateDetail(e)
+        : e.type === 'progress' ? progressDetail(e) : e.type === 'progress-state' ? progressStateDetail(e) : e.type === 'route' ? routeDetail(e)
         : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none')
           : e.type === 'task-override' ? e.override_id + ' / ' + e.pointer + ' / user instruction' + (e.supersedes ? ' / supersedes ' + e.supersedes : '') : e.state;
+    // Batched records only, so single-record ledgers stay byte-identical.
+    if (record.batch) detail += ' · batch ' + record.batch.id + ' ' + record.batch.index + '/' + record.batch.count;
     ledger.push('| ' + [record.recorded_at, e.type, [e.dispatch_id, e.worker_id].filter(Boolean).join(' / ') || '—', detail].map(md).join(' | ') +
       ' ' + link('records/' + String(record.sequence).padStart(6, '0') + '.json', true) + (reference ? ' · ' + link(reference, true) : '') + ' |');
   }
@@ -854,6 +989,8 @@ function views(records) {
       ', latest in record ' + latest.sequence + ' (' + latest.event.phase + '; changed: ' + md(latest.event.changed_sources.join(', ') || 'none') + '): ' +
       link(latest.event.resolution_path) + '.' + (first.sequence > 1 ? ' Records before ' + first.sequence + ': configuration not recorded.' : ''));
   }
+  // Only tasks with route records get Route lines, so every other status view stays byte-identical.
+  if (state.routes.length) status.push(...routeStatus(state));
   const outcomeScope = state.follow_ups.at(-1)?.id ?? null;
   const latestOutcome = state.outcomes.filter(item => item.follow_up_id === outcomeScope).at(-1);
   status.push('', latestOutcome
@@ -916,23 +1053,125 @@ function recordingTime(now) {
   if (!Number.isFinite(value)) throw new Error('Invalid recording time.');
   return new Date(value).toISOString();
 }
-export function recordTask(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now } = {}) {
-  const fixedTime = now === undefined || now === null ? null : recordingTime(now);
-  const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task), event = normalize(input);
+/**
+ * Record one input event, or a batch ({type: 'batch', batch_id, events}), under the task write lock (withTaskLock; a held
+ * lock throws an error whose code is TASK_LOCKED and nothing is written). `workflow` is the task's task.json workflow
+ * (feature or bug; omitted or null for a legacy task, which keeps routes unrestricted), passed by the runtime `record` command.
+ * A single record returns { record, records, ledger, status, staleLock }; a batch returns
+ * { batch: {kind: 'kordrun-record-batch', batch_id, status, appended, existing}, appended, records, ledger, status, staleLock }.
+ */
+export function recordTask(root, taskPath, input, options = {}) {
+  if (options.workflow !== undefined && options.workflow !== null && !WORKFLOWS.includes(options.workflow)) {
+    throw new Error('Unknown task workflow; use feature or bug (or omit it for a legacy task).');
+  }
+  taskDirectory(root, taskPath, options.tasksRoot);
+  const write = () => (object(input) && input.type === 'batch'
+    ? recordBatchLocked(root, taskPath, input, options) : recordTaskLocked(root, taskPath, input, options));
+  let started = false;
+  try {
+    return withTaskLock(root, taskPath, () => { started = true; return write(); });
+  } catch (error) {
+    // The lock lives in git's worktree directory. The runtime and CLI always pass a git top level; only a direct API caller
+    // with a root outside any git repository (which no other checkout can share) writes without it, as before.
+    if (!started && error?.code !== TASK_LOCKED && /not a git repository/i.test(String(error?.stderr ?? '') + ' ' + String(error?.message ?? ''))) return write();
+    throw error;
+  }
+}
+/** Validate one input event against the accumulated records (every record-time rule) and build its record; writes nothing. */
+function newRecord(task, records, input, { installedProfiles, workflow, fixedTime }, batch = null) {
+  const event = normalize(input);
   if (event.type === 'delivery' && !Object.hasOwn(event, 'open_items')) {
     throw new Error('New delivery records require explicit open_items; use [] only when no gates remain.');
   }
   enforceRuntimeIdentity(records, event);
+  enforceRoute(task, records, event, workflow);
   if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles);
   enforceConfiguredRules(task, records, event);
   const record = { schema_version: 1, sequence: records.length + 1, recorded_at: fixedTime ?? new Date().toISOString(), event, evidence: evidence(task, event) };
+  if (batch) record.batch = batch;
   stateFor([...records, record]);
+  return record;
+}
+function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow } = {}) {
+  const fixedTime = now === undefined || now === null ? null : recordingTime(now);
+  const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
+  const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime });
   const targets = viewTargets(task, adoptLegacy);
   directory(task, 'records', true);
   writeFileSync(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
   records.push(record);
   // If a generated view write is interrupted, --render rebuilds from the durable record.
   return { record, records, ...writeViews(task, records, targets) };
+}
+/**
+ * A batch: shape checks, then the batch identity (an already recorded ID is a retry of the same canonical events; a new ID
+ * must be the next sequential one), then every remaining event validated in order against the accumulated records before
+ * the first record is written. Interrupted writes are completed by retrying the same input.
+ */
+function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow } = {}) {
+  const fixedTime = now === undefined || now === null ? null : recordingTime(now);
+  const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
+  const fail = message => { throw new Error('Invalid batch: ' + message + '.'); };
+  if (!object(input) || Object.keys(input).some(key => !['type', 'batch_id', 'events'].includes(key)) || !Object.hasOwn(input, 'batch_id') || !Object.hasOwn(input, 'events')) {
+    fail('supply exactly {type: "batch", batch_id, events}');
+  }
+  const { batch_id: id, events } = input;
+  if (typeof id !== 'string' || !BATCH_ID.test(id)) fail('batch_id must be B followed by 3 to 6 digits');
+  if (!Array.isArray(events) || events.length < 1 || events.length > MAX_BATCH_EVENTS) fail('events must list 1 to ' + MAX_BATCH_EVENTS + ' audit events');
+  const dispatched = new Set();
+  events.forEach((item, index) => {
+    if (!object(item)) fail('event ' + (index + 1) + ' is not an audit event object');
+    if (item.type === 'batch') fail('batches cannot be nested (event ' + (index + 1) + ')');
+    if (RUNTIME_ONLY_TYPES.includes(item.type)) fail('event ' + (index + 1) + ' (' + item.type + ') is written only by the runtime');
+    if (item.type === 'dispatch') dispatched.add(item.dispatch_id);
+  });
+  events.forEach((item, index) => {
+    if (item.type === 'result' && dispatched.has(item.dispatch_id)) {
+      throw new Error('batch-dispatch-result: event ' + (index + 1) + ' records the result of dispatch ' + item.dispatch_id +
+        ' from the same batch; record the dispatch before the Agent call and its result in a later record or batch.');
+    }
+  });
+  const sha256 = digest(canonical(events)), count = events.length;
+  const byId = new Map();
+  for (const record of records) if (record.batch) byId.set(record.batch.id, [...(byId.get(record.batch.id) ?? []), record]);
+  const path = record => taskPath + '/records/' + recordName(record.sequence);
+  const existing = byId.get(id) ?? [];
+  if (existing.length) {
+    if (existing.some(record => record.batch.sha256 !== sha256 || record.batch.count !== count)) {
+      throw new Error('batch-conflict: ' + id + ' was recorded with different events; nothing was written. Record new events under the next batch ID.');
+    }
+    if (existing.some((record, index) => record.batch.index !== index + 1 || record.sequence !== existing[0].sequence + index)) {
+      throw new Error('batch-conflict: the recorded events of ' + id + ' are not one contiguous, ordered prefix; nothing was written.');
+    }
+    if (existing.length === count) {
+      const output = { kind: 'kordrun-record-batch', batch_id: id, status: 'already-recorded', appended: [], existing: existing.map(path) };
+      return { batch: output, appended: [], records, ...writeViews(task, records, viewTargets(task, adoptLegacy)) };
+    }
+    if (existing.at(-1).sequence !== records.length) {
+      throw new Error('batch-superseded: other records follow the interrupted prefix of ' + id + '; nothing was written. Record the remaining events under the next batch ID.');
+    }
+  } else {
+    const expected = batchId(byId.size + 1);
+    if (id !== expected) fail(id + ' is neither already recorded nor the next batch ID (' + expected + ')');
+  }
+  if (records.length + count - existing.length > 10000) throw new Error('Audit record limit exceeded.');
+  const accumulated = [...records], appended = [];
+  for (let index = existing.length; index < count; index++) {
+    let record;
+    try {
+      record = newRecord(task, accumulated, events[index], { installedProfiles, workflow, fixedTime }, { id, index: index + 1, count, sha256 });
+    } catch (error) {
+      if (error && typeof error.message === 'string') error.message = 'Batch ' + id + ' event ' + (index + 1) + ': ' + error.message + ' Nothing was written.';
+      throw error;
+    }
+    accumulated.push(record);
+    appended.push(record);
+  }
+  const targets = viewTargets(task, adoptLegacy);
+  const folder = directory(task, 'records', true);
+  for (const record of appended) writeFileSync(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+  const output = { kind: 'kordrun-record-batch', batch_id: id, status: existing.length ? 'completed-retry' : 'recorded', appended: appended.map(path), existing: existing.map(path) };
+  return { batch: output, appended, records: accumulated, ...writeViews(task, accumulated, targets) };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1412,25 +1651,32 @@ export function latestConfigResolution(root, taskPath, { tasksRoot } = {}) {
   return null;
 }
 
-export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles } = {}) {
+export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     input: { type: 'string' }, render: { type: 'boolean' }, 'adopt-legacy': { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (values.help) {
     console.log('node tools/workflow/task-record.mjs <docs/tasks/task-id> (--input <event.json> | --render) [--adopt-legacy]');
-    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome, progress. Clock times are recording times, not execution measurements.');
+    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome, progress, route. Clock times are recording times, not execution measurements.');
+    console.log('A batch input {"type":"batch","batch_id":"B001","events":[1..50 events]} appends one record per event, all validated first; it prints');
+    console.log('  kordrun-record-batch JSON (status recorded, completed-retry or already-recorded). Retrying the same batch input is safe.');
+    console.log('route records: lightweight/default, full/user-opt-in (verbatim quote) or full/escalation (trigger codes and a reason); the runtime');
+    console.log('  record command passes the task workflow, and a lightweight scope refuses full-route roles until an escalation is recorded.');
+    console.log('Writes take the task write lock; a held lock refuses with ' + TASK_LOCKED + ' and changes nothing.');
     console.log('config-resolution and task-override records are written only by the runtime (runtime override). Configured tasks live under tasks.root.');
     console.log('progress records only at phase changes and wait start/end; progress-state records are written only by the runtime (runtime progress --record, resume).');
     return;
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
-  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles };
+  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow };
   if (values.render) renderTask(root, positionals[0], options);
   else {
     const source = resolve(cwd, values.input), stat = lstatSync(source);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX) throw new Error('Event input must be a bounded regular JSON file.');
-    recordTask(root, positionals[0], JSON.parse(readFileSync(source, 'utf8').replace(/^\uFEFF/, '')), options);
+    const result = recordTask(root, positionals[0], JSON.parse(readFileSync(source, 'utf8').replace(/^\uFEFF/, '')), options);
+    // A batch prints its JSON result only (P3); a single record keeps the existing line.
+    if (result.batch) { console.log(JSON.stringify(result.batch, null, 2)); return; }
   }
   console.log('Recorded audit views: ' + positionals[0]);
 }
