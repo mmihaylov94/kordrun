@@ -253,6 +253,201 @@ test('review minor 4 --now before a later outcome record evaluates pending work 
   assert.equal(after.status, 0);
 });
 
+// Follow-up F001, finding F001-1 (decision F001-C1a): Kordrun records the final outcome before publication, so a `ci` or `user` wait that a
+// later `progress` record opens after the outcome (here the CI wait) is pending work until its end record.
+
+/** A task whose agents all returned and whose final outcome is recorded (dispatch T0, result T10, outcome T20), all written through the real recorder. */
+function completedTask(t, { slug = 'ci-after-outcome' } = {}) {
+  const { p, taskPath } = bootstrapProject(t, { slug });
+  restamp(p, taskPath);
+  const h = history(p, taskPath, 'docs/tasks');
+  const put = (rel, content) => {
+    const file = join(p.root, ...taskPath.split('/'), ...rel.split('/'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  };
+  put('agents/001-prompt.md', 'Exact assignment.\n');
+  put('agents/001-result.md', 'Exact result.\n');
+  put('outcomes/001.md', '# Outcome\n\nDone; publication follows.\n');
+  h.record({ type: 'dispatch', dispatch_id: 'D001', worker_id: 'worker-one', mode: 'new', role: 'dayflow-test-writer', prompt_path: 'agents/001-prompt.md', runtime_id: null }, 0);
+  h.record({ type: 'result', dispatch_id: 'D001', outcome: 'completed', result_path: 'agents/001-result.md', runtime_id: 'runtime-one' }, 10);
+  h.record({ type: 'outcome', follow_up_id: null, outcome: 'completed', evidence_path: 'outcomes/001.md' }, 20);
+  return { p, taskPath, h, at: minutes => progressCli(p, taskPath, '--now', T(minutes)) };
+}
+
+test('F001-1 a CI wait opened after the final outcome is reported: waiting-ci, then long-running, then idle once it ends; a completed task without it stays idle', t => {
+  const { p, taskPath, h, at } = completedTask(t);
+  // The completed task with no open wait is idle (unchanged behavior).
+  const completed = at(25);
+  assert.equal(completed.status, 0, completed.raw);
+  assert.deepEqual([completed.out.state, completed.out.reason_code, completed.out.open_wait], ['idle', 'no-pending-work', null]);
+
+  // The publication step opens a CI wait (recorded at T30) after the outcome.
+  h.record(progressEvent('publish', start('ci', 'abc1234')), 30);
+  const before = at(25);
+  assert.deepEqual([before.out.state, before.out.reason_code, before.out.open_wait], ['idle', 'no-pending-work', null], 'before the wait opens the task is still idle');
+  const oneMinute = at(31);
+  assert.equal(oneMinute.status, 0, oneMinute.raw);
+  assert.deepEqual([oneMinute.out.state, oneMinute.out.reason_code], ['waiting-ci', 'ci-pending'], JSON.stringify({ state: oneMinute.out.state, open_wait: oneMinute.out.open_wait }));
+  assert.notEqual(oneMinute.out.open_wait, null);
+  assert.equal(oneMinute.out.open_wait.kind, 'ci');
+  assert.equal(oneMinute.out.open_wait.ref, 'abc1234');
+  const atThreshold = at(60);
+  assert.deepEqual([atThreshold.out.state, atThreshold.out.reason_code], ['waiting-ci', 'ci-pending'], 'thirty minutes in is still within the default threshold');
+  const thirtyThree = at(63);
+  assert.equal(thirtyThree.status, 0, 'long-running is not an error: ' + thirtyThree.raw);
+  assert.deepEqual([thirtyThree.out.state, thirtyThree.out.reason_code], ['long-running', 'ci-long-running'], JSON.stringify({ state: thirtyThree.out.state, open_wait: thirtyThree.out.open_wait }));
+  assert.notEqual(thirtyThree.out.open_wait, null);
+  assert.equal(thirtyThree.out.open_wait.kind, 'ci');
+  assert.equal(at(24 * 60).out.state, 'long-running', 'a CI wait is never a stall, however long it runs');
+  // The declared wait is reported as wait time, not as unobserved time.
+  const m = thirtyThree.out.measures;
+  assert.ok(m.wait_ms >= 30 * 60000, 'the wait is counted: ' + JSON.stringify(m));
+  assert.equal(m.elapsed_ms, m.wait_ms + m.declared_work_ms + m.observed_activity_ms + m.unobserved_ms);
+
+  // The end record returns the task to idle; the earlier times keep their earlier answers.
+  h.record(progressEvent('publish', end('ci', 'abc1234')), 70);
+  const closed = at(75);
+  assert.equal(closed.status, 0, closed.raw);
+  assert.deepEqual([closed.out.state, closed.out.reason_code, closed.out.open_wait], ['idle', 'no-pending-work', null]);
+  assert.equal(at(31).out.state, 'waiting-ci');
+  assert.equal(at(63).out.state, 'long-running');
+  assert.deepEqual([at(25).out.state, at(69).out.state], ['idle', 'long-running']);
+  assert.ok(existsSync(join(p.root, ...taskPath.split('/'), 'outcomes', '001.md')));
+});
+
+test('F001-1 --record appends the transitions of a CI wait after the outcome: waiting-ci while it is open, idle after it ends; an old open wait is recorded as long-running', t => {
+  // (a) The wait opens at the recording clock (seconds before --record), so it is far inside the 30-minute threshold whatever the day.
+  const live = completedTask(t, { slug: 'ci-record-live' });
+  const idleFirst = progressCli(live.p, live.taskPath, '--record');
+  assert.equal(idleFirst.status, 0, idleFirst.raw);
+  assert.deepEqual(stateRecords(live.h.records()).map(item => [item.event.state, item.event.previous_state]), [['idle', null]], 'the completed task is recorded idle');
+  live.h.record(progressEvent('publish', start('ci', 'abc1234')));
+  const waiting = progressCli(live.p, live.taskPath, '--record');
+  assert.equal(waiting.status, 0, waiting.raw);
+  let states = stateRecords(live.h.records());
+  assert.deepEqual(states.map(item => [item.event.state, item.event.previous_state]), [['idle', null], ['waiting-ci', 'idle']], JSON.stringify(states.map(item => item.event.state)));
+  assert.equal(states.at(-1).event.reason_code, 'ci-pending');
+  assert.equal(waiting.out.state, 'waiting-ci');
+  const unchanged = progressCli(live.p, live.taskPath, '--record');
+  assert.deepEqual(unchanged.out.recorded, [], 'an unchanged open wait appends nothing');
+  live.h.record(progressEvent('publish', end('ci', 'abc1234')));
+  const ended = progressCli(live.p, live.taskPath, '--record');
+  assert.equal(ended.status, 0, ended.raw);
+  states = stateRecords(live.h.records());
+  assert.deepEqual(states.map(item => [item.event.state, item.event.previous_state]), [['idle', null], ['waiting-ci', 'idle'], ['idle', 'waiting-ci']]);
+  assert.equal(states.at(-1).event.reason_code, 'no-pending-work');
+  assert.equal(ended.out.state, 'idle');
+  noIdentifiers(states.map(item => item.event));
+
+  // (b) A CI wait opened long before the recording clock is recorded as long-running, then idle after its end.
+  const old = completedTask(t, { slug: 'ci-record-old' });
+  old.h.record(progressEvent('publish', start('ci', 'def5678')), 30);
+  const longRunning = progressCli(old.p, old.taskPath, '--record');
+  assert.equal(longRunning.status, 0, longRunning.raw);
+  states = stateRecords(old.h.records());
+  assert.deepEqual(states.map(item => [item.event.state, item.event.previous_state]), [['long-running', null]], JSON.stringify(states.map(item => [item.event.state, item.event.reason_code])));
+  assert.equal(states[0].event.reason_code, 'ci-long-running');
+  assert.equal(longRunning.out.open_wait.kind, 'ci');
+  old.h.record(progressEvent('publish', end('ci', 'def5678')));
+  const finished = progressCli(old.p, old.taskPath, '--record');
+  assert.equal(finished.status, 0, finished.raw);
+  states = stateRecords(old.h.records());
+  assert.deepEqual(states.map(item => [item.event.state, item.event.previous_state]), [['long-running', null], ['idle', 'long-running']]);
+  // The audit view shows the recorded state, not a live classification.
+  assert.match(readFileSync(join(old.p.root, ...old.taskPath.split('/'), 'status.md'), 'utf8'), /Last recorded state: idle/);
+});
+
+// Decision F001-C1a (replaces F001-C1) through the CLI: after the outcome of the current scope only a `ci` or `user` wait that was opened after that
+// outcome is pending until its end record. Waits opened before the outcome and waits of other kinds do not keep a completed scope pending, and a
+// follow-up start and the scope's outcome clear the set.
+
+/** Write a file under the task directory. */
+function putTaskFile(p, taskPath, rel, content) {
+  const file = join(p.root, ...taskPath.split('/'), ...rel.split('/'));
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+const FOLLOW_UP_START = { type: 'follow-up', follow_up_id: 'F001', action: 'start', session_id: 'actual-session', context_mode: 'continued', prompt_path: 'follow-ups/F001/prompt.md' };
+const FOLLOW_UP_OUTCOME = { type: 'outcome', follow_up_id: 'F001', outcome: 'completed', evidence_path: 'follow-ups/F001/outcomes/001.md' };
+
+test('F001-1 (C1a) a command, device or usage-limit wait opened after the outcome leaves the task idle; a user wait is pending until it ends', t => {
+  const { h, at } = completedTask(t, { slug: 'ci-c1a-kinds' });
+  h.record(progressEvent('publish', start('command', 'build')), 30);
+  h.record(progressEvent('publish', start('device', 'emulator')), 31);
+  h.record(progressEvent('publish', start('usage-limit', null, { resets_at: T(500) })), 32);
+  for (const minutes of [40, 120, 24 * 60]) {
+    const result = at(minutes);
+    assert.equal(result.status, 0, result.raw);
+    assert.deepEqual([result.out.state, result.out.reason_code], ['idle', 'no-pending-work'], 'at ' + minutes);
+  }
+  // A user wait opened after the outcome (an owner answer or review) is pending until it ends, and is never a stall.
+  h.record(progressEvent('publish', start('user')), 50);
+  const waiting = at(60);
+  assert.equal(waiting.status, 0, waiting.raw);
+  assert.equal(waiting.out.state, 'waiting-user', JSON.stringify({ state: waiting.out.state, reason: waiting.out.reason_code }));
+  assert.equal(waiting.out.open_wait.kind, 'user');
+  assert.equal(at(24 * 60).out.state, 'waiting-user');
+  h.record(progressEvent('publish', end('user')), 70);
+  const closed = at(80);
+  assert.deepEqual([closed.out.state, closed.out.reason_code], ['idle', 'no-pending-work']);
+  assert.equal(at(60).out.state, 'waiting-user', 'the earlier time keeps its answer');
+});
+
+test('F001-1 reviewer regression (a) through the CLI: a usage-limit wait with a reset opened during work and never ended, then result and outcome, is idle an hour after the outcome; no retroactive stall later', t => {
+  const { p, taskPath } = bootstrapProject(t, { slug: 'ci-usage-open' });
+  restamp(p, taskPath);
+  const h = history(p, taskPath, 'docs/tasks');
+  putTaskFile(p, taskPath, 'agents/001-prompt.md', 'Exact assignment.\n');
+  putTaskFile(p, taskPath, 'agents/001-result.md', 'Exact result.\n');
+  putTaskFile(p, taskPath, 'outcomes/001.md', '# Outcome\n\nDone.\n');
+  h.record({ type: 'dispatch', dispatch_id: 'D001', worker_id: 'worker-one', mode: 'new', role: 'dayflow-test-writer', prompt_path: 'agents/001-prompt.md', runtime_id: null }, 0);
+  h.record(progressEvent('work', start('usage-limit', null, { resets_at: T(50) })), 5);
+  h.record({ type: 'result', dispatch_id: 'D001', outcome: 'completed', result_path: 'agents/001-result.md', runtime_id: 'runtime-one' }, 55);
+  h.record({ type: 'outcome', follow_up_id: null, outcome: 'completed', evidence_path: 'outcomes/001.md' }, 60);
+  const at = minutes => progressCli(p, taskPath, '--now', T(minutes));
+  for (const minutes of [120, 24 * 60]) {
+    const result = at(minutes);
+    assert.equal(result.status, 0, result.raw);
+    assert.deepEqual([result.out.state, result.out.reason_code, result.out.open_wait], ['idle', 'no-pending-work', null], 'at ' + minutes);
+    assert.equal(result.out.recovery_action, null);
+  }
+  // The delivered period before a later follow-up is not a stall: a follow-up started three days later adds no retroactive gap, only its own state.
+  const quiet = at(3 * 24 * 60 - 5);
+  assert.deepEqual([quiet.out.state, quiet.out.reason_code], ['idle', 'no-pending-work']);
+  putTaskFile(p, taskPath, 'follow-ups/F001/prompt.md', 'Follow-up assignment.\n');
+  h.record(FOLLOW_UP_START, 3 * 24 * 60);
+  const later = at(3 * 24 * 60 + 5);
+  assert.equal(later.status, 0, later.raw);
+  assert.notEqual(later.out.state, 'probable-stall', JSON.stringify({ state: later.out.state, reason: later.out.reason_code }));
+  assert.ok(later.out.would_record <= 1, 'only the current state is planned, no gap over the delivered period: ' + later.out.would_record);
+  // The classification before the follow-up start is unchanged by it.
+  assert.deepEqual([at(120).out.state, at(120).out.reason_code], ['idle', 'no-pending-work']);
+});
+
+test('F001-1 reviewer regression (b) through the CLI: a CI wait opened after the task outcome and never ended, then a follow-up start and its outcome: idle afterwards', t => {
+  const { p, taskPath, h, at } = completedTask(t, { slug: 'ci-follow-up' });
+  h.record(progressEvent('publish', start('ci', 'abc1234')), 30);
+  assert.deepEqual([at(60).out.state, at(60).out.reason_code], ['waiting-ci', 'ci-pending'], 'the unended CI wait of the first scope');
+  assert.deepEqual([at(90).out.state, at(90).out.reason_code], ['long-running', 'ci-long-running']);
+  putTaskFile(p, taskPath, 'follow-ups/F001/prompt.md', 'Follow-up assignment.\n');
+  putTaskFile(p, taskPath, 'follow-ups/F001/outcomes/001.md', '# Follow-up outcome\n\nDone.\n');
+  h.record(FOLLOW_UP_START, 100);
+  h.record(FOLLOW_UP_OUTCOME, 150);
+  assert.notEqual(at(125).out.state, 'idle', 'the follow-up scope is pending until its own outcome');
+  assert.equal(at(95).out.state, 'long-running', 'before the follow-up starts the earlier CI wait still counts');
+  for (const minutes of [155, 24 * 60]) {
+    const result = at(minutes);
+    assert.equal(result.status, 0, result.raw);
+    assert.deepEqual([result.out.state, result.out.reason_code, result.out.open_wait], ['idle', 'no-pending-work', null], 'at ' + minutes + ': the earlier CI wait no longer counts');
+  }
+  // A CI wait opened after the follow-up outcome counts again, and ends normally.
+  h.record(progressEvent('publish', start('ci', 'def5678')), 200);
+  assert.deepEqual([at(201).out.state, at(201).out.reason_code], ['waiting-ci', 'ci-pending']);
+  h.record(progressEvent('publish', end('ci', 'def5678')), 240);
+  assert.equal(at(250).out.state, 'idle');
+});
+
 test('AC15 the report section is built from recorded progress-state records only', t => {
   const { p, taskPath } = bootstrapProject(t);
   restamp(p, taskPath);

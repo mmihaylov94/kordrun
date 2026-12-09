@@ -89,6 +89,165 @@ test('taskProgressContext: pending work is a dispatch without a result or no fin
   assert.equal(ctx([rec(1, 3, checkpointEvent())]).start, T(3));
 });
 
+// Follow-up F001, finding F001-1 (decision F001-C1a, which replaces F001-C1): after the outcome of the current scope, only a `ci` or `user` wait whose
+// start record lies after that outcome is pending work, until its end record. Kordrun records the final outcome before publication, so the CI wait
+// of the publication step is outside the completed scope. Waits opened before the outcome and waits of other kinds opened after it never keep a
+// completed scope pending; a follow-up start and the scope's outcome clear the set.
+const finalOutcome = { type: 'outcome', follow_up_id: null, outcome: 'completed', evidence_path: 'outcomes/001.md' };
+const completedHistory = () => [rec(1, 0, dispatchEvent()), rec(2, 10, resultEvent()), rec(3, 20, finalOutcome)];
+
+test('F001-1 taskProgressContext: a CI wait opened after the final outcome is pending while it is open (pending and pending_at before, inside and after it)', () => {
+  const closed = [...completedHistory(), rec(4, 30, progressEvent('publish', start('ci', 'abc1234'))), rec(5, 70, progressEvent('publish', end('ci', 'abc1234')))];
+  const open = closed.slice(0, 4);
+  // Without the wait the completed task is not pending (unchanged behavior).
+  const bare = taskProgressContext(completedHistory());
+  assert.equal(bare.pending, false);
+  assert.equal(bare.pending_at(T(25)), false);
+  // The wait is open: pending now, and from its start record on.
+  const whileOpen = taskProgressContext(open);
+  assert.equal(whileOpen.pending, true, 'an open CI wait after the outcome keeps the task pending');
+  assert.equal(whileOpen.pending_at(T(5)), true, 'before the outcome: pending as before');
+  assert.equal(whileOpen.pending_at(T(25)), false, 'after the outcome and before the wait opens: not pending');
+  assert.equal(whileOpen.pending_at(T(30)), true, 'at the record that opens the wait');
+  assert.equal(whileOpen.pending_at(T(31)), true, 'one minute into the wait');
+  assert.equal(whileOpen.pending_at(T(63)), true, 'thirty-three minutes into the wait');
+  // The wait closed: pending only inside it.
+  const afterClose = taskProgressContext(closed);
+  assert.equal(afterClose.pending, false, 'the end record returns the task to not pending');
+  assert.equal(afterClose.pending_at(T(25)), false, 'before the wait');
+  assert.equal(afterClose.pending_at(T(31)), true, 'inside the wait');
+  assert.equal(afterClose.pending_at(T(69.9)), true, 'just before the end record');
+  assert.equal(afterClose.pending_at(T(70)), false, 'at the end record');
+  assert.equal(afterClose.pending_at(T(80)), false, 'after the wait');
+  // The phase and start are unaffected.
+  assert.equal(afterClose.phase, 'publish');
+  assert.equal(afterClose.start, T(0));
+});
+
+test('F001-1 taskProgressContext (C1a): a ci or user wait opened after the outcome is pending; a command, device or usage-limit wait opened after it is not; waits are keyed by kind and ref', () => {
+  for (const kind of ['ci', 'user']) {
+    const open = taskProgressContext([...completedHistory(), rec(4, 30, progressEvent('publish', start(kind, 'ref-1')))]);
+    assert.equal(open.pending, true, kind);
+    assert.equal(open.pending_at(T(25)), false, kind);
+    assert.equal(open.pending_at(T(31)), true, kind);
+  }
+  for (const [kind, extra] of [['command', {}], ['device', {}], ['usage-limit', {}], ['usage-limit', { resets_at: T(90) }]]) {
+    const open = taskProgressContext([...completedHistory(), rec(4, 30, progressEvent('publish', start(kind, kind === 'usage-limit' ? null : 'ref-1', extra)))]);
+    assert.equal(open.pending, false, kind + ' ' + JSON.stringify(extra) + ' opened after the outcome does not keep the completed scope pending');
+    for (const time of [25, 31, 60, 600]) assert.equal(open.pending_at(T(time)), false, kind + ' at ' + time);
+  }
+  // Two open waits: closing one leaves the task pending until the other closes too (ci and user are keyed by kind and ref).
+  const two = [...completedHistory(), rec(4, 30, progressEvent('publish', start('ci', 'a'))), rec(5, 32, progressEvent('publish', start('user', 'b'))), rec(6, 40, progressEvent('publish', end('ci', 'a')))];
+  const context = taskProgressContext(two);
+  assert.equal(context.pending, true, 'the user wait is still open');
+  assert.equal(context.pending_at(T(31)), true);
+  assert.equal(context.pending_at(T(45)), true);
+  const both = taskProgressContext([...two, rec(7, 50, progressEvent('publish', end('user', 'b')))]);
+  assert.equal(both.pending, false);
+  assert.equal(both.pending_at(T(45)), true);
+  assert.equal(both.pending_at(T(50)), false);
+  // Two ci waits with different refs are independent.
+  const refs = taskProgressContext([...completedHistory(), rec(4, 30, progressEvent('publish', start('ci', 'a'))), rec(5, 31, progressEvent('publish', start('ci', 'b'))), rec(6, 40, progressEvent('publish', end('ci', 'a')))]);
+  assert.equal(refs.pending, true, 'ci b is still open');
+  // A wait opened and closed before the outcome never changes the outcome's effect.
+  const before = taskProgressContext([rec(1, 0, dispatchEvent()), rec(2, 5, progressEvent('x', start('ci', 'a'))), rec(3, 8, progressEvent('x', end('ci', 'a'))), rec(4, 10, resultEvent()), rec(5, 20, finalOutcome)]);
+  assert.equal(before.pending, false);
+  assert.equal(before.pending_at(T(6)), true);
+  assert.equal(before.pending_at(T(25)), false);
+});
+
+test('F001-1 taskProgressContext (C1a): a wait opened before the outcome and left open does not keep the completed scope pending, whatever its kind', () => {
+  for (const kind of ['ci', 'user', 'command', 'device', 'usage-limit']) {
+    const ref = kind === 'usage-limit' ? null : 'ref-1';
+    const open = taskProgressContext([rec(1, 0, dispatchEvent()), rec(2, 5, progressEvent('work', start(kind, ref))), rec(3, 10, resultEvent()), rec(4, 20, finalOutcome)]);
+    assert.equal(open.pending, false, kind + ' left open across the outcome');
+    assert.equal(open.pending_at(T(8)), true, kind + ': the scope is pending before its outcome');
+    assert.equal(open.pending_at(T(20)), false, kind + ' at the outcome');
+    assert.equal(open.pending_at(T(80)), false, kind + ' an hour after the outcome');
+  }
+  // Even a later end record for it changes nothing, and a later ci wait with the same ref is a new wait that counts.
+  const reopened = taskProgressContext([rec(1, 0, dispatchEvent()), rec(2, 5, progressEvent('work', start('ci', 'a'))), rec(3, 10, resultEvent()), rec(4, 20, finalOutcome),
+    rec(5, 25, progressEvent('publish', end('ci', 'a'))), rec(6, 30, progressEvent('publish', start('ci', 'a')))]);
+  assert.equal(reopened.pending, true);
+  assert.equal(reopened.pending_at(T(26)), false);
+});
+
+test('F001-1 taskProgressContext (C1a): a usage-limit wait does not keep a completed scope pending, declared in time or after the fact; the pause is not a stall at the outcome', () => {
+  // Declared after the fact (recorded at T40 for a pause that started at T25): with a reset already passed it was never open, with a reset still ahead it is open
+  // as a wait but is not pending work after the outcome.
+  const passed = taskProgressContext([...completedHistory(), rec(4, 40, progressEvent('publish', start('usage-limit', null, { declared_after_fact: true, started_at: T(25), resets_at: T(35) })))]);
+  assert.equal(passed.pending, false, 'the reset had passed when it was recorded');
+  for (const time of [25, 30, 41, 60]) assert.equal(passed.pending_at(T(time)), false, 'at ' + time);
+  const ahead = [...completedHistory(), rec(4, 40, progressEvent('publish', start('usage-limit', null, { declared_after_fact: true, started_at: T(25), resets_at: T(90) })))];
+  assert.equal(taskProgressContext(ahead).pending, false, 'a usage-limit wait never keeps a completed scope pending (C1a)');
+  for (const time of [41, 60, 95, 200]) assert.equal(taskProgressContext(ahead).pending_at(T(time)), false, 'at ' + time);
+  // An end record for it changes nothing about the completed scope.
+  assert.equal(taskProgressContext([...ahead, rec(5, 60, progressEvent('publish', end('usage-limit')))]).pending, false);
+});
+
+test('F001-1 reviewer regression (a): a usage-limit wait with a reset, opened during work and never ended, then result and outcome: idle / no-pending-work an hour after the outcome, and no retroactive gap later', () => {
+  const records = [rec(1, 0, dispatchEvent()), rec(2, 5, progressEvent('work', start('usage-limit', null, { resets_at: T(50) }))), rec(3, 55, resultEvent()), rec(4, 60, finalOutcome)];
+  const context = taskProgressContext(records);
+  assert.equal(context.pending, false);
+  const stateAt = minutes => classifyProgress({ now: T(minutes), observations: observationsFromRecords(records), waits: waitsFromRecords(records), pending: context.pending_at(T(minutes)), thresholds: {} });
+  assert.deepEqual(states(stateAt(120)), ['idle', 'no-pending-work'], 'outcome plus 60 minutes');
+  assert.deepEqual(states(stateAt(24 * 60)), ['idle', 'no-pending-work'], 'a day later');
+  assert.equal(stateAt(120).recovery_action, null);
+  // A later record (a follow-up start three days on) produces no probable-stall gap over the delivered period: planProgressRecords at a fixed now
+  // appends only the current state of the new scope, never a detected_after_fact stall.
+  const followUp = { type: 'follow-up', follow_up_id: 'F001', action: 'start', session_id: 'session-1', context_mode: 'continued', prompt_path: 'follow-ups/F001/prompt.md' };
+  const later = [...records, rec(5, 3 * 24 * 60, followUp)];
+  const planned = planProgressRecords({ records: later, now: T(3 * 24 * 60 + 5), thresholds: {}, collector: 'unavailable' });
+  assert.deepEqual(planned.filter(event => event.detected_after_fact), [], JSON.stringify(planned.map(event => [event.state, event.interval])));
+  assert.ok(!planned.some(event => event.state === 'probable-stall'), JSON.stringify(planned.map(event => event.state)));
+  // The same history without the follow-up start, evaluated days later with records for the delivered period only: nothing to record but the idle state.
+  const idle = planProgressRecords({ records, now: T(3 * 24 * 60), thresholds: {}, collector: 'unavailable' });
+  assert.ok(idle.every(event => event.state === 'idle' && !event.detected_after_fact), JSON.stringify(idle.map(event => event.state)));
+  // detectGaps with the context's pending_at never flags the delivered period.
+  const gaps = detectGaps({ observations: observationsFromRecords(later), waits: waitsFromRecords(later), thresholds: {}, from: T(0), to: T(3 * 24 * 60 + 5), pending: taskProgressContext(later).pending_at });
+  assert.ok(!gaps.some(gap => Date.parse(gap.interval.from) >= Date.parse(T(60)) && Date.parse(gap.interval.to) <= Date.parse(T(3 * 24 * 60))), JSON.stringify(gaps));
+});
+
+test('F001-1 reviewer regression (b): a CI wait opened after the task outcome and never ended, then a follow-up start and its outcome: the earlier wait does not keep the task pending afterwards', () => {
+  const followUp = { type: 'follow-up', follow_up_id: 'F001', action: 'start', session_id: 'session-1', context_mode: 'continued', prompt_path: 'follow-ups/F001/prompt.md' };
+  const followOutcome = { type: 'outcome', follow_up_id: 'F001', outcome: 'completed', evidence_path: 'outcomes/002.md' };
+  const records = [...completedHistory(), rec(4, 30, progressEvent('publish', start('ci', 'abc1234'))), rec(5, 100, followUp), rec(6, 150, followOutcome)];
+  const context = taskProgressContext(records);
+  assert.equal(context.pending_at(T(25)), false, 'between the outcome and the CI wait');
+  assert.equal(context.pending_at(T(31)), true, 'the CI wait is open after the outcome');
+  assert.equal(context.pending_at(T(99)), true, 'still open before the follow-up starts');
+  assert.equal(context.pending_at(T(101)), true, 'the follow-up scope is pending until its own outcome');
+  assert.equal(context.pending_at(T(150)), false, 'the follow-up outcome ends it: the earlier CI wait does not count');
+  assert.equal(context.pending_at(T(24 * 60)), false);
+  assert.equal(context.pending, false);
+  // The classifier: the stale CI wait is still an open declared wait, but an idle task wins.
+  const stateAt = minutes => classifyProgress({ now: T(minutes), observations: observationsFromRecords(records), waits: waitsFromRecords(records), pending: context.pending_at(T(minutes)), thresholds: {} });
+  assert.deepEqual(states(stateAt(155)), ['idle', 'no-pending-work']);
+  assert.deepEqual(states(stateAt(24 * 60)), ['idle', 'no-pending-work']);
+  // A CI wait opened after the follow-up's outcome counts again, and ends the same way.
+  const again = [...records, rec(7, 200, progressEvent('publish', start('ci', 'def5678')))];
+  assert.equal(taskProgressContext(again).pending, true);
+  assert.equal(taskProgressContext(again).pending_at(T(201)), true);
+  assert.equal(taskProgressContext([...again, rec(8, 240, progressEvent('publish', end('ci', 'def5678')))]).pending, false);
+});
+
+test('F001-1 the classifier agrees with the context: an open CI wait after the outcome is waiting-ci, then long-running, then idle once it ends', () => {
+  const records = [...completedHistory(), rec(4, 30, progressEvent('publish', start('ci', 'abc1234')))];
+  const stateAt = (minutes, list) => {
+    const context = taskProgressContext(list);
+    return classifyProgress({ now: T(minutes), observations: observationsFromRecords(list), waits: waitsFromRecords(list), pending: context.pending_at(T(minutes)), thresholds: {} });
+  };
+  assert.deepEqual(states(stateAt(25, records)), ['idle', 'no-pending-work']);
+  assert.deepEqual(states(stateAt(31, records)), ['waiting-ci', 'ci-pending']);
+  assert.equal(stateAt(31, records).open_wait.kind, 'ci');
+  assert.deepEqual(states(stateAt(60, records)), ['waiting-ci', 'ci-pending'], 'the threshold itself is still waiting');
+  assert.deepEqual(states(stateAt(63, records)), ['long-running', 'ci-long-running']);
+  assert.equal(stateAt(63, records).open_wait.kind, 'ci');
+  const closed = [...records, rec(5, 70, progressEvent('publish', end('ci', 'abc1234')))];
+  assert.deepEqual(states(stateAt(75, closed)), ['idle', 'no-pending-work']);
+  assert.equal(stateAt(75, closed).open_wait ?? null, null);
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // AC 12: the eight states and the precedence rules
 

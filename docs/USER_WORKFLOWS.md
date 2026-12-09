@@ -750,7 +750,7 @@ Kordrun never stops, signals or starts a process. A `probable-stall` is advice.
 
 | State | Meaning | What to do |
 | --- | --- | --- |
-| `idle` | No pending work | Nothing |
+| `idle` | No pending work: no dispatch awaits its result, the current scope has its final outcome, and no CI or user wait opened after that outcome is open | Nothing |
 | `active` | Recent progress, or inside a declared wait | Nothing |
 | `quiet` | No observation for longer than the quiet threshold (default 10 min) | Nothing yet. Records appear at the next phase change or wait |
 | `long-running` | Declared work past its expected time (`wait-past-expected`), or a CI wait past its threshold | Check the work is still running |
@@ -758,6 +758,8 @@ Kordrun never stops, signals or starts a process. A `probable-stall` is advice.
 | `waiting-ci` | A CI wait is open | Check the CI run, then record the wait end |
 | `usage-limit-pause` | A usage-limit wait is open until its reset plus grace | After the reset, run `runtime resume <task-dir>` |
 | `probable-stall` | Nothing observed for the stall threshold (default 45 min) with no wait open; or a declared command, device or agent wait beyond the stall multiple (default 3) times its expected time and nothing observed for the stall threshold (`wait-exceeded`); or nothing observed after a usage-limit reset plus grace | Check whether the work is running. If you stop it yourself, continue with `runtime resume <task-dir>` |
+
+A CI or user wait declared after the final outcome (for example while waiting for the PR checks) keeps `runtime progress` at `waiting-ci` (then `long-running` past the CI threshold) or `waiting-user` until its end record. Waits opened before the outcome, and waits of other kinds, do not.
 
 Inside a user, CI or usage-limit wait the state is never `probable-stall`, except after a declared usage-limit
 reset plus grace with nothing observed (`no-progress-after-usage-reset`). Observations are task records,

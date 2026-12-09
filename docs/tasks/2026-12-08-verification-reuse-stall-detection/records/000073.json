@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 73,
+  "recorded_at": "2026-12-09T05:44:55.725Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D032",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/032-tests-regression-result.md",
+    "runtime_id": "a7638048a2bc83986"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/032-tests-regression-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "9ffbeeac32c814e655f7757aa75b15ac5419ceb0022cccceea46df38473692d6"
+  }
+}

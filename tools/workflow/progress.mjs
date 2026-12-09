@@ -145,13 +145,16 @@ export function waitsFromRecords(records, { resolvedCommands } = {}) {
 }
 
 /**
- * Pending work, phase and start from verified records. Pending: a dispatch without a result, or no final outcome recorded
- * for the current scope since the latest follow-up start. A task without records has no pending work.
+ * Pending work, phase and start from verified records. Pending: a dispatch without a result, no final outcome recorded
+ * for the current scope since the latest follow-up start, or (F001-C1a) a ci or user wait whose start record lies after
+ * the current scope's outcome and that has no end record yet (keyed by kind and ref). Waits opened before the outcome, and
+ * waits of other kinds, do not keep a completed scope pending; a follow-up start or the scope's outcome clears the set.
+ * A task without records has no pending work.
  * { pending, phase, start, pending_at(time) } where pending_at answers for the records recorded at or before that time.
  */
 export function taskProgressContext(records) {
   const list = Array.isArray(records) ? records : [];
-  const active = new Set();
+  const active = new Set(), afterOutcome = new Set();
   let scope = null, outcome = false, phase = null, start = null;
   const timeline = [];
   for (const record of list) {
@@ -160,10 +163,18 @@ export function taskProgressContext(records) {
     if (start === null && at !== null) start = at;
     if (event.type === 'dispatch') active.add(event.dispatch_id);
     else if (event.type === 'result') active.delete(event.dispatch_id);
-    else if (event.type === 'follow-up' && event.action === 'start') { scope = event.follow_up_id; outcome = false; }
-    else if (event.type === 'outcome' && (event.follow_up_id ?? null) === scope) outcome = true;
-    else if (event.type === 'progress' && typeof event.phase === 'string') phase = event.phase;
-    if (at !== null) timeline.push([at, active.size > 0 || !outcome]);
+    else if (event.type === 'follow-up' && event.action === 'start') { scope = event.follow_up_id; outcome = false; afterOutcome.clear(); }
+    else if (event.type === 'outcome' && (event.follow_up_id ?? null) === scope) { outcome = true; afterOutcome.clear(); }
+    else if (event.type === 'progress') {
+      if (typeof event.phase === 'string') phase = event.phase;
+      const declared = event.wait;
+      if (plain(declared) && WAIT_KINDS.includes(declared.kind)) {
+        const key = declared.kind + '\u0000' + (declared.ref ?? '');
+        if (declared.action === 'start' && outcome && (declared.kind === 'ci' || declared.kind === 'user')) afterOutcome.add(key);
+        else if (declared.action === 'end') afterOutcome.delete(key);
+      }
+    }
+    if (at !== null) timeline.push([at, active.size > 0 || !outcome || afterOutcome.size > 0]);
   }
   const pending = timeline.length ? timeline.at(-1)[1] : false;
   const pendingAt = time => {
@@ -236,7 +247,8 @@ function classifyAt(nowMs, last, waits, pending, t) {
     if (!last || last.ms < boundary) return result('probable-stall', 'no-progress-after-usage-reset', usage, { boundary });
     // Progress resumed after the reset: the pause is over and the remaining rules apply.
   }
-  const ci = open.filter(wait => wait.kind === 'ci')[0] ?? null;
+  // F001-C1b: the latest-started open CI wait decides, as for user and usage-limit waits.
+  const ci = latestStarted(open.filter(wait => wait.kind === 'ci'));
   if (ci) {
     const elapsed = nowMs - ci.startMs, limit = t.ci_long_running_minutes * MINUTE;
     return elapsed <= limit ? result('waiting-ci', 'ci-pending', ci, { elapsed, limit }) : result('long-running', 'ci-long-running', ci, { elapsed, limit });
@@ -264,7 +276,7 @@ function reasonText(c, t) {
   const kind = c.wait?.kind;
   const silent = c.since === Infinity ? 'nothing was observed' : 'nothing was observed for ' + minutes(c.since) + ' minutes';
   switch (c.reason_code) {
-    case 'no-pending-work': return 'No pending work: no dispatch is awaiting its result and a final outcome is recorded for the current scope.';
+    case 'no-pending-work': return 'No pending work: no dispatch is awaiting its result, a final outcome is recorded for the current scope and no CI or user wait opened after the outcome is open.';
     case 'user-input-pending': return 'A declared user wait is open.';
     case 'usage-limit-declared': return 'A declared usage-limit wait is open' +
       (c.boundary === undefined ? ' without a declared reset time.' : ' until ' + isoOf(c.boundary) + ' (reset plus ' + t.usage_limit_grace_minutes + ' minutes grace).');

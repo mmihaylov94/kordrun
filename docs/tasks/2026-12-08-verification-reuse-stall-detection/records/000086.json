@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 86,
+  "recorded_at": "2026-12-09T06:03:52.881Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D039",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a7638048a2bc83986",
+    "profile": null,
+    "phase": "f001-verify-r1",
+    "group": "G19",
+    "dependencies": [
+      "D036",
+      "D037",
+      "D038"
+    ],
+    "ownership": [],
+    "snapshot": "a09a98d21361869c51f8db15f0dbf6e4989d6cb8d0223d89b4774a301e0f69eb",
+    "prompt_path": "follow-ups/F001/agents/039-tests-run-f2-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/039-tests-run-f2-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "ce17a8f1faebd2e5b6e46e11f337ac84cd4b23d4f8a5f197d50f764c931dbb9f"
+  }
+}

@@ -1,0 +1,8 @@
+Follow-up F001 of task docs/tasks/2026-12-08-verification-reuse-stall-detection (PR #15). Read follow-ups/F001/prompt.md and plan.md (finding F001-1, decision F001-C1, acceptance A1-A5). Worktree c:\Users\mmiha\Programming\kordrun-verification, snapshot 4477a699477d0a92bef84c3bbcb716245f03668aca263803f5d89d42a23dc462. Changed facts since your gate result (agents/031): PR delivered at 5fe4fb1; the user reported F001-1 (idle with open_wait null during a CI wait declared after the outcome).
+
+Review independently (read-only): `git diff` of tools/workflow/progress.mjs, tests/progress-classifier.test.mjs, tests/progress-runtime.test.mjs. Check:
+- the fix matches F001-C1 and stays consistent with waitsFromRecords (keying, after-the-fact usage-limit handling, end without start), pending_at semantics, detectGaps/planProgressRecords use of pending_at, and does not change behavior for a completed task with no open wait;
+- whether extending to all declared wait kinds (not only ci) introduces a regression or a surprising state (e.g. a usage-limit wait without reset left open after the outcome);
+- the regressions really cover the exact sequence (dispatch, result, outcome, CI wait start, 1 and 33 minutes, end -> idle), the --record transitions, determinism of the real-clock --record case, and that no assertion was weakened elsewhere;
+- the outcome-before-publication sequence and recorder rules are unchanged.
+Actual check evidence: follow-ups/F001/evidence/002-checks-f1.md (reproduction fail 6/6 on unchanged code; focused suites all pass). Report findings with severity and evidence, and a gate decision (close / repair needed).

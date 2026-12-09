@@ -1,18 +1,13 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-08T23:01:38.484Z.
+Recorded through: 2026-12-09T06:21:10.023Z.
 
-Stage: Delivery observed: ready
+Stage: Follow-up F001
 
-Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
+Next: Reconcile scope, context and previous evidence before work.
 
-Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
-
-Evidence: [evidence/011-delivery.md](evidence/011-delivery.md)
-
-PR: https://github.com/mmihaylov94/kordrun/pull/15
-Observed head: 21e92eebef26d06822b603030f88e0e853588584
+Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
 Recorded open items:
 - Owner review of PR #15 (not merged)
@@ -32,6 +27,14 @@ Recorded open items:
 | W-reviewer | kordrun:code-reviewer | aad0f0d43146e9c98 | completed |
 | W-docs | kordrun:docs-updater | a3f239891a69707f8 | completed |
 | W-docs-plugin | kordrun:docs-updater | ab32aae73857adb6b | completed |
+
+## Follow-ups
+
+| Round | Context | Recorded start | Recorded finish | Outcome |
+| --- | --- | --- | --- | --- |
+| F001 | continued | 2026-12-09T05:40:17.491Z | 2026-12-09T06:21:10.023Z | completed |
+
+Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
 
 Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.
 
