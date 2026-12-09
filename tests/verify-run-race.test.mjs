@@ -161,6 +161,58 @@ test('verify run: two simultaneous runs cannot both execute, the second is refus
   assert.equal(executionIds(p.root).length, executed, 'the third call executed nothing');
 });
 
+// F002: the owner keeps its claim from the last command through publication. A second call in that window must be refused
+// (it must not resume the finished run and publish it), and the owner must publish normally. A test-only publication hold,
+// KORDRUN_TEST_VERIFY_PUBLISH_HOLD (same contract as the admission hold), pauses A after its last command, before publication.
+test('verify run: a call during the owner\'s publication is refused run-in-progress and the owner publishes once (follow-up F002)', async t => {
+  const env = fixture(t);
+  const { p, taskPath } = env;
+  const ids = selectV2(p, taskPath, decisions()).out.run.map(item => item.command_id);
+  const decisionsFile = scratch(p, 'decisions.json', decisions());
+  const holdPath = join(p.root, '.scratch', 'hold', 'publish');
+  mkdirSync(dirname(holdPath), { recursive: true });
+  const children = [];
+  t.after(async () => {
+    try { writeFileSync(holdPath, 'go'); } catch { /* the project directory is gone */ }
+    for (const run of children) { try { run.child.kill('SIGKILL'); } catch { /* already gone */ } }
+    await Promise.race([Promise.all(children.map(run => run.finished)), delay(10000, undefined, { ref: false })]);
+  });
+
+  // A runs every command and stops at the publication hold.
+  const a = startRun(env, decisionsFile, { KORDRUN_TEST_VERIFY_PUBLISH_HOLD: holdPath }, 'A', children);
+  const aReached = await waitFor(() => reachedFiles(holdPath).length >= 1 || a.closed, 180000);
+  assert.ok(aReached && !a.closed, 'A did not stop at the publication hold\n' + describe(a));
+  assert.deepEqual(executionIds(p.root), ids, 'A ran every command once before publication');
+
+  // B, while A is between its last command and publication.
+  const b = parsed(p.run(['verify', 'run', taskPath, '--decisions', decisionsFile, '--shell', SHELL]));
+  const bSummary = 'B: exit ' + b.status + ', ' + JSON.stringify({ kind: b.out?.kind, code: b.out?.code, status: b.out?.status, evidence_path: b.out?.evidence_path });
+
+  // Release A: it publishes.
+  writeFileSync(holdPath, 'go');
+  await finish(a, 120000);
+  const a2 = parsed({ status: a.code, stdout: a.stdout, out: describe(a) });
+  const report = bSummary + '\n' + describe(a);
+  const evidenceDirectory = join(p.root, ...taskPath.split('/'), 'evidence');
+  const published = readdirSync(evidenceDirectory).filter(name => name.endsWith('-verification.json'));
+
+  assert.equal(b.status, 3, 'B must be refused while A publishes\n' + report);
+  assert.equal(b.out?.code, 'run-in-progress', report);
+  assert.equal(a.timedOut, undefined, 'A did not end by itself\n' + report);
+  assert.equal(a2.status, 0, 'A must publish and pass\n' + report);
+  assert.equal(a2.out?.status, 'recorded', report);
+  assert.equal(a2.out?.check?.verdict, 'passed', report);
+  assert.deepEqual(published, [basename(a2.out.evidence_path)], 'exactly one verification file, the one A published\n' + report);
+  assert.deepEqual(executionIds(p.root), ids, 'each command ran exactly once\n' + report);
+
+  // C reuses A's evidence and executes nothing.
+  const c = parsed(p.run(['verify', 'run', taskPath, '--decisions', decisionsFile, '--shell', SHELL]));
+  assert.equal(c.status, 0, c.raw);
+  assert.equal(c.out.status, 'already-verified');
+  assert.equal(c.out.evidence_path, a2.out.evidence_path);
+  assert.deepEqual(executionIds(p.root), ids, 'C executed nothing');
+});
+
 test('processAlive: a failed Windows process listing is unknown, never not running (follow-up F001, F3)', async t => {
   // The PID check is real on every platform: a process started here and ended before the check.
   const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });

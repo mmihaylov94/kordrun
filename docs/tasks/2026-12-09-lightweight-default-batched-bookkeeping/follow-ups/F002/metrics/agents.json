@@ -1,0 +1,359 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-09T17:19:49.488Z",
+  "is_provisional": true,
+  "scope": {
+    "task_path": "docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping",
+    "task_paths": [
+      "docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping"
+    ],
+    "mode": "local_capture",
+    "follow_up": {
+      "id": "F002",
+      "measurement": "observed_time_window_not_exact_round_attribution",
+      "start_inclusive": "2026-12-09T16:56:07.895Z",
+      "end_exclusive": "2026-12-09T17:19:41.140Z",
+      "closed": true,
+      "recorded_elapsed_ms": 1413245,
+      "missing_timestamp_events_excluded": 0,
+      "session_ids": [
+        "0a9d4844-2ae5-4de7-9643-2867b52ec73f"
+      ]
+    }
+  },
+  "coverage": {
+    "bound_sessions": 1,
+    "event_records": 102,
+    "unbound_event_records_excluded": 0,
+    "identical_event_records_discarded": 0,
+    "preserved_sessions": 0
+  },
+  "summary": {
+    "agent_rows": 2,
+    "unidentified_lifecycle_rows": 0,
+    "coordinator_rows": 1,
+    "other_rows": 0,
+    "api_request_count": 88,
+    "tokens": {
+      "input_tokens": 210,
+      "output_tokens": 74940,
+      "cache_read_tokens": 15190948,
+      "cache_creation_tokens": 469017
+    },
+    "token_field_coverage": {
+      "input_tokens": 88,
+      "output_tokens": 88,
+      "cache_read_tokens": 88,
+      "cache_creation_tokens": 88
+    },
+    "total_tokens": 15735115,
+    "observed_event_span_ms": 1395074,
+    "api_duration_ms": 817485,
+    "duplicate_requests_discarded": 0,
+    "conflicting_request_duplicates": 0,
+    "requests_without_identity": 0
+  },
+  "notes": [
+    "Provisional snapshot: late, dropped or disabled telemetry may be missing; a stop hook does not prove complete capture.",
+    "Tokens are sums of observed API requests, including cache tokens. Agent-result final-request token counts are not used.",
+    "Request effort is separate from stop-hook effort settings. Configured/requested profiles are not proof of runtime selection.",
+    "Agent active time, observed event span and API-request time are different measures. Parallel durations are not task wall time.",
+    "Stopped means a lifecycle/result event was observed, not that review or task acceptance passed.",
+    "Follow-up F002: observed requests in the recorded window for explicitly bound parent sessions. This is not exact per-round attribution or active work time.",
+    "Entry requests, boundary-crossing calls, clock differences and delayed/missing telemetry limit this window. Late observations use their event timestamp; missing timestamps are excluded. Cumulative task totals remain authoritative observed totals."
+  ],
+  "agents": [
+    {
+      "task_path": "docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping",
+      "session_id": "0a9d4844-2ae5-4de7-9643-2867b52ec73f",
+      "agent_id": "a41957c3dd5be2c52",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:code-reviewer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "xhigh"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "xhigh"
+      ],
+      "stop_hook_effort_settings": [
+        "xhigh"
+      ],
+      "status": "stopped",
+      "activations": 3,
+      "completed_activations": 3,
+      "first_observed_at": "2026-12-09T17:04:30.458Z",
+      "last_observed_at": "2026-12-09T17:14:42.289Z",
+      "observed_span_ms": 611831,
+      "active_duration_ms": 287059,
+      "observed_closed_interval_ms": 287059,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 25,
+      "api_duration_ms": 282242,
+      "tokens": {
+        "input_tokens": 56,
+        "output_tokens": 25254,
+        "cache_read_tokens": 1899389,
+        "cache_creation_tokens": 107861
+      },
+      "token_field_coverage": {
+        "input_tokens": 25,
+        "output_tokens": 25,
+        "cache_read_tokens": 25,
+        "cache_creation_tokens": 25
+      },
+      "total_tokens": 2032560,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-09T17:19:49.488Z",
+      "source_report_id": "b6039391-7bac-4e49-9c4e-ffda3569ff5a"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping",
+      "session_id": "0a9d4844-2ae5-4de7-9643-2867b52ec73f",
+      "agent_id": "a68c3a960cf1fc832",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:implementer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 4,
+      "completed_activations": 4,
+      "first_observed_at": "2026-12-09T16:56:36.149Z",
+      "last_observed_at": "2026-12-09T17:13:23.108Z",
+      "observed_span_ms": 1006959,
+      "active_duration_ms": 353768,
+      "observed_closed_interval_ms": 353768,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 32,
+      "api_duration_ms": 277072,
+      "tokens": {
+        "input_tokens": 72,
+        "output_tokens": 23369,
+        "cache_read_tokens": 9107944,
+        "cache_creation_tokens": 312572
+      },
+      "token_field_coverage": {
+        "input_tokens": 32,
+        "output_tokens": 32,
+        "cache_read_tokens": 32,
+        "cache_creation_tokens": 32
+      },
+      "total_tokens": 9443957,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-09T17:19:49.488Z",
+      "source_report_id": "b6039391-7bac-4e49-9c4e-ffda3569ff5a"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping",
+      "session_id": "0a9d4844-2ae5-4de7-9643-2867b52ec73f",
+      "agent_id": null,
+      "scope": "coordinator",
+      "query_source": "sdk",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-09T16:56:24.169Z",
+      "last_observed_at": "2026-12-09T17:19:39.243Z",
+      "observed_span_ms": 1395074,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 31,
+      "api_duration_ms": 258171,
+      "tokens": {
+        "input_tokens": 82,
+        "output_tokens": 26317,
+        "cache_read_tokens": 4183615,
+        "cache_creation_tokens": 48584
+      },
+      "token_field_coverage": {
+        "input_tokens": 31,
+        "output_tokens": 31,
+        "cache_read_tokens": 31,
+        "cache_creation_tokens": 31
+      },
+      "total_tokens": 4258598,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "coordinator",
+      "source_generated_at": "2026-12-09T17:19:49.488Z",
+      "source_report_id": "b6039391-7bac-4e49-9c4e-ffda3569ff5a"
+    }
+  ],
+  "report_id": "b6039391-7bac-4e49-9c4e-ffda3569ff5a",
+  "provenance": {
+    "sessions": [
+      {
+        "session_id": "0a9d4844-2ae5-4de7-9643-2867b52ec73f",
+        "source_generated_at": "2026-12-09T17:19:49.488Z",
+        "source_report_id": "b6039391-7bac-4e49-9c4e-ffda3569ff5a",
+        "source_event_ids": [
+          "02009f05-0f2b-4c01-8b70-01bf490a24ad",
+          "020b9d88-d6c1-41e3-8106-c0e9c77beef2",
+          "07c1d919-bf56-4102-b7aa-5cac78a7ac0b",
+          "0cd647b4-940e-4b87-8089-1cfdfe22d456",
+          "12b0e7a6-da4f-4373-b7c2-71b646497aed",
+          "130f2cce-8a0e-46b3-a4e0-58344bfee545",
+          "14f30256-5a84-45ea-a492-946e8ce39251",
+          "15f46832-c33c-467b-99a2-84dbe6cb25e4",
+          "17d77890-6f70-40ac-be2d-ef291529e133",
+          "1a8b7c67-87d5-489a-8fe6-d17d54e8c139",
+          "1ee1a2da-bf30-40a6-9076-c92a589582c9",
+          "1f85d5a7-2793-4127-a57d-b90d1dc6bdbe",
+          "21ecd08b-3dfd-472b-8fd2-134838a99cd7",
+          "21fb6194-faae-431c-b91d-37e7a9b91942",
+          "25aa6477-01c1-4594-ab41-674767f5fe72",
+          "26f2bced-133e-43ee-b6fa-a9e4d33b67d7",
+          "26f85619-06d9-49ff-aa84-a3686ba80161",
+          "2be70415-da96-40fc-8cb8-efae2a365c9e",
+          "2c76d721-b4a1-40d4-ad8f-66f88b26cf3a",
+          "2ca4c572-f048-4018-8d38-d91fb9aeb9a2",
+          "367a0e66-18b9-4ebb-9d4b-e3a19c6c6f12",
+          "37395f6e-61d2-41ff-a356-26989d345c0d",
+          "39133432-8b97-48a8-b5a0-ea29b53573df",
+          "39244ae5-145d-4a9d-a828-879d1ccf4dd9",
+          "39a96984-cc19-4fff-ae87-30d3297d4368",
+          "3cdf4bde-4402-4612-9372-e8e16462fb18",
+          "47ec5498-1f43-4a7c-b4d5-ba2d6eed2672",
+          "49644dbe-1a6b-4616-b298-3437e990aaea",
+          "4a571f22-43aa-4a22-a32f-cf0899aa1476",
+          "4fd5aff0-8a2d-4ac0-b0cf-1041e448799b",
+          "51292c8a-ef06-4b3b-8c00-26e371e172a7",
+          "5494656b-3245-4a0c-9845-cc0ebfac9075",
+          "55cc65b4-f5f4-41fd-88f6-2b2e5ae9609d",
+          "57c7707d-4205-4f78-9e14-a632c8776da5",
+          "5b9b192d-386c-4b0a-8439-92188f493301",
+          "5ea49882-6c38-42b0-a733-4341dbc37df6",
+          "5ed6f1c5-19f0-4433-9b71-3880d46fb8af",
+          "5ed795ce-2f83-4645-be16-233897a00edf",
+          "5f46783b-4a09-4a8e-ab7d-0ccf3be843ca",
+          "61bee61a-4951-4244-9e9c-88f64d6c69ea",
+          "73134ec9-a06c-45bc-bd2c-227a315f091c",
+          "73198983-1779-4601-a80a-1ddb918e3ef5",
+          "74b8cb20-a633-4558-bf90-33993cbc6e26",
+          "78012105-4484-45fd-bdfa-a20447d0b41c",
+          "780944d7-f932-4a38-8c92-44a363ba0253",
+          "7dc35559-fd04-4e5a-93fe-29549b4d6ec6",
+          "812b398d-b27e-4941-8031-9fb0cb3c500a",
+          "82a86243-a38c-4017-8886-a2d2f1a1bc57",
+          "82b817e9-b771-48ce-aed8-6f0f423c2896",
+          "86bda9bb-010d-4891-916e-051e1fff7854",
+          "8782b472-be4b-4f38-ae39-bd536223fd67",
+          "87c930a8-7d89-493d-8264-b4f1ce25b0c0",
+          "8c459425-a871-4bad-a66c-a1b1896ad7be",
+          "8c6652fb-74eb-41a1-99c7-ce79d4260b66",
+          "8d1e4f3b-3169-4789-97ce-64fced52c38b",
+          "8d283870-3f6d-4697-af47-19846f85ac20",
+          "8fc1f711-8d33-4113-a2f4-ecbacec9949b",
+          "92370b15-f2bf-4d51-9ece-aad7b9455ebf",
+          "94f14c69-b3b3-47e7-9519-2a10c4444a53",
+          "968a3bee-1c88-4d56-b398-a51232111fd7",
+          "98ffd316-be94-4a96-b129-6d2dc6986259",
+          "9c9eb1fb-b6f4-415c-86b3-f05c99510ebf",
+          "a109da7e-975c-461a-afec-200549a73eb5",
+          "a4701256-83ee-4a6d-823c-71bbddb44254",
+          "a47c93c0-d918-4a4d-95b3-ba909f2d0cd7",
+          "a5273032-b813-4a3e-866b-266e2e4ff3e3",
+          "a5fda016-b327-4515-8e74-0c99ff778267",
+          "ab591f68-77e9-424d-b95e-c54a3e4e0435",
+          "b1136477-7668-4b79-b2ab-bedd7ae75783",
+          "b508a699-c5e4-4a3f-9978-12955f25bccd",
+          "b5ee751e-a0aa-4afa-91a2-f2693856e0c2",
+          "b708d9c0-2a40-4131-892c-c3c0a073f64c",
+          "b7a4c221-702c-4a9b-9482-ee0bda643b8c",
+          "b9d71e9f-9fe6-429f-a7ae-e6338202801a",
+          "ba6782c6-8bb5-422e-9c06-560d8c289497",
+          "c164c753-a61f-4ff5-9698-f01e50809caf",
+          "c3536bf1-4f84-44d6-b148-e35845473f01",
+          "c44d3acc-90ef-4e31-9100-ea3c82b716f9",
+          "c53983b9-6276-4685-9ce9-2aa6e16746f7",
+          "c67d782b-4cb0-4be8-ab2e-5230e050dd43",
+          "c6cd1c98-4a4d-492f-b969-743542cd156a",
+          "cc85d12e-5de6-411d-8d5b-91cb9091db5b",
+          "d05d777f-c20e-4023-be13-943653e6790a",
+          "d3cea363-a05c-4319-8d0f-2a432fb3a796",
+          "da0ee78d-70b3-44c9-9e31-22f220866b5c",
+          "da8a3a9c-b737-4882-b3f6-8842b8e083cb",
+          "dcff7204-c6f7-44a4-a3b2-30711e68d54c",
+          "df38a269-4f72-4e14-bf69-fdbc163fce4e",
+          "e4b9a2c6-0f66-4a01-b24f-06c05ab5dacd",
+          "e56faa7c-4e8b-4af0-8ae2-6c9ba0e03e9f",
+          "f06c91a0-7f07-4279-842c-fe5f608a1337",
+          "f0d9025e-e732-4eeb-aaf8-7a8b9d29f275",
+          "f1d3c3c8-4051-4260-96ad-ee729c54eae9",
+          "f2652817-6e88-41dc-a8df-7d36d0a5fe84",
+          "f388afdb-1808-45f5-83ed-43c6fab36d45",
+          "f4e7bf93-0975-451d-8b72-5a5824c74c05",
+          "f5c1a438-4a0a-43f2-8a72-8e011ffa42d7",
+          "f64e5f43-89ca-4bf9-bd09-205b5df5fe4e",
+          "fa5c8065-be1c-41ce-8ed3-cefd76b935e4",
+          "fa9ca6d5-d4b4-4af3-93a5-11543bf4ec33",
+          "fcbcef4a-f1bf-4895-a7cd-aee5bce65f40",
+          "ffb02430-5264-453e-9fcb-27aaafb97ed5"
+        ],
+        "first_observed_at": "2026-12-09T16:56:24.169Z",
+        "last_observed_at": "2026-12-09T17:19:39.243Z"
+      }
+    ],
+    "preserved_session_ids": []
+  }
+}

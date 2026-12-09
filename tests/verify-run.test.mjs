@@ -13,7 +13,7 @@ import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RUNTIME } from './runtime-fixtures.mjs';
-import { resolveShell } from '../tools/workflow/process-runner.mjs';
+import { resolveShell, runLine } from '../tools/workflow/process-runner.mjs';
 import { verifyRunMain } from '../tools/workflow/verify-run.mjs';
 import { consumerDeps } from '../tools/workflow/plugin-runtime.mjs';
 import { bootstrapProject, findAll, parsed, sha256, verificationProject, verificationConfig, decisionsFor } from './verification-fixtures.mjs';
@@ -194,6 +194,106 @@ test('verify run: a live admission holder makes another call wait a bounded time
   const filesAfter = p.taskFiles(taskPath);
   assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(filesBefore).sort(), 'nothing was written or removed');
   assert.ok(filesAfter[LOCK].equals(filesBefore[LOCK]), 'the live holder\'s lock is untouched');
+});
+
+// F002: an owner that died after its last command, while publishing, is recovered by the resume path.
+test('verify run: a run whose owner died while publishing is resumed, executes nothing and is published (F002)', t => {
+  const env = fixture(t, { slug: 'run-publish-died' });
+  const { p, taskPath } = env;
+  const first = runIn(env, MANY);
+  assert.equal(first.status, 0, first.raw);
+  const executed = executions(p.root).length;
+  // Rewind to the moment before publication: every result is on disk, the evidence is not, and state.json still holds the
+  // publishing claim of a runner that has ended.
+  const evidencePath = inTask(taskPath, first.out.evidence_path);
+  const runDir = evidencePath.replace(/-verification\.json$/, '-run');
+  unlinkSync(taskFile(p, taskPath, evidencePath));
+  const statePath = taskFile(p, taskPath, runDir + '/state.json');
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  state.active = { runner_pid: 2147483004, child_pid: null, command_id: null, sequence: null, started_at: new Date().toISOString(), phase: 'publishing' };
+  writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
+
+  const retried = runIn(env, MANY);
+  assert.equal(retried.status, 0, retried.raw);
+  assert.equal(retried.out.status, 'resumed');
+  assert.equal(retried.out.evidence_path, first.out.evidence_path, 'the same run is published under its own number');
+  assert.equal(retried.out.check.verdict, 'passed');
+  assert.equal(executions(p.root).length, executed, 'nothing executed again');
+  assert.equal(evidenceOf(env, retried).execution.resumed, true);
+  assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).active, null, 'the claim is cleared after publication');
+});
+
+// F002 m2: a briefly busy lock file at publication (Windows EPERM) is polled, not reported as the owner's failure.
+test('verify run: an EPERM from the lock file at publication is retried and the owner publishes (F002 m2)', async t => {
+  const env = fixture(t, { slug: 'run-publish-eperm' });
+  const { p, taskPath } = env;
+  const base = consumerDeps(p.root, p.root, 'verify');
+  const lockCalls = [];
+  const result = await verifyRunInProcess(env, {
+    runLine, platform: 'win32',
+    createTaskFile: (path, rel, data) => {
+      if (rel === LOCK) {
+        lockCalls.push(rel);
+        // Call 1 is admission; call 2 is the first publication attempt, which fails once as a busy Windows file would.
+        if (lockCalls.length === 2) throw eperm();
+      }
+      return base.createTaskFile(path, rel, data);
+    },
+  });
+  assert.equal(result.exitCode, 0, JSON.stringify(result.output));
+  assert.equal(result.output.status, 'recorded');
+  assert.equal(result.output.check.verdict, 'passed');
+  assert.equal(lockCalls.length, 3, 'admission, the failed publication attempt, the successful retry');
+  assert.ok(existsSync(taskFile(p, taskPath, inTask(taskPath, result.output.evidence_path))), 'the evidence is published');
+  assert.ok(!existsSync(taskFile(p, taskPath, LOCK)), 'the lock is released');
+});
+const eperm = () => Object.assign(new Error('EPERM: operation not permitted, open (injected)'), { code: 'EPERM' });
+
+// F002 repair 2: the publication poll is bounded; a persistent busy error fails the owner, and a retry recovers.
+test('verify run: a persistent EPERM at publication fails after the bound and a retry resumes and publishes without executing (F002)', async t => {
+  const env = fixture(t, { slug: 'run-publish-stuck' });
+  const { p, taskPath } = env;
+  const base = consumerDeps(p.root, p.root, 'verify');
+  let lockCalls = 0;
+  const startedMs = Date.now();
+  await assert.rejects(verifyRunInProcess(env, {
+    runLine, platform: 'win32', publishBusyLimitMs: 300, admissionPollMs: 50,
+    // Admission (call 1) works; every publication attempt fails as a file stuck busy would.
+    createTaskFile: (path, rel, data) => {
+      if (rel === LOCK && ++lockCalls > 1) throw eperm();
+      return base.createTaskFile(path, rel, data);
+    },
+  }), error => error?.code === 'EPERM');
+  assert.ok(lockCalls > 2 && Date.now() - startedMs < 60000, 'it polled for the injected bound, then gave up: ' + lockCalls + ' attempts');
+  const executed = executions(p.root).length;
+  assert.ok(executed > 0, 'the commands ran');
+  const evidenceDirectory = taskFile(p, taskPath, 'evidence');
+  assert.deepEqual(readdirSync(evidenceDirectory).filter(name => name.endsWith('-verification.json')), [], 'no evidence was published');
+  const runDir = readdirSync(evidenceDirectory).find(name => /^[0-9]{3,6}-run$/.test(name));
+  const statePath = taskFile(p, taskPath, 'evidence/' + runDir + '/state.json');
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  assert.equal(state.active?.phase, 'publishing', 'the claim stays with the owner');
+  assert.equal(state.active?.runner_pid, process.pid);
+  // The owner has exited: its PID is dead. A retry resumes the run, executes nothing and publishes.
+  state.active.runner_pid = 2147483005;
+  writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
+  const retried = runIn(env, MANY);
+  assert.equal(retried.status, 0, retried.raw);
+  assert.equal(retried.out.status, 'resumed');
+  assert.equal(retried.out.check.verdict, 'passed');
+  assert.equal(executions(p.root).length, executed, 'nothing executed again');
+});
+
+test('verify run: an EPERM from the lock file at admission fails at once, before any command runs (F002)', async t => {
+  const env = fixture(t, { slug: 'run-admission-eperm' });
+  const { p } = env;
+  let lockCalls = 0;
+  await assert.rejects(verifyRunInProcess(env, {
+    runLine, platform: 'win32',
+    createTaskFile: () => { lockCalls += 1; throw eperm(); },
+  }), error => error?.code === 'EPERM');
+  assert.equal(lockCalls, 1, 'admission does not poll on EPERM');
+  assert.equal(executions(p.root).length, 0, 'nothing ran');
 });
 
 // F001 F3: a command whose status is unknown (the Windows process listing failed) blocks verify run.

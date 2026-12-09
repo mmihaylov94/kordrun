@@ -71,7 +71,8 @@ every verify run for the task stays refused, even with other inputs, and there i
 ended, restore the process listing (for example a policy blocking Windows PowerShell or CIM), then retry; report it to
 the user if you cannot. Two verify run calls on one task are admitted one at a time: an exclusive
 `evidence/verify-run.lock` covers the evidence recheck, these checks and the claim of the run, and is removed before the
-first command starts. A call that finds a live holder waits up to 60 s and then exits 3 `run-in-progress` with details
+first command starts; the owner takes it again during publication, keeping its claim (`phase: "publishing"`) until the
+evidence is written, so a call in between also gets `run-in-progress`. A call that finds a live holder waits up to 60 s and then exits 3 `run-in-progress` with details
 `admission: true` and `holder_pid`. A lock left by an ended process is recovered automatically under an exclusive
 `evidence/verify-run.lock.break`, and only if it is still the lock judged stale; two calls racing over a leftover break
 file of a recoverer that died mid-recovery is the one remaining (rare) way two calls can be admitted. Commands executed inside

@@ -378,17 +378,34 @@ function breakStaleLock(deps, taskPath, ownPid, judged, seen) {
  * Acquire the admission lock. Returns { token } or { refused: { admission, holder_pid, waited_ms } } when a live holder kept
  * it for the whole wait (deps.admissionWaitMs, default 60 s; deps.admissionPollMs, default 100 ms).
  */
-async function acquireAdmission(deps, taskPath, ownPid) {
-  const waitMs = deps.admissionWaitMs ?? LOCK_WAIT_MS, pollMs = deps.admissionPollMs ?? LOCK_POLL_MS;
+async function acquireAdmission(deps, taskPath, ownPid, { waitMs = deps.admissionWaitMs ?? LOCK_WAIT_MS } = {}) {
+  const pollMs = deps.admissionPollMs ?? LOCK_POLL_MS;
   const started = Date.now();
   const token = ownPid + '-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   const seen = {};
-  let holder = null;
+  let holder = null, busySince = null;
+  const platform = deps.platform ?? process.platform;
+  const busyLimitMs = deps.publishBusyLimitMs ?? LOCK_WAIT_MS;
   for (;;) {
     try {
       deps.createTaskFile(taskPath, LOCK_REL, marker(LOCK_KIND, ownPid, token));
       return { token };
-    } catch (error) { if (error?.code !== 'EEXIST') throw error; }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') {
+        // F002 m2: at publication (unbounded wait, every command already ran) a Windows lock file that is briefly busy or
+        // delete-pending (EPERM, EACCES, EBUSY) is polled instead of failing the owner, but only on Windows and only while
+        // these errors have lasted less than LOCK_WAIT_MS (deps.publishBusyLimitMs in tests); then the original error is
+        // thrown. The claim stays with the owner's PID, so once the owner has exited a retry resumes and publishes with
+        // nothing executed again. Admission (bounded wait) fails on these errors at once, before anything ran.
+        const busy = waitMs === Infinity && platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code);
+        if (busy) {
+          busySince ??= Date.now();
+          if (Date.now() - busySince < busyLimitMs) { await sleep(pollMs); continue; }
+        }
+        throw error;
+      }
+      busySince = null;
+    }
     const lock = readLock(deps, taskPath);
     if (lock === null) { delete seen[LOCK_REL]; continue; }
     let stale;
@@ -605,7 +622,12 @@ export async function verifyRunMain(args, deps) {
     executed.push(entry);
     writeState(idle);
   }
-  writeState(null);
+  // F002: the claim stays in state.json until the evidence is published (phase 'publishing', this runner's PID), so a call
+  // admitted meanwhile sees a live owner (run-in-progress) instead of a finished run it could resume and publish itself.
+  // An owner that dies here is recovered by the resume path: every result is complete, nothing executes, it publishes.
+  writeState({ ...idle, phase: 'publishing', started_at: iso(now()) });
+  // TEST-ONLY publication hold (F002 regression; inert unless KORDRUN_TEST_VERIFY_PUBLISH_HOLD is set, see plugin-runtime).
+  if (typeof deps.publishHold === 'function') await deps.publishHold();
 
   // Content after the run: a change is recorded for the audit and never passes.
   let afterPath = null;
@@ -631,7 +653,17 @@ export async function verifyRunMain(args, deps) {
   };
   const evidencePath = 'evidence/' + number + '-verification.json';
   const text = json(evidence);
-  deps.writeTaskFile(taskPath, evidencePath, text);
+  // Publish under the admission lock (F002): write the evidence, then clear the claim, then release. A call holding the
+  // lock therefore sees either this live owner or the committed evidence, never the gap between them. The owner waits
+  // for a live admission without a bound: admission runs no commands, and a lock older than LOCK_MAX_AGE_MS is recovered
+  // as stale, so the wait ends. The after-run manifest above and checkEvidence below stay outside the lock.
+  const publication = await acquireAdmission(deps, taskPath, ownPid, { waitMs: Infinity });
+  try {
+    deps.writeTaskFile(taskPath, evidencePath, text);
+    writeState(null);
+  } finally {
+    releaseAdmission(deps, taskPath, publication.token);
+  }
   const commandList = commandsOutput(plan.route, commands, results, plan.reused_results);
   const base = { kind: KIND, configured: true, evidence_path: evidencePath, evidence_sha256: evidenceSha256(text), commands: commandList, abandoned_runs: scan.abandoned, warnings };
   if (afterPath) {

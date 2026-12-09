@@ -276,8 +276,9 @@ Exit 0 means current and passed (as `verify check`), 1 not passed, 2 invalid inp
 and keeps `verify select` and `verify check`), 3 a precondition: `config-changed-unresolved` (run `resume`),
 `failed-evidence-exists` (failed evidence for the same snapshot and inputs; fix the cause or pass `--rerun`) or
 `shell-unavailable` (pwsh or powershell.exe; /bin/sh or Git Bash outside System32; nothing ran) or
-`run-in-progress` (`state.json` of an interrupted run records a child process that is still alive; nothing ran;
-retry after it ends) or `run-status-unknown` (Windows only: the process listing needed to tell whether that
+`run-in-progress` (`state.json` of an unfinished run records an owner or a child process that is still alive,
+including an owner that is publishing its evidence, or another call holds the admission lock; nothing ran; retry
+after it ends) or `run-status-unknown` (Windows only: the process listing needed to tell whether that
 command is still running failed, so it is not provably stopped; details `run_dir`, `command_id`, `runner_alive`,
 `command_status: "unknown"`; nothing ran). The listing is Windows PowerShell's `Get-CimInstance Win32_Process`;
 while it keeps failing, every verify run for that task stays refused, including calls with other inputs (the check
@@ -286,7 +287,14 @@ comes before interrupted runs are abandoned). There is no override: recovery is 
 Admission is serialized per task: an exclusively created `evidence/verify-run.lock` (holder PID, token and
 acquisition time) covers the completed-evidence recheck, the active-run and run-status checks, the scan of
 interrupted runs and the claim of a new or resumed run, and is removed before the first command starts; commands
-never run under it. A call that finds a live holder polls for up to 60 s and then exits 3 `run-in-progress` with
+never run under it. After the last command the owner keeps its claim in `state.json` (`active.phase: "publishing"`),
+takes the lock again (waiting as long as a live admission holds it, which ends at the latest when that lock is
+older than 10 minutes and is recovered as stale), writes `NNN-verification.json`, clears the claim
+and releases the lock, so a call admitted meanwhile gets `run-in-progress` or `already-verified`. On Windows only, a
+lock file that is busy when the owner tries to create it (EPERM, EACCES or EBUSY) is polled for up to 60 s; after that,
+and at once on other platforms, the owner fails with that error and no evidence is written, keeping its claim; once it
+has exited, a retry resumes the run, executes nothing and publishes. An owner that died before publishing is recovered
+the same way. A call that finds a live holder polls for up to 60 s and then exits 3 `run-in-progress` with
 details `admission: true`, `holder_pid` and `waited_ms`, writing nothing. A lock whose holder has ended (or that is
 our own PID's, older than 10 minutes, or empty or unreadable for 5 s) is recovered: recoverers are serialized by an
 exclusively created `evidence/verify-run.lock.break`; under it the lock is read again and set aside and removed only

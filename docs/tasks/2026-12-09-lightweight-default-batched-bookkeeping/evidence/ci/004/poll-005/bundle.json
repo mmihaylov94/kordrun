@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "intended_head": "1d326cd84728fb65fb15c50a5f0d5e6cc7b5ac1f",
+  "base_branch": "main",
+  "pr_view": {
+    "path": "evidence/ci/004/poll-005/pr_view.json",
+    "exit_status": 0,
+    "stderr_path": "evidence/ci/004/poll-005/pr_view.stderr.txt"
+  },
+  "head_recheck": null,
+  "run_list": {
+    "path": "evidence/ci/004/poll-005/run_list.json",
+    "exit_status": 0,
+    "stderr_path": "evidence/ci/004/poll-005/run_list.stderr.txt"
+  },
+  "rulesets": {
+    "path": "evidence/ci/004/poll-001/rulesets.json",
+    "exit_status": 0,
+    "stderr_path": "evidence/ci/004/poll-001/rulesets.stderr.txt"
+  },
+  "branch": {
+    "path": "evidence/ci/004/poll-001/branch.json",
+    "exit_status": 0,
+    "stderr_path": "evidence/ci/004/poll-001/branch.stderr.txt"
+  },
+  "branch_protection": null,
+  "check_runs": {
+    "path": "evidence/ci/004/poll-005/check_runs.json",
+    "exit_status": 0,
+    "stderr_path": "evidence/ci/004/poll-005/check_runs.stderr.txt"
+  },
+  "decisions": [
+    {
+      "file": ".github/workflows/workflow-tools.yml",
+      "fact": "job:windows",
+      "expected_checks": [
+        "Workflow tooling checks (Windows)"
+      ],
+      "reason": "The Windows aggregate job runs with if: always() so that a failed, cancelled, skipped or missing shard fails it (a skipped required check would count as passing); it always reports this one check name (docs/CI.md, Job layout)."
+    }
+  ],
+  "exclusions": [],
+  "manual_acceptance": [],
+  "carried_gates": [],
+  "verification": null
+}

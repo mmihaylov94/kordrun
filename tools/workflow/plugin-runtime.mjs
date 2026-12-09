@@ -680,10 +680,11 @@ export function consumerDeps(root, cwd = root, command = null) {
  * TEST-ONLY verify run admission hold (F001 F1 race regression); undefined, and so inert, unless the environment variable
  * KORDRUN_TEST_VERIFY_ADMISSION_HOLD names a file path (relative paths resolve against the working directory). When set,
  * verify run writes `<path>.<pid>.reached` (UTF-8, its decimal PID) inside admission and then polls about every 50 ms until
- * `<path>` exists, for at most 60 s, and continues either way.
+ * `<path>` exists, for at most 60 s, and continues either way. KORDRUN_TEST_VERIFY_PUBLISH_HOLD (F002 regression) works the
+ * same way at the publication boundary: after the last command, before the evidence is published.
  */
-function testAdmissionHold(cwd) {
-  const value = process.env.KORDRUN_TEST_VERIFY_ADMISSION_HOLD;
+function testAdmissionHold(cwd, variable = 'KORDRUN_TEST_VERIFY_ADMISSION_HOLD') {
+  const value = process.env[variable];
   if (!value) return undefined;
   const release = resolve(cwd, value);
   return async () => {
@@ -700,7 +701,8 @@ async function consumer(command, args, root, cwd) {
     if (command === 'verify' && args[0] === 'run') {
       const runner = await import('./process-runner.mjs');
       result = await (await import('./verify-run.mjs')).verifyRunMain(args.slice(1), { ...deps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell),
-        processAlive: (pid, options) => runner.processAlive(pid, options), admissionHold: testAdmissionHold(cwd) });
+        processAlive: (pid, options) => runner.processAlive(pid, options), admissionHold: testAdmissionHold(cwd),
+        publishHold: testAdmissionHold(cwd, 'KORDRUN_TEST_VERIFY_PUBLISH_HOLD') });
     } else if (command === 'ci') {
       if (args[0] !== 'wait') result = { output: { kind: 'kordrun-diagnostics', diagnostics: [{ code: 'usage', pointer: '', message: 'usage: ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes <n>] [--interval-seconds <n>] [--settle-minutes <n>] [--once]' }] }, exitCode: 2 };
       else {

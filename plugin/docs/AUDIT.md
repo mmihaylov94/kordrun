@@ -378,17 +378,20 @@ file with CRLF read as LF, `raw_sha256` and `bytes` of the raw output, `truncate
 scrubbing withholds the stream (fail-closed). Evidence is read as schema 3 only when it has an `execution`
 section. Scrubbing also turns the user name into `<user>` as a whole word (`runner` on hosted GitHub runners) and
 redacts values of environment variables named like KEY, TOKEN, SECRET or PASSWORD anywhere. Its layout is
-`evidence/NNN-content.json`, `evidence/NNN-run/` (`state.json`, which also records the active child PID while a
-command runs, so a retry exits 3 `run-in-progress` while that process is alive, or `run-status-unknown` on Windows
+`evidence/NNN-content.json`, `evidence/NNN-run/` (`state.json`, which holds the owner's claim in `active`: the runner
+PID, and while a command runs its child PID, then `phase: "publishing"` from the last command until the evidence is
+written; a retry exits 3 `run-in-progress` while the owner or its command is alive, or `run-status-unknown` on Windows
 when the process listing fails and its status cannot be determined; nothing is written then, and the task stays
 refused while the Windows PowerShell `Get-CimInstance` listing keeps failing, with no override; per-command results and output
-files), `evidence/verify-run.lock` only while one call is being admitted (removed before any command runs; it is
+files), `evidence/verify-run.lock` only while one call is being admitted or is publishing its evidence (removed
+before any command runs and again after publication; it is
 never part of the evidence; a stale one is recovered under an exclusive `evidence/verify-run.lock.break`, which exists
 only during that recovery; both can remain after a hard kill and are recovered by the next call once their holder has
 ended), `evidence/NNN-after-content.json` only when content changed during the run (status
 `changed-during-run`; that evidence never passes), and `evidence/NNN-verification.json` last. The environment variable
 `KORDRUN_TEST_VERIFY_ADMISSION_HOLD` is test-only: when it names a path, verify run writes `<path>.<pid>.reached`
-and pauses inside admission until `<path>` exists (at most 60 s); it is never set in real use. `verify check` and
+and pauses inside admission until `<path>` exists (at most 60 s); `KORDRUN_TEST_VERIFY_PUBLISH_HOLD` is test-only in
+the same way and pauses after the last command, before publication. Neither is set in real use. `verify check` and
 `ci-readiness` read schema 3 wherever they read version 2, and refuse tampered output files
 (`evidence.output-tampered`), results that do not match the execution entries, unordered timings, absolute
 paths and leaks. The two-step device flow reuses every command only when both calls pass the same `--context`
