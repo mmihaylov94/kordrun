@@ -66,5 +66,6 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-09T10:07:25.868Z | result | D027 | completed [records/000059.json](../records/000059.json) · [agents/027-reviewer-gate-result.md](../agents/027-reviewer-gate-result.md) |
 | 2026-12-09T10:35:02.472Z | result | D026 | completed [records/000060.json](../records/000060.json) · [agents/026-check-runner-s3-result.md](../agents/026-check-runner-s3-result.md) |
 | 2026-12-09T10:37:11.596Z | outcome | — | task / completed [records/000061.json](../records/000061.json) · [outcomes/001.md](../outcomes/001.md) |
+| 2026-12-09T10:38:31.244Z | delivery | — | published [records/000062.json](../records/000062.json) · [evidence/004-publication.md](../evidence/004-publication.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

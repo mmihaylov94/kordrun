@@ -1,20 +1,25 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-09T10:37:11.596Z.
+Recorded through: 2026-12-09T10:38:31.244Z.
 
-Stage: verify-3
+Stage: Delivery observed: published
 
-Next: Dispatch the check runner and the reviewer gate.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
 
-Repair round 2 joined (D024, D025) and coordinator prose applied. Final snapshot 3 frozen: evidence/003-content-manifest.json, delta evidence/003-manifest-delta.json, fingerprint a6a62a67.
+Evidence: [evidence/004-publication.md](evidence/004-publication.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/16
+Observed head: 059362cfbeff264a3eae4091e9a97152ddf56b34
 
 Recorded open items:
-- Final npm run check on snapshot 3
-- Reviewer gate on snapshot 3 with actual results
-- Outcome report, commit, PR, Linux and Windows checks on the final head
+- Required Linux and Windows checks on the final PR head (see the PR)
+- Mark ready only after the final head passes (kordrun:ci)
+- Live Dayflow pilot of the lightweight route, verify run and ci wait (token and elapsed-time savings unmeasured)
+- Explicit install of the updated plugin before using the new commands
+- Follow-up: collector test fixture port-allocation race (tests/kordrun-fixtures.mjs freePort)
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-09T10:36:21.302Z. Report: 547d53cb-5c76-4bd6-829a-46ffa273db71. **Provisional.**
+Generated: 2026-12-09T10:38:42.350Z. Report: 7115e9cc-b252-444d-828a-3662697377f2. **Provisional.**
 
-Observed API requests: 768. Total tokens with all fields present: 141890498.
+Observed API requests: 778. Total tokens with all fields present: 145388136.
 
-Observed event span: 13748166 ms. API-request time: 7991143 ms. These are not summed agent/task wall time.
+Observed event span: 13956155 ms. API-request time: 8107121 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -15,7 +15,7 @@ Observed event span: 13748166 ms. API-request time: 7991143 ms. These are not su
 | docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping / kordrun:implementer | claude-opus-5-5 | high | 3864857 | 156 | 4941 | 176764 | 29103481 | 1109524 | stopped | agent:custom |
 | docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping / kordrun:docs-updater | claude-sonnet-5-5 | medium | 66208 | 17 | 34 | 8296 | 549039 | 52978 | stopped | agent:custom |
 | docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping / kordrun:planner | claude-opus-5-5 | high | unavailable | 38 | 80 | 58239 | 4029143 | 350680 | stopped | agent:custom |
-| docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping / coordinator | claude-opus-5-5 | high | unavailable | 107 | 276 | 133391 | 21639784 | 305166 | request_observations | sdk |
+| docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping / coordinator | claude-opus-5-5 | high | unavailable | 117 | 296 | 144107 | 25099891 | 331961 | request_observations | sdk |
 | docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 4083 | 55 | 0 | 0 | request_observations | generate_session_title |
 
 ## Unidentified lifecycle observations
