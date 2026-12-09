@@ -526,7 +526,7 @@ code and reason. The route is an audit record per task and per follow-up, shown 
 task status; the recorder refuses full-route roles in a lightweight scope until an escalation is
 recorded. Independent review, required CI, pending manual acceptance and the final outcome report are
 the same on both routes. See [WORKFLOW.md, Routes](../plugin/docs/WORKFLOW.md). This behaviour is
-fixture-tested only; no live Dayflow pilot has been done.
+fixture-tested, and one live Dayflow pilot was run (task 2026-12-09-lightweight-default-batched-bookkeeping, follow-up F001, evidence 008): the default lightweight route and a recorded ambiguity escalation, real Gradle and adb checks through `verify run`, and a real `ci wait`. One run each, under shared load; it is not a benchmark.
 
 ### Fewer bookkeeping calls
 

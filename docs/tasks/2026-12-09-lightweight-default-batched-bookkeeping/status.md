@@ -1,13 +1,13 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-09T15:23:49.431Z.
+Recorded through: 2026-12-09T16:30:44.305Z.
 
 Stage: f001-repair-1
 
 Next: D045 and D046 repair the D044 minors m1 to m4; then build the candidate and start the new-route pilot sessions
 
-Final outcome: not recorded for F001.
+Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
 Snapshot 1: Windows npm run check exit 0 (1994 tests, 0 fail); review D044 conditional pass with minors m1-m5.
 
@@ -30,7 +30,7 @@ Recorded open items:
 
 | Round | Context | Recorded start | Recorded finish | Outcome |
 | --- | --- | --- | --- | --- |
-| F001 | continued | 2026-12-09T12:50:03.836Z | unavailable | in progress |
+| F001 | continued | 2026-12-09T12:50:03.836Z | 2026-12-09T16:30:44.305Z | completed |
 
 Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
 

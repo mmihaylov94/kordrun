@@ -116,5 +116,9 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-09T15:16:32.418Z | dispatch | D046 / W-impl-a | resume / kordrun:implementer / runtime a47246cf4f36dc9d4 [records/000109.json](../records/000109.json) · [follow-ups/F001/agents/046-impl-a-repair1-prompt.md](../follow-ups/F001/agents/046-impl-a-repair1-prompt.md) |
 | 2026-12-09T15:17:22.490Z | result | D046 | completed [records/000110.json](../records/000110.json) · [follow-ups/F001/agents/046-impl-a-repair1-result.md](../follow-ups/F001/agents/046-impl-a-repair1-result.md) |
 | 2026-12-09T15:23:49.431Z | result | D045 | completed [records/000111.json](../records/000111.json) · [follow-ups/F001/agents/045-impl-b-repair1-result.md](../follow-ups/F001/agents/045-impl-b-repair1-result.md) |
+| 2026-12-09T15:27:27.521Z | dispatch | D047 / W-reviewer | resume / kordrun:code-reviewer / runtime a41957c3dd5be2c52 [records/000112.json](../records/000112.json) · [follow-ups/F001/agents/047-reviewer-closure-prompt.md](../follow-ups/F001/agents/047-reviewer-closure-prompt.md) |
+| 2026-12-09T15:30:15.155Z | result | D047 | completed [records/000113.json](../records/000113.json) · [follow-ups/F001/agents/047-reviewer-closure-result.md](../follow-ups/F001/agents/047-reviewer-closure-result.md) |
+| 2026-12-09T16:30:43.677Z | outcome | — | F001 / completed [records/000114.json](../records/000114.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
+| 2026-12-09T16:30:44.305Z | follow-up | — | F001 / finish / completed [records/000115.json](../records/000115.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
