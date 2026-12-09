@@ -60,5 +60,9 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-09T22:31:01.609Z | result | D022 | completed · batch B009 1/2 [records/000053.json](../records/000053.json) · [agents/022-reviewer-recheck-result.md](../agents/022-reviewer-recheck-result.md) |
 | 2026-12-09T22:31:01.612Z | checkpoint | — | verify-3 · batch B009 2/2 [records/000054.json](../records/000054.json) |
 | 2026-12-09T22:36:48.578Z | outcome | — | task / completed [records/000055.json](../records/000055.json) · [outcomes/001.md](../outcomes/001.md) |
+| 2026-12-09T22:38:35.641Z | delivery | — | published [records/000056.json](../records/000056.json) · [evidence/007-publication.md](../evidence/007-publication.md) |
+| 2026-12-09T22:38:36.164Z | progress | — | delivery / wait ci start ad1e32d4f9c17a13dcfbee2fc5162a7325560597 [records/000057.json](../records/000057.json) |
+| 2026-12-09T22:47:21.216Z | progress | — | delivery / wait ci end ad1e32d4f9c17a13dcfbee2fc5162a7325560597 · batch B010 1/2 [records/000058.json](../records/000058.json) |
+| 2026-12-09T22:47:21.216Z | checkpoint | — | audit-closure · batch B010 2/2 [records/000059.json](../records/000059.json) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).
