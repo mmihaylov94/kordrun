@@ -70,9 +70,12 @@ test('VP-02 without a root configuration the profiles are the shared defaults, w
   }
 });
 
-test('VP-03 Kordrun\'s own validation is unchanged: no errors, same output text, exit 0', () => {
+test('VP-03 Kordrun\'s own validation is unchanged: no errors, same output text, exit 0', t => {
   assert.deepEqual(validator.validate(REPO, { definitionsRoot: TEMPLATES, profiles: validator.templateProfiles(REPO) }), []);
-  assert.ok(validator.validate(REPO, { definitionsRoot: TEMPLATES }).includes('.claude/agents/dayflow-test-writer.md: model/effort profile invalid'),
+  const unconfigured = tempDir(t, 'kordrun-validator-unconfigured-');
+  const sharedProfiles = validator.validatorProfiles(unconfigured);
+  assert.ok(validator.validate(REPO, { definitionsRoot: TEMPLATES, profiles: sharedProfiles })
+    .includes('.claude/agents/dayflow-test-writer.md: model/effort profile invalid'),
     'against the shared defaults the templates differ in test-writer effort');
   const result = runCli(REPO, {});
   assert.equal(result.status, 0, result.stderr);
