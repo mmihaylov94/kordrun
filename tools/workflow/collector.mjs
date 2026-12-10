@@ -572,7 +572,7 @@ export async function verifySupervisor(lock, { installDir, probe = probeHealth, 
   return child || (Number.isFinite(created) && Number.isFinite(started) && created <= started + 5000);
 }
 
-async function collectorRunning(dataDir, port, probe) {
+export async function collectorRunning(dataDir, port, probe = probeHealth) {
   const id = existsSync(dataDir) ? dataDirId(dataDir) : null;
   const health = await probe(port, { timeoutMs: 500 });
   if (health && id && health.data_dir_id === id) return true;
@@ -663,6 +663,7 @@ export function mentionsPath(text, path, platform = process.platform) {
   return false;
 }
 const mentions = (text, path) => mentionsPath(text, path);
+const supportsService = (platform, scheduler) => platform === 'win32' || scheduler?.kind === 'systemd';
 
 /**
  * The data directory the hook (agent-audit.mjs userStoreDir) and export resolve: KORDRUN_AUDIT_HOME, then
@@ -724,6 +725,10 @@ export function collectorTaskXml(config, { now = Date.now(), userId = taskUser()
 // machine), the probe in flight times out and the deadline has passed without the collector being asked again; a
 // healthy, just-started collector was then reported unhealthy and the caller restored (stopped) it. After the
 // deadline one final probe with a generous timeout decides.
+function createCollectorTask(scheduler, config, options) {
+  scheduler.create(config.task_name, scheduler.kind === 'systemd' ? config : collectorTaskXml(config, options));
+}
+
 async function waitHealthy(config, probe, ms, { requireService = false } = {}) {
   const id = dataDirId(config.data_dir);
   const deadline = Date.now() + ms;
@@ -836,7 +841,7 @@ async function restoreFromMarker(installDir, record, deps) {
     removeTree(staged);
     // 4. install.json, 5. the previous task (its action path is unchanged, so an existing task of ours is still usable).
     writeJson(join(installDir, 'install.json'), previous);
-    try { scheduler.create(previous.task_name, collectorTaskXml(previous, { now })); } catch (error) {
+    try { createCollectorTask(scheduler, previous, { now }); } catch (error) {
       if (!ownTask(scheduler, previous.task_name, installDir)) throw error;
       warn('The previous task could not be recreated (' + messageOf(error) + '); its existing definition runs this install and is used.');
     }
@@ -920,7 +925,7 @@ export async function ensureCollectorRunning(installDir, deps = {}) {
   let health = await waitHealthy(config, probe, 0, { requireService });
   if (!health && ownTask(scheduler, config.task_name, resolve(installDir))) {
     // recreate: write the task definition of install.json again (a finished switch interrupted before its recreate).
-    if (recreate) scheduler.create(config.task_name, collectorTaskXml(config, { now }));
+    if (recreate) createCollectorTask(scheduler, config, { now });
     scheduler.enable(config.task_name);
     scheduler.run(config.task_name);
     health = await waitHealthy(config, probe, waitMs, { requireService });
@@ -960,7 +965,7 @@ export async function installCollector(opts, deps = {}) {
   const managed = opts.managed === true;
   const requireService = opts.requireService ?? managed;
   const refuse = (reason, message, code = EXIT.ERROR) => { warn(message); return installResult({ code, outcome: 'refused', reason, message }); };
-  if (platform !== 'win32') return refuse('collector-unsupported-platform', 'install supports Windows only; on other platforms run `collector.mjs run` under your service manager.');
+  if (!supportsService(platform, scheduler)) return refuse('collector-unsupported-platform', 'install supports Windows only; on other platforms run `collector.mjs run` under your service manager.');
   const mismatch = hookMismatch(resolve(opts.dataDir), env);
   if (mismatch) {
     const where = opts.dataDirSource && opts.dataDirSource !== 'flag:--data-dir' ? `the data directory from ${opts.dataDirSource}` : resolve(opts.dataDir);
@@ -970,7 +975,7 @@ export async function installCollector(opts, deps = {}) {
   }
   // A legacy-named collector task means an existing (Dayflow) install: replacing or upgrading it is a later
   // roadmap step, and a second collector must never start. Under the guard real task names are never queried.
-  const legacyNames = opts.legacyCandidates ?? (requireOverridesGuard(env) ? [] : LEGACY_TASK_NAMES);
+  const legacyNames = opts.legacyCandidates ?? (requireOverridesGuard(env) || scheduler.kind === 'systemd' ? [] : LEGACY_TASK_NAMES);
   for (const name of legacyNames) {
     if (scheduler.query(name).exists) {
       return refuse('collector-legacy-task', `Refusing to install: the legacy collector task ${name} exists. Replacing or upgrading an existing collector is a later roadmap step (service upgrade); nothing was installed.`);
@@ -1012,10 +1017,10 @@ export async function installCollector(opts, deps = {}) {
     }
     warn(`An interrupted collector switch was restored to ${restored.version}.`);
   }
-  const [other, chosen] = opts.candidates;
+  const chosen = opts.candidates.at(-1), alternatives = opts.candidates.slice(0, -1);
   const config = {
     schema: 1, version, ...(managed ? { source_commit: null, source_dirty: null } : gitInfo(sourceDir, exec)), node_path: nodePath, node_version: nodeVersion,
-    port: opts.port, data_dir: store.dataDir, install_dir: installDir, task_name: chosen, task_candidates: [other, chosen],
+    port: opts.port, data_dir: store.dataDir, install_dir: installDir, task_name: chosen, task_candidates: [...opts.candidates],
     settings_path: opts.settingsPath ?? null, installed_at: new Date(now).toISOString(), ...(managed ? { managed: true } : {}),
   };
   if (config.source_dirty) warn('Warning: installing from a working tree with uncommitted collector changes.');
@@ -1025,8 +1030,8 @@ export async function installCollector(opts, deps = {}) {
   const same = previous && previous.version === version && previous.port === config.port && sameKey(previous.data_dir, config.data_dir) &&
     previous.task_name === chosen && previous.node_path === nodePath && versionOrNull(app) === version;
   if (same) {
-    if (!scheduler.query(chosen).exists) scheduler.create(chosen, collectorTaskXml(previous, { now }));
-    cleanupCandidates(scheduler, [other], chosen, installDir, warn);
+    if (!scheduler.query(chosen).exists) createCollectorTask(scheduler, previous, { now });
+    cleanupCandidates(scheduler, alternatives, chosen, installDir, warn);
     scheduler.enable(chosen);
     scheduler.run(chosen);
     const health = await waitHealthy(previous, probe, waitMs, { requireService });
@@ -1060,7 +1065,7 @@ export async function installCollector(opts, deps = {}) {
       checkpoint('app-renamed');
       writeJson(installFile, config);
       checkpoint('install-json-replaced');
-      scheduler.create(chosen, collectorTaskXml(config, { now }));
+      createCollectorTask(scheduler, config, { now });
     } catch (error) {
       removeTree(app);
       removeTree(staged);
@@ -1069,7 +1074,7 @@ export async function installCollector(opts, deps = {}) {
       throw error;
     }
     removeTree(old);
-    cleanupCandidates(scheduler, [other], chosen, installDir, warn);
+    cleanupCandidates(scheduler, alternatives, chosen, installDir, warn);
     scheduler.enable(chosen);
     scheduler.run(chosen);
     checkpoint('collector-started');
@@ -1104,8 +1109,8 @@ export async function installCollector(opts, deps = {}) {
     checkpoint('app-renamed');
     writeJson(installFile, config);
     checkpoint('install-json-replaced');
-    scheduler.create(chosen, collectorTaskXml(config, { now }));
-    cleanupCandidates(scheduler, [other], chosen, installDir, warn);
+    createCollectorTask(scheduler, config, { now });
+    cleanupCandidates(scheduler, alternatives, chosen, installDir, warn);
     if (previousTask !== chosen && ownTask(scheduler, previousTask, installDir)) scheduler.remove(previousTask);
     scheduler.enable(chosen);
     scheduler.run(chosen);
@@ -1181,11 +1186,12 @@ export async function status(opts, deps = {}) {
     stale_install: null, source_commit: config?.source_commit ?? null,
     source_dirty: config?.source_dirty ?? null, node: null, task: null, port: config?.port ?? opts.port ?? null,
     data: null, health: null, healthy: false, port_conflict: false, telemetry: null, notes: [],
+    capture: { batches_since_start: null, attributed_events: null, unknown_events: null, central_sync: 'not configured' },
   };
   if (config) {
     report.stale_install = config.version !== report.checkout_version;
     report.node = nodeCheck(config.node_path, exec);
-    if (!report.node.exists) report.notes.push(`node.exe not found at ${config.node_path}; reinstall with the current Node.`);
+    if (!report.node.exists) report.notes.push(`Node not found at ${config.node_path}; reinstall with the current Node.`);
     else if (!report.node.ok) report.notes.push(`Node ${MIN_NODE_MAJOR}+ is required at ${config.node_path} (found ${report.node.version ?? 'unknown'}).`);
     if (report.stale_install) report.notes.push('The installed copy differs from this checkout; rerun install to update it.');
     // F-05: the installed app/ files must still hash to the recorded version (an edited or partial copy is reported).
@@ -1216,10 +1222,11 @@ export async function status(opts, deps = {}) {
         mismatchText(mismatch) +
         `; sessions will stay unknown. Set a user-level ${AUDIT_VARIABLES} to the collector data directory or reinstall without --data-dir.`);
     }
-    if (platform === 'win32') {
+    if (supportsService(platform, scheduler)) {
       const info = scheduler.query(config.task_name);
       report.task = { name: config.task_name, ...info, last_result_normal: info.lastResult === undefined || NORMAL_LAST_RESULTS.has(String(info.lastResult)) };
-      if (!info.exists) report.notes.push('The scheduled task is missing; rerun install.');
+      if (scheduler.kind === 'systemd') report.service_manager = 'systemd';
+      if (!info.exists) report.notes.push(scheduler.kind === 'systemd' ? 'The WSL user service is missing; rerun kordrun init.' : 'The scheduled task is missing; rerun install.');
       else if (!info.enabled) report.notes.push('The task is disabled (stopped); run start.');
     }
   }
@@ -1228,7 +1235,13 @@ export async function status(opts, deps = {}) {
     report.data = { dir: dataDir, exists: existsSync(dataDir), layout: 'missing', projects: [] };
     try {
       const store = report.data.exists ? openStore(dataDir, { create: false }) : null;
-      if (store) { report.data.layout = 'ok'; report.data.projects = projectListing(store); }
+      if (store) {
+        report.data.layout = 'ok';
+        report.data.projects = projectListing(store);
+        const counts = store.diagnostics({ registeredEvents: true });
+        report.capture.attributed_events = counts.registered_events;
+        report.capture.unknown_events = counts.unknown_events;
+      }
     } catch (error) {
       if (error.code !== 'LAYOUT_MISMATCH') throw error;
       report.data.layout = 'mismatch';
@@ -1243,6 +1256,7 @@ export async function status(opts, deps = {}) {
     if (health && id && health.data_dir_id === id) {
       report.health = health;
       report.healthy = true;
+      report.capture.batches_since_start = health.received_batches ?? null;
       if (config && health.collector_version !== config.version) report.notes.push('The running collector is not the installed version; run stop then start.');
     } else if (health) {
       report.port_conflict = true;
@@ -1556,7 +1570,7 @@ export async function uninstallCollector(opts, deps = {}) {
     err(message);
     return { ...result, code: EXIT.ERROR, reason: 'collector-location-overlap', message };
   }
-  if (platform === 'win32') {
+  if (supportsService(platform, deps.scheduler)) {
     const scheduler = deps.scheduler ?? createScheduler({ exec });
     const ours = (opts.candidates ?? []).filter(name => {
       const info = scheduler.query(name);
@@ -1704,7 +1718,7 @@ async function uninstallCommand(ctx, values, deps, out, err) {
   const { platform = process.platform, probe = probeHealth, exec = execFileSync } = deps;
   if (values['delete-data'] && !values.yes) { err('Add --yes to delete collected data.'); return EXIT.ERROR; }
   let scheduler, candidates = [];
-  if (platform === 'win32') {
+  if (supportsService(platform, deps.scheduler)) {
     scheduler = deps.scheduler ?? ctx.scheduler(exec);
     // Not installed and guarded without --task-name: no candidate is known, so no task is touched.
     candidates = config?.task_candidates ?? (ctx.base !== undefined || !ctx.guard ? ctx.candidates() : []);
@@ -1791,8 +1805,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       const config = ctx.installed;
       if (!config) { err('The collector is not installed.'); return EXIT.NOT_INSTALLED; }
       const platform = deps.platform ?? process.platform;
-      if (platform !== 'win32') { err(command + ' supports Windows only.'); return EXIT.ERROR; }
       const scheduler = deps.scheduler ?? ctx.scheduler(exec);
+      if (!supportsService(platform, scheduler)) { err(command + ' supports Windows and packaged WSL services.'); return EXIT.ERROR; }
+      if (scheduler.kind === 'systemd' && !ownTask(scheduler, config.task_name, ctx.installDir)) {
+        err('The WSL user service is missing or is not owned by this installation.');
+        return EXIT.ERROR;
+      }
       if (command === 'start') {
         if (!scheduler.query(config.task_name).exists) { err('The scheduled task is missing; rerun install.'); return EXIT.STOPPED_OR_UNHEALTHY; }
         scheduler.enable(config.task_name);

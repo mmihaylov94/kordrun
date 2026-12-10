@@ -13,6 +13,8 @@ import { readManifest } from './release.mjs';
 import * as lifecycle from './lifecycle.mjs';
 import { permissions } from './permissions.mjs';
 import { TEST_PREFIX, createScheduler } from '../workflow/collector-windows.mjs';
+import { release as kernelRelease } from 'node:os';
+import { createSystemdScheduler } from './collector-systemd.mjs';
 import { probeHealth } from '../workflow/collector.mjs';
 import { requireOverridesGuard } from '../workflow/machine-local.mjs';
 import { execFileSync } from 'node:child_process';
@@ -116,6 +118,13 @@ function printText(result, out, err) {
   for (const [name, component] of Object.entries(result.components ?? {})) {
     if (component) out(`  ${name}: ${component.state}${component.version ? ' ' + component.version : ''}${component.healthy === true ? ' (healthy)' : component.healthy === false && name === 'collector' ? ' (not healthy)' : ''}`);
   }
+  const capture = result.details?.collector?.capture;
+  if (capture) {
+    out('  capture: ' + (capture.batches_since_start ?? 'unavailable') + ' batches since start, ' +
+      (capture.attributed_events ?? 'unavailable') + ' attributed events, ' +
+      (capture.unknown_events ?? 'unavailable') + ' unattributed events retained');
+    out('  central sync: ' + capture.central_sync);
+  }
   if (result.recovered) out(`  recovered: ${result.recovered.action} -> ${result.recovered.outcome}`);
   if (result.command === 'project' && Array.isArray(result.details?.projects)) {
     if (!result.details.projects.length) out('  No registered repositories.');
@@ -206,13 +215,17 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       || (command === 'permissions' && (['status', 'remove'].includes(args[0]) || (args[0] === 'preview' && values.remove === true)));
     if (manifestError && !manifestExempt) throw manifestError;
     const nowMs = typeof deps.now === 'function' ? deps.now : () => (deps.now ?? Date.now());
+    const platform = deps.platform ?? process.platform;
+    const wsl = platform === 'linux' && (deps.wsl ?? (!deps.platform && /microsoft|wsl/i.test(kernelRelease())));
     const ctx = {
-      command, args, flags: values, pkgRoot, env, cwd: deps.cwd ?? process.cwd(), platform: deps.platform ?? process.platform, guard,
+      command, args, flags: values, pkgRoot, env, cwd: deps.cwd ?? process.cwd(), platform, wsl, guard,
       manifest, cli, nowMs, waitMs: waitMsOf(values, deps), stopWaitMs: deps.stopWaitMs ?? 10000, nodeVersion: deps.nodeVersion ?? process.version,
       restoreWaitMs: deps.restoreWaitMs, // the restore's health wait (collector RESTORE_WAIT_MS by default, clamped), independent of --wait-seconds
     };
     const run = {
-      scheduler: deps.scheduler ?? createScheduler({ exec, ...(guard ? { requirePrefix: TEST_PREFIX } : {}) }),
+      scheduler: deps.scheduler ?? (wsl
+        ? createSystemdScheduler({ exec, env, requirePrefix: guard ? TEST_PREFIX : undefined })
+        : createScheduler({ exec, ...(guard ? { requirePrefix: TEST_PREFIX } : {}) })),
       probe: deps.probe ?? probeHealth, exec, checkpoint: deps.checkpoint, managedRoot: deps.managedRoot, permissionsHooks: deps.permissionsHooks,
     };
     result = await HANDLERS[command](ctx, run);

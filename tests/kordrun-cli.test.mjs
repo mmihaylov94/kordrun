@@ -603,4 +603,99 @@ test('AC-18: with an installed home, telemetry setup/revert/status --settings in
   assert.equal(ok.code, CLI_EXIT.OK, ok.text);
 });
 
+
+test('WSL: the systemd adapter owns its generated unit and refuses foreign units and drop-ins', async t => {
+  const { collectorUnit, createSystemdScheduler } = await importProduct('tools/cli/collector-systemd.mjs');
+  const world = await createWorld(t);
+  const name = world.taskBase;
+  const unit = join(world.env.XDG_CONFIG_HOME, 'systemd', 'user', name + '.service');
+  const nodePath = join(world.profile, 'node %variable $literal');
+  const definition = { install_dir: world.installDir, node_path: nodePath };
+  const ops = [];
+  let dropIn = '';
+  let enabled = false;
+  let loaded = true;
+  const scheduler = createSystemdScheduler({ env: world.env, requirePrefix: 'DayflowTest-', exec(command, args) {
+    assert.equal(command, 'systemctl');
+    assert.equal(args[0], '--user');
+    const action = args[1];
+    if (action === 'show') {
+      assert.equal(args.at(-1), name + '.service');
+      const exists = loaded && existsSync(unit);
+      return 'LoadState=' + (exists ? 'loaded' : 'not-found') + '\nFragmentPath=' + (exists ? unit : '') +
+        '\nUnitFileState=' + (enabled ? 'enabled' : 'disabled') + '\nActiveState=inactive\nDropInPaths=' + dropIn + '\n';
+    }
+    ops.push(args.slice(1).join(' '));
+    if (action === 'daemon-reload') loaded = true;
+    if (action === 'enable') enabled = true;
+    if (action === 'disable') enabled = false;
+    return '';
+  } });
+  assert.match(collectorUnit(definition), /node %%variable \$\$literal/);
+  assert.match(collectorUnit(definition), /WantedBy=default.target/);
+  assert.throws(() => scheduler.query('kordrun-collector'), { reason: 'collector-unit-invalid' });
+  assert.deepEqual(scheduler.query(name), { exists: false });
+  scheduler.create(name, definition);
+  assert.equal(scheduler.query(name).actionCommand, world.installDir);
+  loaded = false;
+  const published = scheduler.query(name);
+  assert.equal(published.loaded, false);
+  assert.equal(published.actionCommand, world.installDir);
+  scheduler.enable(name);
+  assert.equal(scheduler.query(name).enabled, true);
+  assert.equal(scheduler.query(name).loaded, true);
+  scheduler.run(name);
+  const original = readFileSync(unit, 'utf8');
+  dropIn = '/test/override.conf';
+  assert.equal(scheduler.query(name).actionCommand, null);
+  assert.throws(() => scheduler.remove(name), { reason: 'collector-task-foreign' });
+  assert.equal(readFileSync(unit, 'utf8'), original);
+  dropIn = '';
+  writeFileSync(unit, '[Service]\nExecStart=/bin/true\n');
+  assert.throws(() => scheduler.create(name, definition), { reason: 'collector-task-foreign' });
+  assert.equal(readFileSync(unit, 'utf8'), '[Service]\nExecStart=/bin/true\n');
+  writeFileSync(unit, original);
+  scheduler.remove(name);
+  assert.equal(existsSync(unit), false);
+  assert.ok(ops.includes('disable --now -- ' + name + '.service'));
+});
+
+test('WSL: packaged init, status, stop, start, update, rollback and remove share the collector lifecycle', { timeout: 300000 }, async t => {
+  const world = await createWorld(t);
+  const { collectorTaskXml } = await importProduct('tools/workflow/collector.mjs');
+  const fixture = world.scheduler;
+  const scheduler = { ...fixture, kind: 'systemd', create(name, config) { return fixture.create(name, collectorTaskXml(config)); } };
+  const base = await packageRoot('base');
+  const next = await packageRoot('t2');
+  const run = (pkg, args) => runCli(world, pkg, args, { deps: { platform: 'linux', wsl: true, scheduler } });
+  const denied = await runCli(world, base, world.initArgs(), { deps: { platform: 'linux', wsl: false, scheduler } });
+  assertRefused(denied, 'collector-unsupported-platform', { exit: CLI_EXIT.UNSUPPORTED });
+  seedForeignClaude(world);
+  const started = await run(base, world.initArgs('--telemetry'));
+  assert.equal(started.code, CLI_EXIT.OK, started.text);
+  assert.deepEqual(world.taskNames(), [world.taskBase]);
+  assert.equal(started.result.components.collector.healthy, true);
+  const parent = makeProjectRepo(world);
+  assert.equal((await run(base, withHome(world, 'project', 'register', parent))).code, CLI_EXIT.OK);
+  const status = await run(base, withHome(world, 'service', 'status'));
+  assert.equal(status.code, CLI_EXIT.OK, status.text);
+  assert.equal(status.result.details.collector.service_manager, 'systemd');
+  assert.deepEqual(status.result.details.collector.capture, {
+    batches_since_start: 0, attributed_events: 0, unknown_events: 0, central_sync: 'not configured',
+  });
+  assert.equal((await run(base, withHome(world, 'service', 'stop'))).code, CLI_EXIT.OK);
+  assert.equal((await run(base, withHome(world, 'service', 'start'))).code, CLI_EXIT.OK);
+  const update = await run(next, withHome(world, 'update'));
+  assert.equal(update.code, CLI_EXIT.OK, update.text);
+  assert.notEqual(update.result.active.version, started.result.active.version);
+  const rollback = await run(next, withHome(world, 'rollback'));
+  assert.equal(rollback.code, CLI_EXIT.OK, rollback.text);
+  assert.equal(rollback.result.active.version, started.result.active.version);
+  const removed = await run(base, withHome(world, 'remove'));
+  assert.equal(removed.code, CLI_EXIT.OK, removed.text);
+  assert.deepEqual(world.taskNames(), []);
+  assert.ok(existsSync(join(world.dataDir, 'layout.json')));
+  assert.equal(readJson(world.settings).env?.OTEL_LOGS_EXPORTER, undefined);
+});
+
 flush();

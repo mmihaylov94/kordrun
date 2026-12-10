@@ -14,16 +14,19 @@ import { checkTarball } from './tar.mjs';
 import { LOCK_FILE, LOCK_LABEL, STATE_FILE, deleteState, emptyState, readHomeLock, readState, resolveHome, withHomeLock, writeState } from './state.mjs';
 import { installPlugin, removePlugin, replacePlugin, restorePlugin, verifyPlugin } from '../../scripts/plugin-package.mjs';
 import {
-  SWITCH_MARKER, dataDirId, ensureCollectorRunning, hookDataDir, installCollector, main as collectorMain, mentionsPath, probeHealth,
+  SWITCH_MARKER, collectorRunning, dataDirId, ensureCollectorRunning, hookDataDir, installCollector, main as collectorMain, mentionsPath, probeHealth,
   MARKER_NOT_FILE_STEP, readInstall, restoreInterruptedSwitch, restoreWaitOf, switchMarkerNotFile, status as collectorStatus, uninstallCollector,
 } from '../workflow/collector.mjs';
 import { LEGACY_TASK_NAMES, TEST_PREFIX, candidateTaskNames } from '../workflow/collector-windows.mjs';
+import { validUnitName, WSL_SERVICE_NAME } from './collector-systemd.mjs';
 import { pathKey } from '../workflow/audit-store.mjs';
 import { cleanStaleTemporaries, listRecords, shellArg } from './permissions-settings.mjs';
 import { STORE_ERROR_CODES, insideRealDefault, pathWithin, resolveAuditDataDir, resolveMachineDir } from '../workflow/machine-local.mjs';
 
 export const EXIT = Object.freeze({ OK: 0, REFUSED: 1, USAGE: 2, NOT_INSTALLED: 3, UNHEALTHY: 4, RESTORED: 5, RESTORE_FAILED: 6, UNSUPPORTED: 7 });
 const DEFAULT_PORT = 4320;
+const WSL_PORT = 4321;
+const supportsCollector = ctx => ctx.platform === 'win32' || ctx.wsl === true;
 const GUARDED_PORTS = new Set([4319, 4320]);
 const GUARD_TEXT = 'while KORDRUN_REQUIRE_OVERRIDES or DAYFLOW_REQUIRE_OVERRIDES is 1';
 const KEEP_PREVIOUS = 2;
@@ -149,7 +152,7 @@ function parsePort(ctx, text) {
 }
 
 function guardPort(ctx, port) {
-  if (ctx.guard && GUARDED_PORTS.has(port)) fail('guard-port', `Refusing port ${port} ${GUARD_TEXT}; pass --port with a free test port.`, 'guard');
+  if (ctx.guard && (GUARDED_PORTS.has(port) || (ctx.wsl && port === WSL_PORT))) fail('guard-port', `Refusing port ${port} ${GUARD_TEXT}; pass --port with a free test port.`, 'guard');
   return port;
 }
 
@@ -194,16 +197,22 @@ function collectorLocations(ctx, state) {
   guardPath(ctx, install.dir, 'collector install directory');
   guardPath(ctx, data.dir, 'audit data directory');
   const flagPort = parsePort(ctx, ctx.flags.port);
-  const port = guardPort(ctx, flagPort ?? recorded?.port ?? DEFAULT_PORT);
+  const port = guardPort(ctx, flagPort ?? recorded?.port ?? (ctx.wsl ? WSL_PORT : DEFAULT_PORT));
   let candidates;
   if (ctx.flags['task-name'] !== undefined) {
-    try { candidates = candidateTaskNames(ctx.flags['task-name']); } catch { fail('usage', '--task-name must be a simple task name base (letters, digits, dot, dash, underscore).'); }
+    const name = ctx.flags['task-name'];
+    if (ctx.wsl) {
+      if (!validUnitName(name)) fail('usage', '--task-name must be a simple WSL service name without the .service suffix.');
+      candidates = [name];
+    } else {
+      try { candidates = candidateTaskNames(name); } catch { fail('usage', '--task-name must be a simple task name base (letters, digits, dot, dash, underscore).'); }
+    }
   } else if (recorded) candidates = [...recorded.task_candidates];
   else {
     if (ctx.guard) fail('guard-task-name', `Refusing the default task names ${GUARD_TEXT}; pass --task-name ${TEST_PREFIX}<id>.`, 'guard');
-    candidates = candidateTaskNames();
+    candidates = ctx.wsl ? [WSL_SERVICE_NAME] : candidateTaskNames();
   }
-  if (recorded && (flagPort !== null && flagPort !== recorded.port || candidates[1] !== recorded.task_name)) {
+  if (recorded && (flagPort !== null && flagPort !== recorded.port || candidates.at(-1) !== recorded.task_name)) {
     fail('usage', 'The installation uses another collector port or task name; change it with kordrun remove and init. Nothing changed.');
   }
   guardTask(ctx, candidates);
@@ -342,7 +351,7 @@ async function collectorPreflight(ctx, deps, loc, state, skip = {}) {
     const info = deps.scheduler.query(name);
     if (info.exists && !mentionsPath(info.actionCommand, loc.installDir)) add('collector-task-foreign', `The scheduled task ${name} exists but does not run this collector install; it was left unchanged. Nothing changed.`);
   }
-  if (!ctx.guard) {
+  if (!ctx.guard && !ctx.wsl) {
     for (const name of LEGACY_TASK_NAMES) {
       if (deps.scheduler.query(name).exists) add('collector-legacy-task', `The legacy collector task ${name} exists; replacing an existing collector is a later roadmap step. Nothing changed.`);
     }
@@ -351,6 +360,9 @@ async function collectorPreflight(ctx, deps, loc, state, skip = {}) {
   if (!hook || hook.error || !sameDir(hook, loc.dataDir)) {
     add('collector-hook-mismatch', 'Audit hooks would not find the collector data: set KORDRUN_AUDIT_HOME (or DAYFLOW_AUDIT_HOME) to the collector data directory'
       + ' (or omit --data-dir) and restart Claude and VS Code first. Nothing changed.');
+  }
+  if (!managed && ctx.wsl && await collectorRunning(loc.dataDir, loc.port, deps.probe)) {
+    add('collector-audit-store-in-use', 'A collector is already using this WSL audit store. Stop the existing service before migration, or choose an isolated audit store. Nothing changed.');
   }
   if (!managed && !skip.port) {
     const health = await deps.probe(loc.port, { timeoutMs: 1000 });
@@ -460,7 +472,7 @@ function collectorDeps(ctx, deps, extra = {}) {
  * marker, then the recorded install) and report whether it is verified healthy at `prevVersion`. Never throws.
  */
 async function verifyPreviousCollector(ctx, deps, state, prevVersion) {
-  if (!state.collector || ctx.platform !== 'win32' || !prevVersion) return { healthy: false };
+  if (!state.collector || !supportsCollector(ctx) || !prevVersion) return { healthy: false };
   const installDir = state.collector.install_dir;
   try {
     const restored = await restoreInterruptedSwitch(installDir, collectorDeps(ctx, deps));
@@ -578,8 +590,8 @@ function initPlan(ctx, home) {
   }
   const configHome = configHomeOf(ctx, state);
   const wantCollector = !ctx.flags['no-collector'] || Boolean(state?.collector);
-  if (wantCollector && ctx.platform !== 'win32') {
-    fail('collector-unsupported-platform', 'The collector service is installed on Windows only (Linux service installation is roadmap step 9); pass --no-collector for a plugin-only installation.', 'collector');
+  if (wantCollector && !supportsCollector(ctx)) {
+    fail('collector-unsupported-platform', 'The collector service is managed on Windows and WSL; pass --no-collector for a plugin-only installation.', 'collector');
   }
   const loc = wantCollector ? collectorLocations(ctx, state) : null;
   if (ctx.flags.telemetry && !loc) fail('usage', '--telemetry needs the collector (omit --no-collector).');
@@ -592,7 +604,7 @@ function initPlan(ctx, home) {
  * the manual step as `next`). Returns the refusal or null.
  */
 function markerRefusal(ctx, installDir) {
-  if (!set(installDir) || ctx.platform !== 'win32' || !switchMarkerNotFile(installDir)) return null;
+  if (!set(installDir) || !supportsCollector(ctx) || !switchMarkerNotFile(installDir)) return null;
   return { component: 'collector', reason: 'marker-not-file', message: 'install.previous.json in the collector install directory is not a regular file (a folder or a link), so no switch can be recorded or restored; nothing changed.' };
 }
 const refuseMarker = (ctx, installDir) => {
@@ -669,7 +681,7 @@ export async function init(ctx, deps) {
       const before = JSON.stringify(state);
       if (!state.config_home) { state.config_home = plan.configHome.dir; state.config_home_source = plan.configHome.source; }
       if (plan.loc && !state.collector) {
-        state.collector = { install_dir: plan.loc.installDir, data_dir: plan.loc.dataDir, port: plan.loc.port, task_name: plan.loc.candidates[1], task_candidates: plan.loc.candidates };
+        state.collector = { install_dir: plan.loc.installDir, data_dir: plan.loc.dataDir, port: plan.loc.port, task_name: plan.loc.candidates.at(-1), task_candidates: plan.loc.candidates };
       }
       state.pending = pendingRecord(ctx, 'init', state.current, ctx.cli.version, { target_source_hash: ctx.manifest.plugin.source_hash },
         { prev_version: plan.loc ? readInstall(plan.loc.installDir)?.version ?? null : null, target_version: plan.loc ? ctx.manifest.collector.version : null });
@@ -707,7 +719,7 @@ async function initForward(ctx, deps, home, state, release, settingsPath, result
     fail('plugin-unmanaged-version', 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version) + ') that this installation did not record; it was left unchanged.', 'plugin');
   }
   let exit = EXIT.OK;
-  if (state.collector && ctx.platform === 'win32') {
+  if (state.collector && supportsCollector(ctx)) {
     let installed;
     const prevCollector = state.pending?.collector?.prev_version ?? readInstall(state.collector.install_dir)?.version ?? null;
     try {
@@ -831,7 +843,7 @@ function switchPreflight(ctx, deps, home, targetManifest) {
     refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version)
       + ') but not the copy recorded in the installation state; nothing changed.' });
   }
-  if (state.collector && ctx.platform === 'win32') refusals.push(...managedCollectorRefusals(ctx, deps, state));
+  if (state.collector && supportsCollector(ctx)) refusals.push(...managedCollectorRefusals(ctx, deps, state));
   if (refusals.length) throw Object.assign(new Error('refused'), { refusals });
   return { state, prevHash: plugin.state === 'installed' ? plugin.source_hash : null };
 }
@@ -849,7 +861,7 @@ function managedCollectorRefusals(ctx, deps, state) {
     if (info.exists && !mentionsPath(info.actionCommand, c.install_dir)) add('collector-task-foreign', `The scheduled task ${name} does not run the managed collector install; nothing changed.`);
   }
   if (existsSync(join(c.install_dir, '.git'))) add('collector-in-git-checkout', 'The collector install directory is a git checkout; nothing changed.');
-  if (!ctx.guard) {
+  if (!ctx.guard && !ctx.wsl) {
     for (const name of LEGACY_TASK_NAMES) {
       if (deps.scheduler.query(name).exists) add('collector-legacy-task', `The legacy collector task ${name} exists; replacing an existing collector is a later roadmap step. Nothing changed.`);
     }
@@ -871,7 +883,7 @@ async function switchRelease(ctx, deps, home, state, target, action, prevHash, r
   const targetHash = target.manifest.plugin.source_hash;
   const prevCollector = state.collector ? readInstall(state.collector.install_dir)?.version ?? null : null;
   state.pending = pendingRecord(ctx, action, from, target.version, { prev_source_hash: prevHash, target_source_hash: targetHash, retired_name: retiredName },
-    state.collector && ctx.platform === 'win32' ? { prev_version: prevCollector, target_version: target.manifest.collector.version, marker: SWITCH_MARKER } : {});
+    state.collector && supportsCollector(ctx) ? { prev_version: prevCollector, target_version: target.manifest.collector.version, marker: SWITCH_MARKER } : {});
   writeState(home, state);
   const step = stepper(home, state, deps);
   const restorePluginNow = () => {
@@ -903,7 +915,7 @@ async function switchRelease(ctx, deps, home, state, target, action, prevHash, r
   result.components.plugin = { state: pluginState, version: target.manifest.plugin.version, source_hash: targetHash };
   // 2. Collector.
   let exit = EXIT.OK;
-  if (state.collector && ctx.platform === 'win32') {
+  if (state.collector && supportsCollector(ctx)) {
     let switched;
     try {
       switched = await installCollector(collectorOpts(state, target, null), collectorDeps(ctx, deps, { sourceDir: join(target.dir, 'collector'), checkpoint: step }));
@@ -981,7 +993,7 @@ export async function update(ctx, deps) {
       if (state.current === ctx.cli.version && ctx.flags.tarball === undefined) {
         result.components.plugin = { state: 'unchanged', version: ctx.manifest.plugin.version, source_hash: ctx.manifest.plugin.source_hash };
         let exit = EXIT.OK;
-        if (state.collector && ctx.platform === 'win32') {
+        if (state.collector && supportsCollector(ctx)) {
           const running = await ensureCollectorRunning(state.collector.install_dir, collectorDeps(ctx, deps));
           result.components.collector = { ...collectorComponent(state, 'unchanged', running.version), healthy: running.healthy, instance_id: running.instance_id, started_at: running.started_at };
           if (!running.healthy) { exit = EXIT.UNHEALTHY; warn(result, 'collector-unhealthy', 'The collector is not healthy; run kordrun status.'); }
@@ -1040,7 +1052,7 @@ export async function remove(ctx, deps) {
     if (plugin.state === 'installed' && plugin.source_hash !== recorded) {
       refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is not the plugin copy recorded in the installation state; nothing was removed.' });
     }
-    if (state.collector && ctx.platform === 'win32') {
+    if (state.collector && supportsCollector(ctx)) {
       for (const name of state.collector.task_candidates) {
         const info = deps.scheduler.query(name);
         if (info.exists && !mentionsPath(info.actionCommand, state.collector.install_dir)) {
@@ -1100,7 +1112,7 @@ function permissionsRecordsKept(ctx, home, result) {
 async function removeForward(ctx, deps, home, state, result) {
   const step = stepper(home, state, deps);
   if (state.collector) {
-    if (ctx.platform === 'win32' || existsSync(state.collector.install_dir)) {
+    if (supportsCollector(ctx) || existsSync(state.collector.install_dir)) {
       const removed = await uninstallCollector({
         installDir: state.collector.install_dir, installed: readInstall(state.collector.install_dir), candidates: state.collector.task_candidates, dataDir: state.collector.data_dir,
         protect: [home, ...homeEntries(home)], around: [state.config_home],
@@ -1203,7 +1215,7 @@ async function recoverPending(ctx, deps, home, state, result) {
   const targetHash = pending.plugin.target_source_hash;
   const prevHash = pending.plugin.prev_source_hash;
   const pluginAtTarget = targetHash ? pluginVerifiesAt(join(configHome, 'skills', 'kordrun'), targetHash) : !existsSync(join(configHome, 'skills', 'kordrun'));
-  const withCollector = Boolean(state.collector && ctx.platform === 'win32' && pending.collector.target_version);
+  const withCollector = Boolean(state.collector && supportsCollector(ctx) && pending.collector.target_version);
   const installDir = state.collector?.install_dir;
   let collectorAtTarget = true;
   if (withCollector && pluginAtTarget) {
@@ -1234,7 +1246,7 @@ async function recoverPending(ctx, deps, home, state, result) {
   }
   // Restore both components to `from`.
   let collectorOk = true, collectorMessage = null;
-  if (state.collector && ctx.platform === 'win32') {
+  if (state.collector && supportsCollector(ctx)) {
     const restored = await restoreInterruptedSwitch(installDir, collectorDeps(ctx, deps));
     if (restored.outcome === 'restore-failed') { collectorOk = false; collectorMessage = restored.message; }
     else {
@@ -1287,7 +1299,7 @@ export async function recover(ctx, deps) {
     act: async state => {
       leftoverWarnings(result, state?.config_home);
       // No pending record: only an interrupted collector switch (marker) can still be restored.
-      if (state?.collector && ctx.platform === 'win32' && existsSync(join(state.collector.install_dir, SWITCH_MARKER))) {
+      if (state?.collector && supportsCollector(ctx) && existsSync(join(state.collector.install_dir, SWITCH_MARKER))) {
         const restored = await restoreInterruptedSwitch(state.collector.install_dir, collectorDeps(ctx, deps));
         result.components.collector = { ...collectorComponent(state, restored.outcome, restored.version), healthy: restored.healthy };
         if (restored.outcome === 'restore-failed') {
@@ -1391,7 +1403,7 @@ export async function check(ctx, deps) {
           refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version) + ') but not the copy recorded in the installation state; update would refuse.' });
         }
       } catch (failure) { const refusal = refusalOf(failure); if (!refusal) throw failure; refusals.push(refusal); }
-      if (state.collector && ctx.platform === 'win32') refusals.push(...managedCollectorRefusals(ctx, deps, state));
+      if (state.collector && supportsCollector(ctx)) refusals.push(...managedCollectorRefusals(ctx, deps, state));
     }
   } else {
     // As init: the Claude directory's plugin and, unless --no-collector, the first collector install.
@@ -1402,8 +1414,8 @@ export async function check(ctx, deps) {
         refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version) + ') that no installation recorded; init would refuse to replace it.' });
       }
       if (!ctx.flags['no-collector']) {
-        if (ctx.platform !== 'win32') {
-          refusals.push({ component: 'collector', reason: 'collector-unsupported-platform', message: 'The collector service is installed on Windows only; pass --no-collector to check a plugin-only installation.' });
+        if (!supportsCollector(ctx)) {
+          refusals.push({ component: 'collector', reason: 'collector-unsupported-platform', message: 'The collector service is managed on Windows and WSL; pass --no-collector to check a plugin-only installation.' });
         } else {
           // Under the test guard the default task names and port are refused, not inspected: without --task-name or
           // --port those two checks are skipped (and reported), the other checks still run.
@@ -1471,7 +1483,7 @@ export async function status(ctx, deps) {
   leftoverWarnings(result, state.config_home);
   let exit = EXIT.OK;
   if (state.collector) {
-    if (ctx.platform !== 'win32') {
+    if (!supportsCollector(ctx)) {
       result.components.collector = { ...collectorComponent(state, 'unsupported', null), healthy: null };
     } else {
       const { report, installed } = await collectorReport(ctx, deps, state);
@@ -1539,8 +1551,8 @@ export async function service(ctx, deps) {
   const result = newResult(ctx, 'service');
   const action = ctx.args[0];
   if (!['start', 'stop', 'status'].includes(action) || ctx.args.length > 1) fail('usage', 'Use kordrun service start|stop|status.');
-  if (ctx.platform !== 'win32') {
-    return refuse(result, [{ component: 'collector', reason: 'collector-unsupported-platform', message: 'The collector service is managed on Windows only (Linux service installation is roadmap step 9).' }], EXIT.UNSUPPORTED);
+  if (!supportsCollector(ctx)) {
+    return refuse(result, [{ component: 'collector', reason: 'collector-unsupported-platform', message: 'The collector service is managed on Windows and WSL.' }], EXIT.UNSUPPORTED);
   }
   const home = readOnlyHome(ctx);
   const state = installedState(home);
