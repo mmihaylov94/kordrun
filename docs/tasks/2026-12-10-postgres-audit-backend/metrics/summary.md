@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-10T13:38:03.265Z. Report: 3c297e22-50b7-47c8-98b2-67e9365ec9de. **Provisional.**
+Generated: 2026-12-10T13:46:52.327Z. Report: f165a033-0768-4764-b7ca-5e873487fbf2. **Provisional.**
 
-Observed API requests: 889. Total tokens with all fields present: 171871973.
+Observed API requests: 900. Total tokens with all fields present: 174659475.
 
-Observed event span: 16288392 ms. API-request time: 8857142 ms. These are not summed agent/task wall time.
+Observed event span: 16819457 ms. API-request time: 8932988 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -16,13 +16,13 @@ Observed event span: 16288392 ms. API-request time: 8857142 ms. These are not su
 | docs/tasks/2026-12-10-postgres-audit-backend / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 106 | 222 | 58055 | 23011777 | 1222577 | stopped | unavailable |
 | docs/tasks/2026-12-10-postgres-audit-backend / kordrun:docs-updater | claude-sonnet-5-5 | medium | 315135 | 24 | 52 | 50668 | 2404871 | 476325 | stopped | agent:custom |
 | docs/tasks/2026-12-10-postgres-audit-backend / compaction | claude-opus-5-5 | high | unavailable | 1 | 2200 | 10138 | 364936 | 401 | request_observations | compact |
-| docs/tasks/2026-12-10-postgres-audit-backend / coordinator | claude-opus-5-5 | high | unavailable | 261 | 598 | 172949 | 51947814 | 538498 | request_observations | sdk |
+| docs/tasks/2026-12-10-postgres-audit-backend / coordinator | claude-opus-5-5 | high | unavailable | 271 | 620 | 177926 | 54468875 | 547740 | request_observations | sdk |
 | docs/tasks/2026-12-10-postgres-audit-backend / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 4499 | 60 | 0 | 0 | request_observations | generate_session_title |
-| docs/tasks/2026-12-10-postgres-audit-backend / unattributed | claude-opus-5-5 | high | unavailable | 12 | 6072 | 80 | 2236870 | 1703 | request_observations | prompt_suggestion |
+| docs/tasks/2026-12-10-postgres-audit-backend / unattributed | claude-opus-5-5 | high | unavailable | 13 | 6578 | 91 | 2488511 | 1745 | request_observations | prompt_suggestion |
 
 ## Unidentified lifecycle observations
 
-15 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
+16 stop-only rows have no role, start, completed-call evidence or captured API requests. They do not establish additional dispatched workers. Token usage and active duration are unavailable, not zero. The original agent rows remain in JSON/CSV; agent_rows is an observation count, not a workflow worker count.
 
 | Task | Session | Observed agent ID | Last observed | Tokens / active duration |
 | --- | --- | --- | --- | --- |
@@ -30,6 +30,7 @@ Observed event span: 16288392 ms. API-request time: 8857142 ms. These are not su
 | docs/tasks/2026-12-10-postgres-audit-backend | 3fb06192-fbbf-4cff-b1ca-340a9d26bfc3 | a0a6a93cbf3de7b0b | 2026-12-10T12:04:28.124Z | unavailable |
 | docs/tasks/2026-12-10-postgres-audit-backend | 3fb06192-fbbf-4cff-b1ca-340a9d26bfc3 | a10db1cb87972886f | 2026-12-10T13:37:07.108Z | unavailable |
 | docs/tasks/2026-12-10-postgres-audit-backend | 3fb06192-fbbf-4cff-b1ca-340a9d26bfc3 | a52037326f3d16559 | 2026-12-10T12:09:50.479Z | unavailable |
+| docs/tasks/2026-12-10-postgres-audit-backend | 3fb06192-fbbf-4cff-b1ca-340a9d26bfc3 | a59930a4a4229911e | 2026-12-10T13:38:40.597Z | unavailable |
 | docs/tasks/2026-12-10-postgres-audit-backend | 3fb06192-fbbf-4cff-b1ca-340a9d26bfc3 | a843201aff9a988db | 2026-12-10T12:28:45.952Z | unavailable |
 | docs/tasks/2026-12-10-postgres-audit-backend | 3fb06192-fbbf-4cff-b1ca-340a9d26bfc3 | a8a311d41b242f722 | 2026-12-10T12:15:40.973Z | unavailable |
 | docs/tasks/2026-12-10-postgres-audit-backend | 3fb06192-fbbf-4cff-b1ca-340a9d26bfc3 | a8c1bd1551e1cc8ae | 2026-12-10T12:01:50.537Z | unavailable |
@@ -58,6 +59,8 @@ Missing token fields remain unavailable; known fields can be partial subtotals. 
 - a11c4649bd42adf78: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a52037326f3d16559: No per-request token telemetry captured; token values are unavailable.
 - a52037326f3d16559: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
+- a59930a4a4229911e: No per-request token telemetry captured; token values are unavailable.
+- a59930a4a4229911e: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a76a8f0178b46b03e: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.
 - a843201aff9a988db: No per-request token telemetry captured; token values are unavailable.
 - a843201aff9a988db: Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed.

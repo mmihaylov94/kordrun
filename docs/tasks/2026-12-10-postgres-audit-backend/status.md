@@ -1,21 +1,28 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-10T13:37:58.823Z.
+Recorded through: 2026-12-10T13:46:48.590Z.
 
-Stage: deliver
+Stage: Delivery observed: published
 
-Next: Commit, push, wait for CI.
+Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
 
 Route: task full (escalation; triggers: risk-audit, risk-security, risk-public-interface, risk-config-contract, scope-breadth; reason: The request changes audit storage, adds authenticated service credentials and project boundaries, new public interfaces and an opt-in configuration, across several implementer slices.), record 2: [decisions/001-route-escalation.md](decisions/001-route-escalation.md); escalated from lightweight (default, record 1).
 
 Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
 
-The Windows CI hang is fixed in the test harness, and review minors m1 and m2 are applied (decisions/010). All four real-PostgreSQL files pass on Windows and Linux at S6 (evidence/013). Outcome 002 corrects outcome 001.
+Evidence: [evidence/015-publication.md](evidence/015-publication.md)
+
+PR: https://github.com/mmihaylov94/kordrun/pull/19
+Observed head: 41692610d3dcfb89a5f3a842ed2bc389b1864b9f
 
 Recorded open items:
-- Commit and push S6
-- Hosted CI (two required checks)
+- Hosted checks on the audit closure head, then ci wait --once and marking PR #19 ready
+- Owner review of PR #19 (never merged automatically)
+- Pilot: apply migrations to kordrun, issue credentials, start the service, opt in Dayflow and a second project (roadmap step 10)
+- Live acceptance of slash commands and permission prompts with central storage; WSL2-to-Windows service networking
+- Historical import, reconciliation and backup (step 13)
+- Preserve the post-closure-head CI evidence and records in a later task
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |

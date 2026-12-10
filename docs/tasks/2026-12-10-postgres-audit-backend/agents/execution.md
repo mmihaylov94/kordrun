@@ -92,5 +92,8 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-10T13:37:01.163Z | result | D029 | completed · batch B052 1/1 [records/000085.json](../records/000085.json) · [agents/029-reviewer-pgctl-result.md](../agents/029-reviewer-pgctl-result.md) |
 | 2026-12-10T13:37:58.823Z | checkpoint | — | deliver · batch B053 1/2 [records/000086.json](../records/000086.json) |
 | 2026-12-10T13:37:58.823Z | outcome | — | task / completed · batch B053 2/2 [records/000087.json](../records/000087.json) · [outcomes/002.md](../outcomes/002.md) |
+| 2026-12-10T13:38:26.186Z | progress | — | deliver / wait ci start 41692610d3dcfb89a5f3a842ed2bc389b1864b9f · batch B054 1/1 [records/000088.json](../records/000088.json) |
+| 2026-12-10T13:46:48.590Z | progress | — | deliver / wait ci end 41692610d3dcfb89a5f3a842ed2bc389b1864b9f · batch B055 1/2 [records/000089.json](../records/000089.json) |
+| 2026-12-10T13:46:48.590Z | delivery | — | published · batch B055 2/2 [records/000090.json](../records/000090.json) · [evidence/015-publication.md](../evidence/015-publication.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

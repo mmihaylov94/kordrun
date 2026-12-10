@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-10T13:38:03.265Z",
+  "generated_at": "2026-12-10T13:46:52.327Z",
   "is_provisional": true,
   "scope": {
     "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -11,32 +11,32 @@
   },
   "coverage": {
     "bound_sessions": 1,
-    "event_records": 967,
+    "event_records": 979,
     "unbound_event_records_excluded": 0,
     "identical_event_records_discarded": 0,
     "preserved_sessions": 0
   },
   "summary": {
-    "agent_rows": 22,
-    "unidentified_lifecycle_rows": 15,
+    "agent_rows": 23,
+    "unidentified_lifecycle_rows": 16,
     "coordinator_rows": 1,
     "other_rows": 3,
-    "api_request_count": 889,
+    "api_request_count": 900,
     "tokens": {
-      "input_tokens": 21844,
-      "output_tokens": 915257,
-      "cache_read_tokens": 165460993,
-      "cache_creation_tokens": 5473879
+      "input_tokens": 22372,
+      "output_tokens": 920245,
+      "cache_read_tokens": 168233695,
+      "cache_creation_tokens": 5483163
     },
     "token_field_coverage": {
-      "input_tokens": 889,
-      "output_tokens": 889,
-      "cache_read_tokens": 889,
-      "cache_creation_tokens": 889
+      "input_tokens": 900,
+      "output_tokens": 900,
+      "cache_read_tokens": 900,
+      "cache_creation_tokens": 900
     },
-    "total_tokens": 171871973,
-    "observed_event_span_ms": 16288392,
-    "api_duration_ms": 8857142,
+    "total_tokens": 174659475,
+    "observed_event_span_ms": 16819457,
+    "api_duration_ms": 8932988,
     "duplicate_requests_discarded": 0,
     "conflicting_request_duplicates": 0,
     "requests_without_identity": 0
@@ -100,8 +100,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -161,8 +161,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -215,8 +215,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -276,8 +276,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -330,8 +330,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -393,8 +393,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -447,8 +447,62 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
+      "session_id": "3fb06192-fbbf-4cff-b1ca-340a9d26bfc3",
+      "agent_id": "a59930a4a4229911e",
+      "scope": "agent",
+      "query_source": null,
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [],
+      "observed_request_efforts": [],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-10T13:38:40.597Z",
+      "last_observed_at": "2026-12-10T13:38:40.597Z",
+      "observed_span_ms": null,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 0,
+      "api_duration_ms": null,
+      "tokens": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "cache_read_tokens": null,
+        "cache_creation_tokens": null
+      },
+      "token_field_coverage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0
+      },
+      "total_tokens": null,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "unavailable",
+      "warnings": [
+        "No per-request token telemetry captured; token values are unavailable.",
+        "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
+      ],
+      "observation_kind": "unidentified_lifecycle",
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -510,8 +564,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -564,8 +618,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -618,8 +672,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -672,8 +726,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -726,8 +780,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -789,8 +843,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -843,8 +897,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -906,8 +960,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -967,8 +1021,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "agent",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1021,8 +1075,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1075,8 +1129,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1129,8 +1183,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1183,8 +1237,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1237,8 +1291,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1291,8 +1345,8 @@
         "Lifecycle timing is incomplete or ambiguous; no complete active-duration total is claimed."
       ],
       "observation_kind": "unidentified_lifecycle",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1344,8 +1398,8 @@
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "compaction",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1369,36 +1423,36 @@
       "activations": 0,
       "completed_activations": 0,
       "first_observed_at": "2026-12-10T09:06:38.244Z",
-      "last_observed_at": "2026-12-10T13:37:56.984Z",
-      "observed_span_ms": 16278740,
+      "last_observed_at": "2026-12-10T13:46:48.049Z",
+      "observed_span_ms": 16809805,
       "active_duration_ms": null,
       "observed_closed_interval_ms": null,
       "reported_completed_calls": 0,
       "reported_run_duration_ms": null,
       "reported_tool_count": null,
-      "api_request_count": 261,
-      "api_duration_ms": 2087514,
+      "api_request_count": 271,
+      "api_duration_ms": 2160538,
       "tokens": {
-        "input_tokens": 598,
-        "output_tokens": 172949,
-        "cache_read_tokens": 51947814,
-        "cache_creation_tokens": 538498
+        "input_tokens": 620,
+        "output_tokens": 177926,
+        "cache_read_tokens": 54468875,
+        "cache_creation_tokens": 547740
       },
       "token_field_coverage": {
-        "input_tokens": 261,
-        "output_tokens": 261,
-        "cache_read_tokens": 261,
-        "cache_creation_tokens": 261
+        "input_tokens": 271,
+        "output_tokens": 271,
+        "cache_read_tokens": 271,
+        "cache_creation_tokens": 271
       },
-      "total_tokens": 52659859,
+      "total_tokens": 55195161,
       "duplicate_requests_discarded": 0,
       "conflicting_request_duplicates": 0,
       "requests_without_identity": 0,
       "coverage": "observed_requests_only",
       "warnings": [],
       "observation_kind": "coordinator",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1452,8 +1506,8 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     },
     {
       "task_path": "docs/tasks/2026-12-10-postgres-audit-backend",
@@ -1477,28 +1531,28 @@
       "activations": 0,
       "completed_activations": 0,
       "first_observed_at": "2026-12-10T12:01:50.315Z",
-      "last_observed_at": "2026-12-10T13:37:06.741Z",
-      "observed_span_ms": 5716426,
+      "last_observed_at": "2026-12-10T13:38:40.315Z",
+      "observed_span_ms": 5810000,
       "active_duration_ms": null,
       "observed_closed_interval_ms": null,
       "reported_completed_calls": 0,
       "reported_run_duration_ms": null,
       "reported_tool_count": null,
-      "api_request_count": 12,
-      "api_duration_ms": 31009,
+      "api_request_count": 13,
+      "api_duration_ms": 33831,
       "tokens": {
-        "input_tokens": 6072,
-        "output_tokens": 80,
-        "cache_read_tokens": 2236870,
-        "cache_creation_tokens": 1703
+        "input_tokens": 6578,
+        "output_tokens": 91,
+        "cache_read_tokens": 2488511,
+        "cache_creation_tokens": 1745
       },
       "token_field_coverage": {
-        "input_tokens": 12,
-        "output_tokens": 12,
-        "cache_read_tokens": 12,
-        "cache_creation_tokens": 12
+        "input_tokens": 13,
+        "output_tokens": 13,
+        "cache_read_tokens": 13,
+        "cache_creation_tokens": 13
       },
-      "total_tokens": 2244725,
+      "total_tokens": 2496925,
       "duplicate_requests_discarded": 0,
       "conflicting_request_duplicates": 0,
       "requests_without_identity": 0,
@@ -1507,17 +1561,17 @@
         "No agent ID or recognized coordinator source; usage is not assigned by timing."
       ],
       "observation_kind": "unattributed",
-      "source_generated_at": "2026-12-10T13:38:03.265Z",
-      "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de"
+      "source_generated_at": "2026-12-10T13:46:52.327Z",
+      "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2"
     }
   ],
-  "report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de",
+  "report_id": "f165a033-0768-4764-b7ca-5e873487fbf2",
   "provenance": {
     "sessions": [
       {
         "session_id": "3fb06192-fbbf-4cff-b1ca-340a9d26bfc3",
-        "source_generated_at": "2026-12-10T13:38:03.265Z",
-        "source_report_id": "3c297e22-50b7-47c8-98b2-67e9365ec9de",
+        "source_generated_at": "2026-12-10T13:46:52.327Z",
+        "source_report_id": "f165a033-0768-4764-b7ca-5e873487fbf2",
         "source_event_ids": [
           "00d59108-26af-4dcb-b47e-2e26115c0ad8",
           "010c5974-7bec-43b9-b92a-038f116db991",
@@ -1694,6 +1748,7 @@
           "2c944601-6694-403f-a9fb-6f6a4d875276",
           "2d3f5078-f62f-460a-ab4f-9582962b0956",
           "2d9b1778-54e8-467e-900e-59590d0fb506",
+          "2dc254c4-133c-480d-8f93-394c70cd716b",
           "2e086092-7f40-48b0-84a7-ef240f0f210f",
           "2e0faf48-6769-4f69-b802-278cf14e60d3",
           "2e77374f-da32-4cdc-a2d7-1e60a5ac1330",
@@ -1772,6 +1827,7 @@
           "3cff7379-a1bc-4d3d-8ca5-e89bac6e25a0",
           "3d1a3cbb-5cff-4a86-80f3-ef371298d9c2",
           "3d353bc0-08aa-43d6-8588-a2fb1b6d67e1",
+          "3d4c4857-6a97-42f8-90d4-ed50739eada8",
           "3d5cd614-1102-4297-a7bb-2077880d2fdd",
           "3da5cb09-ee21-43b1-aca5-ab38eeb06fe1",
           "3dcdf4bb-a929-4cfc-a75b-44c1ce68d6d1",
@@ -1887,6 +1943,7 @@
           "580cf0c3-ca14-41dd-a56b-9e8fa3533d3f",
           "587b4925-b5d9-4713-b847-ff041848906a",
           "589916d8-5998-447b-bff0-7b63b68f569e",
+          "58a00d5d-94ba-4d1c-a0a3-c35d478e1af2",
           "58c95c18-2e63-466c-b23f-76fdd6c4be54",
           "58d575e3-deb9-4c46-b22d-2dbe77b7e9ab",
           "59001e9c-1bfd-4359-b62c-c49cd3617882",
@@ -1926,10 +1983,12 @@
           "64d8ac81-e5cc-42be-927e-b8f9852054b6",
           "64f1febf-143d-4d5a-a8f3-0e2e0b0e1700",
           "652e9715-02b5-491a-a820-fd271ac65698",
+          "65baf18f-a490-4be5-aa90-23e5e4c7a5a7",
           "65cc270a-650b-44fd-aa1a-05024b1ce687",
           "66a05f8b-8b7a-4374-a1da-350fb5b3b111",
           "671a9ae0-1ac1-4f3e-9ee3-1915dcdb06ae",
           "679c6567-e705-41b5-b06f-3f3d71d390a0",
+          "67aa13e6-97bb-4102-93d9-a6976f639f00",
           "67b5694a-9911-4b95-bfa1-c6cd76601e78",
           "68adeb2c-b3a5-4928-a37b-6df0783c8c82",
           "68c323a1-9049-4d3d-8fe5-bc2b48cde6a0",
@@ -2043,6 +2102,7 @@
           "83cfc0ce-96b4-43fb-b46e-ab28fe5e2089",
           "83ff8aa8-8bdf-481f-b3a4-47adac77ee77",
           "851d94a4-897c-4df4-b237-4b43084cecad",
+          "857f3dbf-3df2-4fb6-9d57-4817916194f4",
           "85875687-af62-47cb-bba9-51f68c07473f",
           "85f335d1-86b5-4a2a-b7dc-2774cdb62744",
           "86794c8f-8ff5-441a-9f24-03dc43ae3884",
@@ -2072,7 +2132,9 @@
           "8d73f948-ca69-4403-a79e-0ebab0bec81e",
           "8db45ffd-3372-4493-bdbf-36ee87852e35",
           "8dc87228-28ff-4db4-89bc-4200b3a8d8dd",
+          "8def4609-f9c7-4b71-809b-329a070f5002",
           "8df7b82f-46a5-4f29-828e-df363470dd6c",
+          "8e351a39-4beb-42c8-8c69-e0617111767f",
           "8e61b2e2-819b-4c57-976c-a1b4216fbdff",
           "8e7605bd-67f6-496c-b60a-e468a6262142",
           "8f22f404-1784-4ae0-b6a5-1e24a75157a7",
@@ -2235,10 +2297,12 @@
           "bb8675f6-7354-4d2c-abbf-cb51d6875ef4",
           "bbc6da80-fb62-4cd0-9239-de43ec6ce691",
           "bbfe91bd-684e-441a-9e8a-9d24c07314be",
+          "bc86d8f6-1008-4868-b804-c31d433606a0",
           "bcacaf1c-0a29-464f-973c-2ad60977f2b5",
           "bcd953fa-b5da-4662-b943-3629aa408f52",
           "bd49bced-da1d-4616-a9ca-b3dbc3de5939",
           "bd63012e-3d04-4528-a48c-43ccce114ce2",
+          "bddb3952-33d5-4135-8d63-3d3d277dbea2",
           "be99581f-322e-45e6-88ae-a37203ba447d",
           "bee76206-03e9-488a-9e9a-f9f5f924e04d",
           "beedf1e0-0706-45d7-9c5d-77ecab2cf61d",
@@ -2331,6 +2395,7 @@
           "d253b303-1574-4e09-aa12-f3c31136f75f",
           "d25c9b69-ed86-4007-a949-3d879f0b74fa",
           "d264c051-c133-4ead-ac04-23f1110185e0",
+          "d2adf02d-070c-472f-a9f3-772f977c272d",
           "d2e41d85-de0e-4a6e-8486-5e05143ca9f4",
           "d32ef0c9-a306-4694-8341-1421fb81fa54",
           "d4159cf6-56e4-4749-81e9-fefa0f0cc601",
@@ -2432,6 +2497,7 @@
           "f084ebe8-a413-4101-bbd6-a867431c6c45",
           "f0b28879-3183-4a1a-b895-37330da0cd37",
           "f1788fbe-5e1c-4763-84ee-534865c56adf",
+          "f17fe84a-2de2-4049-a675-c62dfd8010a4",
           "f1942627-ba74-47be-8c3c-233725b63864",
           "f1bfc3f0-ed38-4d60-ba67-466a0c099f0c",
           "f2014457-138d-4605-b106-795268c08b64",
@@ -2488,7 +2554,7 @@
           "ffd5bf7d-5716-431e-bc63-479e59757a1d"
         ],
         "first_observed_at": "2026-12-10T09:06:28.592Z",
-        "last_observed_at": "2026-12-10T13:37:56.984Z"
+        "last_observed_at": "2026-12-10T13:46:48.049Z"
       }
     ],
     "preserved_session_ids": []
