@@ -858,12 +858,16 @@ function scrubRoot(root, message) {
   return value;
 }
 
-export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir } = {}) {
+/**
+ * taskRoot is the task-file root (task-files.mjs): the repository (default) or a central audit tree. Telemetry sources come from
+ * the repository's stores (collectSources) unless the runtime supplies them (`sources`, a central task's bound sessions).
+ */
+export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir, taskRoot = root, sources: supplied } = {}) {
   if (followUp && all) throw new Error('Follow-up export needs one task, not --all.');
   if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
   if (!all) {
     requireTask(taskPath, tasksRoot);
-    const taskDirectory = directoryWithin(root, taskPath);
+    const taskDirectory = directoryWithin(taskRoot, taskPath);
     const taskFile = join(taskDirectory, 'task.json');
     if (!existsSync(taskFile) || !lstatSync(taskFile).isFile() || lstatSync(taskFile).isSymbolicLink()) {
       throw new Error('Task record is missing or is not a regular file.');
@@ -871,10 +875,10 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     JSON.parse(readFileSync(taskFile, 'utf8'));
   }
   const store = storeDir ?? projectStoreDir(root).dir;
-  const sources = collectSources(root, { dataDir, storeDir: store });
+  const sources = supplied ?? collectSources(root, { dataDir, storeDir: store });
   let { events, bindings } = sources;
   const { excluded } = sources;
-  const round = followUp ? readFollowUp(root, taskPath, followUp, { tasksRoot }) : null;
+  const round = followUp ? readFollowUp(taskRoot, taskPath, followUp, { tasksRoot }) : null;
   const window = round ? followUpWindow(events, round, now) : null;
   if (window) {
     events = window.events;
@@ -890,7 +894,7 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     delete report.report_id;
     report.report_id = createHash('sha256').update(JSON.stringify(report)).digest('hex').slice(0, 20);
   }
-  const output = directoryWithin(root, all ? store + '/reports' : taskPath + (followUp ? '/follow-ups/' + followUp : '') + '/metrics', true);
+  const output = all ? directoryWithin(root, store + '/reports', true) : directoryWithin(taskRoot, taskPath + (followUp ? '/follow-ups/' + followUp : '') + '/metrics', true);
   if (!all) {
     const priorFile = join(output, 'agents.json');
     const previous = existsSync(priorFile) ? readSnapshot(priorFile) : null;
@@ -912,7 +916,7 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
   if (!all) {
     // Regenerated from the current verified records on each export; never merged from a saved snapshot.
     let records = null;
-    try { records = readTaskRecords(root, taskPath, { tasksRoot }); } catch (error) {
+    try { records = readTaskRecords(taskRoot, taskPath, { tasksRoot }); } catch (error) {
       if (followUp) throw error;
       report.notes.push('dispatch profiles unavailable: task records failed verification (' + scrubRoot(root, error.message) +
         '); run record --render to investigate');
@@ -1049,18 +1053,18 @@ export function aggregateSaved(snapshots, { now = new Date() } = {}) {
   return result;
 }
 
-export function exportSaved(root, { now, tasksRoot, storeDir } = {}) {
+export function exportSaved(root, { now, tasksRoot, storeDir, taskRoot = root } = {}) {
   const base = tasksRootOf(tasksRoot);
-  const tasksDirectory = directoryWithin(root, base);
+  const tasksDirectory = directoryWithin(taskRoot, base);
   const snapshots = [];
   for (const entry of readdirSync(tasksDirectory, { withFileTypes: true })) {
     const taskPath = base + '/' + entry.name;
     if (!safeTask(taskPath)) continue;
     if (entry.isSymbolicLink()) throw new Error('Saved task directories must not be links.');
     if (!entry.isDirectory()) continue;
-    const taskDirectory = directoryWithin(root, taskPath);
+    const taskDirectory = directoryWithin(taskRoot, taskPath);
     if (!existsSync(join(taskDirectory, 'metrics'))) continue;
-    const metrics = directoryWithin(root, taskPath + '/metrics');
+    const metrics = directoryWithin(taskRoot, taskPath + '/metrics');
     const file = join(metrics, 'agents.json');
     if (!existsSync(file)) continue;
     const info = lstatSync(file);
@@ -1077,7 +1081,7 @@ export function exportSaved(root, { now, tasksRoot, storeDir } = {}) {
   return { report, output };
 }
 
-export function main(argv = process.argv.slice(2), root = resolve(dirname(fileURLToPath(import.meta.url)), '../..'), { tasksRoot } = {}) {
+export function main(argv = process.argv.slice(2), root = resolve(dirname(fileURLToPath(import.meta.url)), '../..'), { tasksRoot, taskRoot = root, sources } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     all: { type: 'boolean' }, saved: { type: 'boolean' }, 'follow-up': { type: 'string' }, help: { type: 'boolean' },
   } });
@@ -1091,8 +1095,8 @@ export function main(argv = process.argv.slice(2), root = resolve(dirname(fileUR
   // User store through machine-local resolution (agent-audit userStoreDir): coded conflicts, a split store and
   // invalid machine-local input stop the export; under the test guard only an explicit override counts.
   const dataDir = values.saved ? undefined : userStoreDir(process.env) ?? undefined;
-  const { report, output, preserved } = values.saved ? exportSaved(root, { tasksRoot })
-    : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'], tasksRoot });
+  const { report, output, preserved } = values.saved ? exportSaved(root, { tasksRoot, taskRoot })
+    : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'], tasksRoot, taskRoot, ...(sources ? { sources } : {}) });
   if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');
   console.log('Audit snapshot: ' + output + '\nObserved API requests: ' + report.summary.api_request_count +
     '\nCapture: provisional; inspect coverage and warnings.');

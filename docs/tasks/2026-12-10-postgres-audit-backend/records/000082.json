@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 82,
+  "recorded_at": "2026-12-10T13:30:49.790Z",
+  "event": {
+    "type": "progress",
+    "phase": "deliver",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "ci",
+      "action": "end",
+      "ref": "60ab4b225b8e721685f14744eaf6882a0d6f9391",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "CI wait ended: ci-failed (Windows shards 2-4 cancelled at 15 minutes)."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B050",
+    "index": 1,
+    "count": 2,
+    "sha256": "ffa8916ccc56c8ea856ecdbf59017742295c5b60a5867bddfa134cbde2f6adfc"
+  }
+}

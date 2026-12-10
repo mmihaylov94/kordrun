@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 78,
+  "recorded_at": "2026-12-10T13:08:01.523Z",
+  "event": {
+    "type": "progress",
+    "phase": "verify",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "command",
+      "action": "end",
+      "ref": "check-windows-s3",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "Windows full check at S3 finished: only the failure that also fails on main."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B047",
+    "index": 1,
+    "count": 2,
+    "sha256": "d6c34ff831d66b3ec33823c0b17185ae9dbd4f2e6d6d17c15d54c7e9b4df72f6"
+  }
+}

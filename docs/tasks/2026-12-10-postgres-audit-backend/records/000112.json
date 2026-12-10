@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 112,
+  "recorded_at": "2026-12-10T14:39:05.135Z",
+  "event": {
+    "type": "progress",
+    "phase": "verify",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "command",
+      "action": "start",
+      "ref": "f001-scoped-route",
+      "expected_minutes": 20,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "F001 scoped route"
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B063",
+    "index": 3,
+    "count": 3,
+    "sha256": "80860642f3db24cdf9663a1d548b83b2fd9f53cffaa0b19ecb2f846b3cb2d198"
+  }
+}

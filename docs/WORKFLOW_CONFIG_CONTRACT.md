@@ -434,3 +434,22 @@ Loader rules (document only, load-time errors in the section 8 format): `special
 Effective resolution: `effective.agents.specialists` is `[{agent, roles, tags, description}]` (description null when absent), the declared values only, with no hash; it is present only when declared, so version 2 resolutions without specialists stay byte-identical. `config-resolution` records are otherwise unchanged.
 
 A specialist fills an existing slot of its logical role: the logical role's resolved profile (model, effort) is sent as today and the specialist's own `maxTurns` must be within the role's `max_turns` cap, otherwise the specialist is blocked and the built-in agent is used. Route limits, concurrency caps and reviewer independence are those of the logical role. Routing, record fields and views: [plugin/docs/WORKFLOW.md](../plugin/docs/WORKFLOW.md) (Project skills and specialist agents) and [plugin/docs/AUDIT.md](../plugin/docs/AUDIT.md). Operating guidance: [USER_WORKFLOWS.md](USER_WORKFLOWS.md#project-skills-and-specialist-agents).
+
+## 18. Schema version 3: audit storage
+
+Delivered by task `2026-12-10-postgres-audit-backend`; fixture-tested and real-PostgreSQL-tested locally, without live acceptance. Version 3 is version 2 plus an optional `audit` object, defined by `workflow-config/project-config.v3.schema.json`; versions 1 and 2 keep their schemas and are unchanged.
+
+    "audit": { "storage": "central", "summary": true }
+
+- `storage`: `repository` (default) keeps today's task folders under `tasks.root`; `central` keeps the detailed task audit in the machine-local sync store and uploads it to the central audit service ([AUDIT_BACKEND.md](AUDIT_BACKEND.md)).
+- `summary`: boolean, default `false`; writes one `<tasks.root>/<task-id>.md` per task (central storage only).
+- Unknown keys inside `audit` are errors. The runtime treats a project as opted in only when the committed file declares `schema_version` 3 and `audit.storage` `central`.
+
+## 19. Central audit settings (`audit-central.json`)
+
+A machine-local user file, separate from the machine-local file of section 5 (`machine.json` is unchanged) and not part of any project layer. Resolved by `tools/workflow/audit-central-config.mjs`.
+
+- Location: `KORDRUN_AUDIT_CENTRAL_FILE` (absolute), otherwise `%APPDATA%\Kordrun\audit-central.json` or `$XDG_CONFIG_HOME/kordrun/audit-central.json` (default `~/.config/kordrun/`). Under `KORDRUN_REQUIRE_OVERRIDES` or `DAYFLOW_REQUIRE_OVERRIDES` the default location is ignored.
+- Rules: strict UTF-8 JSON without duplicate keys, at most 64 KiB, a regular file (not a link) outside every Git repository, `schema_version` 1; unknown keys and `null` are errors (`ERR_KORDRUN_AUDIT_CENTRAL_INVALID`; diagnostics name keys and labels, never values). An absent file is not an error.
+- Keys (all optional): `sync_dir`, `credential_dir`, `service_url` (http or https, no credentials, query or fragment; the runtime accepts `http` only for loopback hosts), `ca_file`; `service` (`listen_host`, `listen_port`, `tls_cert_file`, `tls_key_file`); `database` (`host`, `port`, `name`, `schema`, `sslmode` of `verify-full`, `require` or `disable`, `ca_file`, `app_user`, `app_password_file`, `migrator_user`, `migrator_password_file`). Paths are absolute native paths. Passwords are never inline; password and credential files follow the rules in [AUDIT_BACKEND.md](AUDIT_BACKEND.md#central-settings-file-audit-centraljson) (regular file, at most 4 KiB, outside every repository, mode 0600 on POSIX).
+- Precedence: `sync_dir` is `KORDRUN_AUDIT_SYNC_HOME`, then the file, then the default; `credential_dir` is the file, then the default; `database.schema`, `service.listen_host` and `service.listen_port` accept a flag, then the file, then the default (`kordrun_audit`, a loopback address, 4330; `database.port` 5432, `sslmode` `verify-full`). Under the test guard path defaults do not apply.

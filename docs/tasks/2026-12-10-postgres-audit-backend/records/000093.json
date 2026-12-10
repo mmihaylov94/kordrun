@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "sequence": 93,
+  "recorded_at": "2026-12-10T13:56:17.004Z",
+  "event": {
+    "type": "delivery",
+    "state": "published",
+    "evidence_path": "evidence/016-publication-closure.md",
+    "head_sha": "70bd01e333083e84e0c01774162d7f7b7d678f95",
+    "pr_url": "https://github.com/mmihaylov94/kordrun/pull/19",
+    "open_items": [
+      "Readiness check (ci wait --once) and gh pr ready",
+      "Owner review of PR #19 (never merged automatically)",
+      "Pilot (roadmap step 10)",
+      "Preserve the post-closure-head evidence and records in a later task"
+    ]
+  },
+  "evidence": {
+    "path": "evidence/016-publication-closure.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "630283cfa5c07ffc49dcae16eeaa6e54256a4498a5a1c42f5e7c5e9e9edcc8c0"
+  },
+  "batch": {
+    "id": "B057",
+    "index": 2,
+    "count": 3,
+    "sha256": "a5142b6f68a3a102b9408e7f4ec9d7cdfef6edd2282b6e80be7bac5fe2c2db1e"
+  }
+}

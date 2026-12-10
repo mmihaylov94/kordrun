@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 16,
+  "recorded_at": "2026-12-10T09:39:23.013Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D005",
+    "outcome": "completed",
+    "result_path": "agents/005-planner-revision-result.md",
+    "runtime_id": "a0b72f7cb8cd70937"
+  },
+  "evidence": {
+    "path": "agents/005-planner-revision-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "05a5bb3888128f94a25b2d1747536479565b7890eed3c4c9d337b635c6dc153e"
+  },
+  "batch": {
+    "id": "B010",
+    "index": 1,
+    "count": 1,
+    "sha256": "5d1401e6f65bd0bc2aa43d3cde9ddcfd49ce0fb7e1b08da65fe8e470115a5872"
+  }
+}

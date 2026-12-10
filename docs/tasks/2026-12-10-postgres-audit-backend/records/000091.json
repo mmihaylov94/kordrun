@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 91,
+  "recorded_at": "2026-12-10T13:47:11.637Z",
+  "event": {
+    "type": "progress",
+    "phase": "deliver",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "ci",
+      "action": "start",
+      "ref": "70bd01e333083e84e0c01774162d7f7b7d678f95",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "Waiting for hosted CI on the audit closure head."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B056",
+    "index": 1,
+    "count": 1,
+    "sha256": "a347dde138dc9ac6025e065ee3581f005c8f540be1964075f082481642341bc0"
+  }
+}

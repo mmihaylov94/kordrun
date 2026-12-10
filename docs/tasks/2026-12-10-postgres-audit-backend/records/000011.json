@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 11,
+  "recorded_at": "2026-12-10T09:31:39.592Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D003",
+    "outcome": "partial",
+    "result_path": "agents/003-critic-result-partial.md",
+    "runtime_id": "a93669e5b5507b19b"
+  },
+  "evidence": {
+    "path": "agents/003-critic-result-partial.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "90c7deb22379e485c2a7bc92f68567fadc39ca03d836ae1d4dc93107bd270042"
+  },
+  "batch": {
+    "id": "B006",
+    "index": 1,
+    "count": 1,
+    "sha256": "f5fe8969dfd56a042a7d0b91c2c974e705ff7999bd5bac8c6bc72bb529f9c6d8"
+  }
+}

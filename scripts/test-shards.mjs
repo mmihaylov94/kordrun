@@ -29,6 +29,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RESULT_KIND = 'kordrun-test-shard-result';
 
+// Real-PostgreSQL files: they need `npm ci --prefix service` and PostgreSQL binaries, which the Windows workflow installs
+// and locates on shards 2-4 only. `check` fails when one of them is assigned to shard 1.
+export const SERVICE_FILES = Object.freeze(new Set(['tests/audit-schema.test.mjs', 'tests/audit-service.test.mjs',
+  'tests/audit-e2e-feature.test.mjs', 'tests/audit-e2e-bug.test.mjs']));
+
 // [file, weight in seconds]; `estimated` marks a weight that was not measured.
 export const SHARDS = Object.freeze([
   { id: 1, validate: false, packaging: false, files: [
@@ -37,6 +42,8 @@ export const SHARDS = Object.freeze([
     ['tests/collector-version.test.mjs', 2.4], ['tests/collector-upgrade.test.mjs', 32.2], ['tests/kordrun-repair.test.mjs', 120, 'estimated'],
     ['tests/kordrun-stall.test.mjs', 12.3], ['tests/progress-classifier.test.mjs', 0.1], ['tests/progress-runtime.test.mjs', 57.2],
     ['tests/route-record.test.mjs', 48.8], ['tests/routing-skills.test.mjs', 79.6], ['tests/routing-agents.test.mjs', 155.2],
+    ['tests/audit-sync.test.mjs', 60, 'estimated'], ['tests/audit-optout.test.mjs', 90, 'estimated'], ['tests/audit-config.test.mjs', 5, 'estimated'],
+    ['tests/audit-invariants.test.mjs', 20, 'estimated'], ['tests/audit-service-unit.test.mjs', 5, 'estimated'],
   ] },
   { id: 2, validate: false, packaging: false, files: [
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],
@@ -46,6 +53,7 @@ export const SHARDS = Object.freeze([
     ['tests/kordrun-collector-ownership.test.mjs', 22.5], ['tests/permissions-settings.test.mjs', 14.3], ['tests/config-v2.test.mjs', 0.5],
     ['tests/device-scope.test.mjs', 28.3], ['tests/verify-run-race.test.mjs', 30, 'estimated'], ['tests/bookkeeping-replay.test.mjs', 128.8],
     ['tests/config-specialists.test.mjs', 0.5], ['tests/test-writer-routing.test.mjs', 53.7],
+    ['tests/audit-e2e-feature.test.mjs', 420, 'estimated'],
   ] },
   { id: 3, validate: false, packaging: false, files: [
     ['tools/workflow/workflow.test.mjs', 54], ['tests/ci-readiness.test.mjs', 141.8], ['tests/profile-record.test.mjs', 278.1],
@@ -53,6 +61,7 @@ export const SHARDS = Object.freeze([
     ['tests/dayflow-equality.test.mjs', 0.5], ['tests/historical-resume.test.mjs', 9.4], ['tests/plugin-install.test.mjs', 11.6],
     ['tests/kordrun-recovery.test.mjs', 28.9], ['tests/kordrun-permissions.test.mjs', 57.9], ['tests/verification-dayflow-shape.test.mjs', 34.5],
     ['tests/ci-wait.test.mjs', 110.5], ['tests/routing-record.test.mjs', 229.6],
+    ['tests/audit-service.test.mjs', 240, 'estimated'], ['tests/audit-schema.test.mjs', 90, 'estimated'],
   ] },
   // The lightest critical path (longest file 210.5 s): it also runs the validator and both packaging steps.
   { id: 4, validate: true, packaging: true, files: [
@@ -61,6 +70,7 @@ export const SHARDS = Object.freeze([
     ['tests/compat.test.mjs', 0.1], ['tests/collector-marker.test.mjs', 0.1], ['tests/kordrun-plugin-only.test.mjs', 11.3],
     ['tests/kordrun-guard.test.mjs', 28.8], ['tests/permission-profile.test.mjs', 1.7], ['tests/verification-route.test.mjs', 98.1],
     ['tests/batch-record.test.mjs', 44.7], ['tests/verify-run.test.mjs', 210.5], ['tests/routing-replay.test.mjs', 58.6],
+    ['tests/audit-e2e-bug.test.mjs', 300, 'estimated'],
   ] },
 ].map(shard => Object.freeze({ ...shard, files: Object.freeze(shard.files.map(item => Object.freeze(item))) })));
 
@@ -96,6 +106,7 @@ export function assignmentProblems(root = ROOT) {
     if (count > 1) problems.push(file + ' is assigned to ' + count + ' shards');
     if (!seen.has(file)) problems.push(file + ' is in a shard but not in package.json\'s test list');
   }
+  for (const file of shardFiles(SHARDS[0])) if (SERVICE_FILES.has(file)) problems.push(file + ' needs PostgreSQL and the service dependencies, which shard 1 does not install; assign it to shard 2-4');
   if (SHARDS.filter(shard => shard.validate).length !== 1) problems.push('exactly one shard must run the validator');
   if (SHARDS.filter(shard => shard.packaging).length !== 1) problems.push('exactly one shard must run the packaging steps');
   SHARDS.forEach((shard, index) => { if (shard.id !== index + 1) problems.push('shard IDs must be 1..' + SHARDS.length + ' in order'); });

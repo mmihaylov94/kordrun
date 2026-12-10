@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Explicit project boundary for the user-level plugin. Unconfigured repositories keep the bootstrap behaviour;
 // a committed kordrun.config.json is resolved through project-context.mjs (the only loader caller).
-import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, appendFileSync, realpathSync, writeFileSync, linkSync, renameSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, appendFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -15,6 +15,9 @@ import {
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
 import { main as fingerprint, manifest as manifestOf, compareManifests, validateManifest } from './fingerprint.mjs';
+import { repositoryTaskFiles, safe, genericTaskPath, validTaskPath, taskRelativePath } from './task-files.mjs';
+import { sha256Raw } from './audit-hash.mjs';
+import * as auditSync from './audit-sync.mjs';
 // The hook never resolves configuration: hook processes do not load project-context.mjs or the loader.
 const hookEntry = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href && process.argv[2] === 'hook';
 const ctx = hookEntry ? null : await import('./project-context.mjs');
@@ -32,37 +35,25 @@ const NO_LAUNCH_ARGUMENTS = 'launch arguments not recorded; --base/reuse consist
 const OUTSIDE_ROOT = 'record is outside tasks.root; changing tasks.root with existing records is unsupported in v1';
 export const rootAt = cwd => realpathSync(git(cwd, 'rev-parse', '--show-toplevel'));
 
-// Configured tasks live at <tasks.root>/<id>; the loader enforces the dated ID and root membership.
-function genericTaskPath(value) {
-  if (typeof value !== 'string' || value.length > 1024) return false;
-  const parts = value.split('/');
-  return parts.length >= 2 && parts.every(part => part && part !== '.' && part !== '..' && !/[\\:\u0000-\u001f\u007f]/.test(part) && !/[. ]$/.test(part)) &&
-    /^[a-z0-9][a-z0-9-]*$/.test(parts.at(-1));
-}
+// Configured tasks live at <tasks.root>/<id> (task-files.mjs genericTaskPath); the loader enforces the dated ID and root membership.
 const parentOf = taskPath => taskPath.split('/').slice(0, -1).join('/');
 
-// Validate every existing path component before reading/writing; reject dangling links too.
-function safe(root, relative) {
-  let current = root;
-  for (const part of relative.split('/')) {
-    current = join(current, part);
-    try { if (lstatSync(current).isSymbolicLink()) throw new Error('Workflow paths cannot be symlinks or junctions.'); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  return current;
-}
+// safe() (task-files.mjs) validates every existing path component before reading/writing and rejects dangling links too.
 function smallJson(file, limit = 65536) {
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > limit) throw new Error('Invalid workflow metadata.');
   return JSON.parse(readFileSync(file, 'utf8'));
 }
-/** Task metadata checks without the branch comparison. */
-function readTask(root, taskPath, workflow) {
+/** Task metadata checks without the branch comparison. Task files come from `files` (the repository or a central tree). */
+function readTask(root, taskPath, workflow, files = filesFor(root)) {
   const bootstrapPath = taskPattern.test(taskPath ?? '');
   if (!bootstrapPath && !genericTaskPath(taskPath)) throw new Error('Use docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
-  const directory = safe(root, taskPath);
-  if (!existsSync(directory)) throw new Error('Task directory ' + taskPath + ' does not exist.');
-  const metadata = safe(root, taskPath + '/task.json');
+  const directory = files.path(taskPath);
+  if (!existsSync(directory)) {
+    if (files.central) auditSync.requireLocalTask(files, taskPath);
+    throw new Error('Task directory ' + taskPath + ' does not exist.');
+  }
+  const metadata = files.path(taskPath, 'task.json');
   if (!existsSync(metadata)) throw new Error('Task directory ' + taskPath + ' exists without task.json (incomplete initialization); remove it before starting again.');
   const task = smallJson(metadata);
   if (task.runtime !== RUNTIME || task.id !== taskPath.split('/').at(-1)) throw new Error('Not a Kordrun bootstrap task.');
@@ -71,8 +62,8 @@ function readTask(root, taskPath, workflow) {
   return task;
 }
 const BRANCH_MISMATCH = 'Task branch differs from this checkout; resume on its recorded branch.';
-function taskAt(root, taskPath, workflow) {
-  const task = readTask(root, taskPath, workflow);
+function taskAt(root, taskPath, workflow, files = filesFor(root)) {
+  const task = readTask(root, taskPath, workflow, files);
   if (git(root, 'branch', '--show-current') !== task.branch) throw new Error(BRANCH_MISMATCH);
   return task;
 }
@@ -82,13 +73,13 @@ export function preconditionError(code, message, details = {}) {
 }
 // Classification only (R3); integrity is verified by the recorder afterwards. Anything unreadable counts as
 // configured, so a configured task never degrades silently to the unconfigured path.
-function hasConfigEvidence(root, taskPath) {
-  const folder = safe(root, taskPath + '/config');
+function hasConfigEvidence(files, taskPath) {
+  const folder = files.path(taskPath, 'config');
   if (!existsSync(folder)) return false;
   try { return readdirSync(folder).some(name => /^[0-9]{3}-resolution\.json$/.test(name)); } catch { return true; }
 }
-function hasConfigRecords(root, taskPath) {
-  const folder = safe(root, taskPath + '/records');
+function hasConfigRecords(files, taskPath) {
+  const folder = files.path(taskPath, 'records');
   if (!existsSync(folder)) return false;
   for (const name of readdirSync(folder)) {
     if (!/^[0-9]{6}\.json$/.test(name)) continue;
@@ -98,10 +89,10 @@ function hasConfigRecords(root, taskPath) {
   }
   return false;
 }
-const isConfiguredTask = (root, taskPath, task) =>
-  task.configuration?.mode === 'configured' || hasConfigEvidence(root, taskPath) || hasConfigRecords(root, taskPath);
+const isConfiguredTask = (files, taskPath, task) =>
+  task.configuration?.mode === 'configured' || hasConfigEvidence(files, taskPath) || hasConfigRecords(files, taskPath);
 // Hook path: no record scan. Resolution evidence files exist for every configured or adopted task.
-const isConfiguredForHook = (root, taskPath, task) => task.configuration?.mode === 'configured' || hasConfigEvidence(root, taskPath);
+const isConfiguredForHook = (files, taskPath, task) => task.configuration?.mode === 'configured' || hasConfigEvidence(files, taskPath);
 function hasLegacyHooks(root) {
   for (const name of ['.claude/settings.json', '.claude/settings.local.json']) {
     const file = safe(root, name);
@@ -132,8 +123,34 @@ function projectContext(root) {
   return { detected, result, policy: ctx.policyFrom(result) };
 }
 
+// Task-file root (plan revision 3 section 5.1). Projects that keep their audit in the repository get repositoryTaskFiles(root)
+// after one raw read of kordrun.config.json (no loader, no sync store); an opted-in project (version 3, audit.storage
+// central) is validated by the loader and gets the central tree (audit-sync centralTaskFiles), memoized per configuration.
+const centralFilesCache = new Map();
+export function filesFor(root) {
+  const bytes = auditSync.centralOptInBytes(root);
+  if (!bytes) return repositoryTaskFiles(root);
+  const key = root + '\0' + sha256Raw(bytes);
+  if (centralFilesCache.has(key)) return centralFilesCache.get(key);
+  const detected = ctx.detectConfig(root);
+  if (!detected.tracked || detected.modified) throw preconditionError('config-uncommitted', 'commit or restore kordrun.config.json; resolutions record committed configuration only');
+  const result = ctx.loadProject(root);
+  if (!result.ok) {
+    throw Object.assign(ctx.diagnosticsError('kordrun.config.json is invalid; nothing was changed.', result),
+      { code: 'ERR_KORDRUN_PRECONDITION', precondition: result.machineLocal ? 'machine-local-invalid' : 'config-invalid', details: { diagnostics: ctx.diagnosticLines(result) } });
+  }
+  const files = auditSync.centralTaskFiles(root, { id: result.config.project.id, tasksRoot: result.config.tasks.root, repositorySlug: result.config.repository.slug,
+    summary: result.config.audit?.summary === true });
+  centralFilesCache.set(key, files);
+  return files;
+}
+/** Loader task option: the task path, its overrides and, for a central tree, the task-file root. */
+const loaderTask = (files, taskPath, overrides) => ({ path: taskPath, overrides, ...(files.central ? { root: files.auditRoot } : {}) });
+
 export function prepare(root, context = projectContext(root)) {
   const { policy } = context;
+  // Opted-in projects (central audit): no scratch folder and no project store in the checkout; scratch lives in the sync store.
+  if (policy.audit?.storage === 'central') return prepareCentral(root);
   const scratch = policy.scratchDir ?? '.kordrun';
   for (const path of [policy.tasksRoot, scratch, LEGACY_PROJECT_STORE, PROJECT_STORE]) safe(root, path);
   // One project store rule (agent-audit.projectStoreDir): the legacy store while it exists; both present is refused.
@@ -152,6 +169,23 @@ export function prepare(root, context = projectContext(root)) {
   mkdirSync(safe(root, scratch), { recursive: true });
   return { configured: policy.configured, scratch_dir: scratch, store_dir: store.dir };
 }
+function excludeStores(root) {
+  const exclude = git(root, 'rev-parse', '--git-path', 'info/exclude');
+  const destination = resolve(root, exclude);
+  if (existsSync(destination) && lstatSync(destination).isSymbolicLink()) throw new Error('Git exclude file cannot be a link.');
+  mkdirSync(dirname(destination), { recursive: true });
+  for (const pattern of ['/.kordrun/', '/.dayflow/']) {
+    let ignored = false;
+    try { git(root, 'check-ignore', '--no-index', pattern.slice(1) + 'kordrun-probe'); ignored = true; } catch (error) { if (error.status !== 1) throw error; }
+    if (!ignored) appendFileSync(destination, '\n# Kordrun bootstrap local scratch\n' + pattern + '\n');
+  }
+}
+/** prepare for an opted-in project: the Git exclude entries only (outside the working tree); scratch is in the sync store. */
+function prepareCentral(root) {
+  const files = filesFor(root);
+  excludeStores(root);
+  return { configured: true, scratch_dir: files.store.scratch, store_dir: null, audit: { storage: 'central' } };
+}
 
 export function startPortable({ cwd = process.cwd(), ...options }) {
   // S0-S1: read-only checks of the checkout and its configuration.
@@ -159,6 +193,8 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
   requireUnmigratedHooksAbsent(root);
   const context = projectContext(root);
   const { policy } = context;
+  // Opted-in projects: task files go to the central tree; the sync store must be resolvable before anything is written.
+  const files = policy.audit?.storage === 'central' ? filesFor(root) : null;
   const artifactFile = join(pluginRoot, 'kordrun-install.json');
   const artifact = existsSync(artifactFile) ? smallJson(artifactFile) : null;
   const launchArguments = { slug: options.slug ?? null, workflow: options.workflow ?? null, branch: options.branch ?? null, base: options.base ?? null };
@@ -166,7 +202,7 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
   const plan = planTask({
     ...options, cwd: root, launch: false, fetch: false, requiredEntrypoints: [], runtime: RUNTIME,
     runtimeArtifact: artifact ? { version: artifact.version, source_hash: artifact.source_hash } : null,
-    policy: policy.configured ? policy : undefined, launchArguments, writeOrder: 'task-json-last',
+    policy: policy.configured ? policy : undefined, launchArguments, writeOrder: 'task-json-last', ...(files ? { files } : {}),
     beforeResolve() {
       prepare(root, context);
       git(root, 'fetch', '--prune', policy.remote);
@@ -227,7 +263,9 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
   }
   let initialized;
   try {
-    initialized = initializeTask(root, plan.taskPath, { taskBytes, prompt: plan.prompt, resolution: target.resolution, warnings: target.warnings, tasksRoot: policy.tasksRoot });
+    // A central task gets its index entry (audit ID) before any task file, and the worktree registration for hooks.
+    if (files) { auditSync.ensureTaskIndex(files, plan.taskPath); auditSync.registerWorktree(files); }
+    initialized = initializeTask(files ? files.auditRoot : root, plan.taskPath, { taskBytes, prompt: plan.prompt, resolution: target.resolution, warnings: target.warnings, tasksRoot: policy.tasksRoot });
   } catch (error) { throw stopped('writing the task record failed (' + firstLine(error.message) + ')'); }
   // S11: safe summary from resolution.effective; no absolute root.
   return { ...result, configuration: ctx.summary({
@@ -235,7 +273,7 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
     record: initialized.recordPath ?? 'records/' + String(initialized.record.sequence).padStart(6, '0') + '.json',
     evidence: initialized.evidencePath ?? initialized.record.event.resolution_path,
     installedProfiles: ctx.installedProfiles(agentsDirectory()),
-  }) };
+  }), ...(files ? { audit: auditSync.auditView(files, plan.taskPath) } : {}) };
 }
 function enforcedDifferences(checkout, target) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -245,8 +283,8 @@ function enforcedDifferences(checkout, target) {
 }
 
 /** Overrides for re-resolution; a changed instruction file of a recorded override is the override-evidence-changed precondition. */
-function overridesFor(root, taskPath, task) {
-  try { return ctx.taskOverrides(root, taskPath, task); } catch (error) {
+function overridesFor(root, taskPath, task, files = filesFor(root)) {
+  try { return ctx.taskOverrides(files.auditRoot, taskPath, task); } catch (error) {
     if (error?.code === OVERRIDE_EVIDENCE_CHANGED) throw preconditionError('override-evidence-changed', scrubRoot(root, error.message));
     throw error;
   }
@@ -254,14 +292,14 @@ function overridesFor(root, taskPath, task) {
 
 /** R4 steps 1-4 for a configured task: committed, valid configuration and immutable task identity. */
 // Failures are precondition errors (same messages as before) so the step 5 consumers can map them to exit 3.
-function verifyConfigured(root, taskPath, task, { checkRoot = false } = {}) {
+function verifyConfigured(root, taskPath, task, { checkRoot = false, files = filesFor(root) } = {}) {
   const detected = ctx.detectConfig(root);
   if (!detected.present) {
     throw preconditionError('config-missing', 'task was initialized with configuration; ' + ctx.CONFIG_FILE + ' is missing on ' + task.branch + '; restore the committed file. A configured task never resumes unconfigured.');
   }
   if (!detected.tracked || detected.modified) throw preconditionError('config-uncommitted', 'commit or restore kordrun.config.json; resolutions record committed configuration only');
   // Launch arguments plus every recorded user-instruction override, in record order (their instruction files are verified).
-  const current = ctx.loadProject(root, { task: { path: taskPath, overrides: overridesFor(root, taskPath, task) } });
+  const current = ctx.loadProject(root, { task: loaderTask(files, taskPath, overridesFor(root, taskPath, task, files)) });
   if (!current.ok) {
     // A machine-local resolver failure (environment variables, flags, the machine file) is its own precondition code.
     throw Object.assign(ctx.diagnosticsError('The configuration does not resolve for this task; nothing was recorded.', current),
@@ -269,8 +307,8 @@ function verifyConfigured(root, taskPath, task, { checkRoot = false } = {}) {
   }
   const tasksRoot = current.config.tasks.root;
   if (checkRoot && parentOf(taskPath) !== tasksRoot) throw preconditionError('outside-tasks-root', OUTSIDE_ROOT);
-  const records = readTaskRecords(root, taskPath, { tasksRoot });
-  const history = configResolutions(root, taskPath, { tasksRoot });
+  const records = readTaskRecords(files.auditRoot, taskPath, { tasksRoot });
+  const history = configResolutions(files.auditRoot, taskPath, { tasksRoot });
   if (!history.length) throw preconditionError('task-invalid', 'initialization incomplete: task.json declares configuration but no config-resolution record exists; inspect and remove the incomplete task directory, then start again.');
   const first = history[0], latest = history.at(-1);
   const fixed = ['workflow', 'branch', 'base', 'branch_mode'];
@@ -300,9 +338,12 @@ function scrubRoot(root, text) {
  *   latest:{ sequence, resolution_path, evidence_sha256, resolution }, history:[same shape, ascending] }
  * Every other F7 precondition is thrown as preconditionError (a branch mismatch unless allowBranchMismatch).
  */
-export function taskConfiguration(root, taskPath, { allowBranchMismatch = false } = {}) {
+export function taskConfiguration(root, taskPath, { allowBranchMismatch = false, files = filesFor(root) } = {}) {
   let task;
-  try { task = readTask(root, taskPath); } catch (error) { throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message))); }
+  try { task = readTask(root, taskPath, undefined, files); } catch (error) {
+    if (error.code === PRECONDITION) throw error;
+    throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message)));
+  }
   const current_branch = tryGit(root, 'branch', '--show-current') || null;
   const branch_matches = current_branch === task.branch;
   if (!branch_matches && !allowBranchMismatch) {
@@ -310,13 +351,13 @@ export function taskConfiguration(root, taskPath, { allowBranchMismatch = false 
   }
   const base = { task, taskPath, current_branch, branch_matches };
   let configured;
-  try { configured = isConfiguredTask(root, taskPath, task); } catch (error) { throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message))); }
+  try { configured = isConfiguredTask(files, taskPath, task); } catch (error) { throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message))); }
   if (!configured) {
     if (ctx.detectConfig(root).present) throw preconditionError('config-not-adopted', 'configuration not adopted for this task; run runtime resume ' + taskPath + ' first');
     return { configured: false, state: 'bootstrap', ...base, tasksRoot: ctx.BOOTSTRAP_POLICY.tasksRoot, policy: ctx.BOOTSTRAP_POLICY };
   }
   let verified;
-  try { verified = verifyConfigured(root, taskPath, task, { checkRoot: true }); } catch (error) {
+  try { verified = verifyConfigured(root, taskPath, task, { checkRoot: true, files }); } catch (error) {
     if (error.code === PRECONDITION) throw error;
     throw preconditionError('task-invalid', scrubRoot(root, firstLine(error.message)));
   }
@@ -335,11 +376,11 @@ export function taskConfiguration(root, taskPath, { allowBranchMismatch = false 
  * and is returned as { task, unreadable: true, error } whatever its branch; an earlier same-branch audit that cannot be
  * read is returned the same way. Either must still be settled.
  */
-export function listBranchTasks(root, { branch, tasksRoot = 'docs/tasks', exclude = null } = {}) {
+export function listBranchTasks(root, { branch, tasksRoot = 'docs/tasks', exclude = null, files = filesFor(root) } = {}) {
   const found = [];
   for (const parent of new Set([tasksRoot, 'docs/tasks'])) {
     let folder;
-    try { folder = safe(root, parent); if (!existsSync(folder) || !lstatSync(folder).isDirectory()) continue; } catch { continue; }
+    try { folder = safe(files.auditRoot, parent); if (!existsSync(folder) || !lstatSync(folder).isDirectory()) continue; } catch { continue; }
     for (const name of readdirSync(folder).sort()) {
       const taskPath = parent + '/' + name;
       if (taskPath === exclude || !/^[a-z0-9][a-z0-9-]*$/.test(name)) continue;
@@ -357,7 +398,7 @@ export function listBranchTasks(root, { branch, tasksRoot = 'docs/tasks', exclud
       }
       if (typeof metadata?.branch !== 'string' || metadata.branch !== branch) continue;
       try {
-        const items = openItems(root, taskPath, { tasksRoot: parent });
+        const items = openItems(files.auditRoot, taskPath, { tasksRoot: parent });
         found.push({ task: taskPath, open_items: items.items, reconciled: items.reconciled, source: items.source, sequence: items.sequence, unreadable: false });
       } catch (error) {
         found.push({ task: taskPath, unreadable: true, error: scrubRoot(root, firstLine(error.message)) });
@@ -367,151 +408,46 @@ export function listBranchTasks(root, { branch, tasksRoot = 'docs/tasks', exclud
   return found;
 }
 
-const taskRelativePath = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !value.startsWith('/') &&
-  !/[\\:\u0000-\u001f\u007f]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..');
-function taskFilePath(root, taskPath, rel) {
-  if (!taskPattern.test(taskPath ?? '') && !genericTaskPath(taskPath)) throw new Error('Invalid task directory.');
-  if (!taskRelativePath(rel)) throw new Error('Task files must be named by a task-relative path: ' + JSON.stringify(String(rel).slice(0, 200)));
-  return safe(root, taskPath + '/' + rel);
-}
+// Task-file helpers (task-files.mjs), bound to this checkout's task-file root: the repository, or the central tree of an
+// opted-in project. Kept as exports with their previous (root, taskPath, …) signatures.
 /** Bytes of one regular file inside the task directory; links, junctions and paths leaving the task are refused. */
-export function readTaskFile(root, taskPath, rel, { maxBytes = 2 * 1024 * 1024 } = {}) {
-  const path = taskFilePath(root, taskPath, rel);
-  let stat;
-  try { stat = lstatSync(path); } catch (error) {
-    if (error.code === 'ENOENT') throw new Error('Task file not found: ' + rel);
-    throw new Error('Task file cannot be read: ' + rel);
-  }
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Task file must be a regular file: ' + rel);
-  if (stat.size > maxBytes) throw new Error('Task file is too large: ' + rel);
-  return readFileSync(path);
-}
-/**
- * Rename over an existing file. On Windows the rename fails with EPERM/EACCES/EBUSY while another process (a scanner,
- * an indexer, a concurrent reader) briefly holds the target open; retry with short synchronous waits before giving up.
- */
-function replaceFile(temporary, path) {
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt++) {
-    try { renameSync(temporary, path); return; } catch (error) {
-      if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
-      Atomics.wait(pause, 0, 0, 10 + attempt * 10);
-    }
-  }
-}
-/**
- * Write one file inside the task directory (verify run, ci wait). The parent must exist (makeTaskDir). The bytes go to a
- * temporary sibling first; exclusive (default) links it into place and fails with EEXIST when the file exists, otherwise
- * it is renamed over the target (replaceFile). Links, junctions and paths leaving the task are refused.
- */
-export function writeTaskFile(root, taskPath, rel, data, { exclusive = true } = {}) {
-  const path = taskFilePath(root, taskPath, rel);
-  const temporary = path + '.tmp-' + process.pid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  writeFileSync(temporary, data, { flag: 'wx' });
-  try {
-    if (!exclusive) replaceFile(temporary, path);
-    else {
-      try { linkSync(temporary, path); } catch (error) {
-        // Filesystems without hard links: check, then rename (single writer per run directory).
-        if (error.code === 'EEXIST' || existsSync(path) || !['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS', 'EINVAL'].includes(error.code)) throw error;
-        renameSync(temporary, path);
-      }
-    }
-  } finally {
-    try { if (existsSync(temporary)) unlinkSync(temporary); } catch { /* removed below or already gone */ }
-  }
-  return rel;
-}
-/**
- * F001 F1 (verify run admission lock): create one file inside the task directory by exclusive creation of the file itself
- * (open with O_CREAT|O_EXCL, CREATE_NEW on Windows; never a temporary file linked into place). Fails with EEXIST when
- * anything exists at the path. A reader can briefly see the file empty before its bytes are written.
- */
-export function createTaskFile(root, taskPath, rel, data) {
-  writeFileSync(taskFilePath(root, taskPath, rel), data, { flag: 'wx' });
-  return rel;
-}
-const retryBusy = action => {
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt++) {
-    try { return action(); } catch (error) {
-      if (attempt >= 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
-      Atomics.wait(pause, 0, 0, 10 + attempt * 10);
-    }
-  }
-};
-/** Remove one regular file inside the task directory; false when it does not exist. Links and directories are refused. */
-export function removeTaskFile(root, taskPath, rel) {
-  const path = taskFilePath(root, taskPath, rel);
-  let stat;
-  try { stat = lstatSync(path); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Task file must be a regular file: ' + rel);
-  try { retryBusy(() => unlinkSync(path)); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-}
-/**
- * Rename one regular file inside the task directory to a new name (atomic; ENOENT when another process moved it first).
- * verify run uses it to set a stale admission lock aside under a unique name.
- */
-export function moveTaskFile(root, taskPath, from, to) {
-  const source = taskFilePath(root, taskPath, from), target = taskFilePath(root, taskPath, to);
-  const stat = lstatSync(source);
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Task file must be a regular file: ' + from);
-  renameSync(source, target);
-  return to;
-}
-/** Create one directory inside the task directory (parents created as needed); exclusive fails with EEXIST when it exists. */
-export function makeTaskDir(root, taskPath, rel, { exclusive = false } = {}) {
-  const parts = rel.split('/');
-  for (let index = 1; index <= parts.length; index++) {
-    const partial = parts.slice(0, index).join('/');
-    const path = taskFilePath(root, taskPath, partial);
-    const last = index === parts.length;
-    try { mkdirSync(path); } catch (error) {
-      if (error.code !== 'EEXIST' || (last && exclusive)) throw error;
-      const stat = lstatSync(path);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Task directory component is not a directory: ' + partial);
-    }
-  }
-  return rel;
-}
+export const readTaskFile = (root, taskPath, rel, options) => filesFor(root).read(taskPath, rel, options);
+/** Write one file inside the task directory (temporary sibling, then link or rename into place). */
+export const writeTaskFile = (root, taskPath, rel, data, options) => filesFor(root).write(taskPath, rel, data, options);
+/** Exclusive creation of one file inside the task directory (verify run admission lock). */
+export const createTaskFile = (root, taskPath, rel, data) => filesFor(root).create(taskPath, rel, data);
+/** Remove one regular file inside the task directory; false when it does not exist. */
+export const removeTaskFile = (root, taskPath, rel) => filesFor(root).remove(taskPath, rel);
+/** Rename one regular file inside the task directory. */
+export const moveTaskFile = (root, taskPath, from, to) => filesFor(root).move(taskPath, from, to);
+/** Create one directory inside the task directory (parents created as needed). */
+export const makeTaskDir = (root, taskPath, rel, options) => filesFor(root).mkdir(taskPath, rel, options);
 /** Entry names of one directory inside the task directory ([] when it does not exist). */
-export function listTaskDir(root, taskPath, rel) {
-  const path = taskFilePath(root, taskPath, rel);
-  try {
-    const stat = lstatSync(path);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
-    return readdirSync(path).sort();
-  } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-}
-/** True only for an existing regular file inside the task directory (false for links, invalid paths and anything else). */
-export function taskFileExists(root, taskPath, rel) {
-  try {
-    const stat = lstatSync(taskFilePath(root, taskPath, rel));
-    return stat.isFile() && !stat.isSymbolicLink();
-  } catch { return false; }
-}
+export const listTaskDir = (root, taskPath, rel) => filesFor(root).list(taskPath, rel);
+/** True only for an existing regular file inside the task directory. */
+export const taskFileExists = (root, taskPath, rel) => filesFor(root).exists(taskPath, rel);
 /** bind/record: a configured task must be resolved by resume after any configuration change. */
-function taskContext(root, taskPath, workflow) {
-  const task = taskAt(root, taskPath, workflow);
-  if (!isConfiguredTask(root, taskPath, task)) return { task, tasksRoot: ctx.BOOTSTRAP_POLICY.tasksRoot };
-  const { current, tasksRoot, latest } = verifyConfigured(root, taskPath, task);
+function taskContext(root, taskPath, workflow, files = filesFor(root)) {
+  const task = taskAt(root, taskPath, workflow, files);
+  if (!isConfiguredTask(files, taskPath, task)) return { task, tasksRoot: ctx.BOOTSTRAP_POLICY.tasksRoot };
+  const { current, tasksRoot, latest } = verifyConfigured(root, taskPath, task, { files });
   if (ctx.changedSources(latest.resolution, current.resolution).length) throw new Error(CHANGED_NOTE + '; run runtime resume ' + taskPath + ' first');
   return { task, tasksRoot };
 }
 
-export function resumePortable(root, taskPath, workflow) {
-  const task = taskAt(root, taskPath, workflow);
+export function resumePortable(root, taskPath, workflow, files = filesFor(root)) {
+  const task = taskAt(root, taskPath, workflow, files);
   const notes = task.launch_arguments ? [] : [NO_LAUNCH_ARGUMENTS];
   const profiles = () => ctx.installedProfiles(agentsDirectory());
-  if (isConfiguredTask(root, taskPath, task)) {
+  if (isConfiguredTask(files, taskPath, task)) {
     // R4: re-resolve; append only when the project file or the shared label changed.
-    const { current, tasksRoot, latest } = verifyConfigured(root, taskPath, task);
+    const { current, tasksRoot, latest } = verifyConfigured(root, taskPath, task, { files });
     const changed = ctx.changedSources(latest.resolution, current.resolution);
     if (!changed.length) {
       return { ...task, configuration: ctx.summary({ status: 'unchanged', resolution: current.resolution, warnings: current.warnings, latest, notes, taskPath,
         record: 'records/' + String(latest.sequence).padStart(6, '0') + '.json', evidence: latest.event.resolution_path, installedProfiles: profiles() }) };
     }
-    const appended = appendConfigResolution(root, taskPath, { phase: 'resume', resolution: current.resolution, warnings: current.warnings,
+    const appended = appendConfigResolution(files.auditRoot, taskPath, { phase: 'resume', resolution: current.resolution, warnings: current.warnings,
       changedSources: changed, note: CHANGED_NOTE, adoptLegacy: false, tasksRoot });
     return { ...task, configuration: ctx.summary({ status: 'appended', resolution: current.resolution, warnings: current.warnings, latest, notes: [CHANGED_NOTE, ...setAsideNote(appended), ...notes],
       taskPath, record: 'records/' + String(appended.record.sequence).padStart(6, '0') + '.json', evidence: appended.evidencePath ?? appended.record.event.resolution_path,
@@ -520,16 +456,16 @@ export function resumePortable(root, taskPath, workflow) {
   const detected = ctx.detectConfig(root);
   if (!detected.present) {
     // R5: unconfigured history stays as it is.
-    readTaskRecords(root, taskPath);
+    readTaskRecords(files.auditRoot, taskPath);
     return { ...task, configuration: NOT_RECORDED };
   }
   // R6 (C2): adopt from this resume onward; the earlier period stays "configuration not recorded".
   ctx.requireCommitted(detected, 'commit or restore kordrun.config.json; resolutions record committed configuration only');
-  const current = ctx.loadProject(root, { task: { path: taskPath, overrides: overridesFor(root, taskPath, task) } });
+  const current = ctx.loadProject(root, { task: loaderTask(files, taskPath, overridesFor(root, taskPath, task, files)) });
   if (!current.ok) throw ctx.diagnosticsError('The configuration does not resolve for this task; nothing was recorded.', current);
   const tasksRoot = current.config.tasks.root;
-  readTaskRecords(root, taskPath, { tasksRoot });
-  const adopted = appendConfigResolution(root, taskPath, { phase: 'resume', resolution: current.resolution, warnings: current.warnings,
+  readTaskRecords(files.auditRoot, taskPath, { tasksRoot });
+  const adopted = appendConfigResolution(files.auditRoot, taskPath, { phase: 'resume', resolution: current.resolution, warnings: current.warnings,
     changedSources: [], note: ADOPTED_NOTE, adoptLegacy: true, tasksRoot });
   return { ...task, configuration: ctx.summary({ status: 'adopted', resolution: current.resolution, warnings: current.warnings, notes: [ADOPTED_NOTE, ...setAsideNote(adopted), ...notes], taskPath,
     record: 'records/' + String(adopted.record.sequence).padStart(6, '0') + '.json', evidence: adopted.evidencePath ?? adopted.record.event.resolution_path,
@@ -546,14 +482,15 @@ function existingStore() {
   const dir = userStoreDir();
   return dir && existsSync(dir) ? openStore(dir, { create: false }) : null;
 }
-export function bindPortable(root, taskPath, session, { store = existingStore() } = {}) {
-  const { tasksRoot } = taskContext(root, taskPath);
+export function bindPortable(root, taskPath, session, { store = existingStore(), files = filesFor(root) } = {}) {
+  const { tasksRoot } = taskContext(root, taskPath, undefined, files);
   requireUnmigratedHooksAbsent(root);
   prepare(root);
   const previous = store?.sessionRecord(session);
   if (previous && pathKey(previous.worktree_root) !== pathKey(root)) throw new Error('Session belongs to a different worktree.');
-  // Validate local binding before registering. No new store, service or telemetry settings are created.
-  const binding = bindTask(root, taskPath, session, { tasksRoot, storeDir: projectStoreDir(root).dir });
+  // Validate local binding before registering. No new store, service or telemetry settings are created. An opted-in project
+  // binds in the sync store (bindings/ and the worktree registration); the checkout gets nothing.
+  const binding = files.central ? auditSync.bindCentral(files, taskPath, session) : bindTask(root, taskPath, session, { tasksRoot, storeDir: projectStoreDir(root).dir });
   if (store) {
     store.registerProject(root);
     store.registerSession({ sessionId: session, worktreeRoot: root, source: 'bind' });
@@ -561,9 +498,9 @@ export function bindPortable(root, taskPath, session, { store = existingStore() 
   return { ...binding, token_capture: store ? 'registered; arrival not proven' : 'unavailable; no existing collector store' };
 }
 // Configured model provenance: the latest verified config-resolution record, or null. The hook never runs the loader.
-function recordedProfile(root, taskPath, role) {
+function recordedProfile(files, taskPath, role) {
   try {
-    const profile = latestConfigResolution(root, taskPath, { tasksRoot: parentOf(taskPath) })?.resolution?.configured_profiles?.[role];
+    const profile = latestConfigResolution(files.auditRoot, taskPath, { tasksRoot: parentOf(taskPath) })?.resolution?.configured_profiles?.[role];
     return { model: typeof profile?.model === 'string' ? profile.model : null, effort: typeof profile?.effort === 'string' ? profile.effort : null };
   } catch { return { model: null, effort: null }; }
 }
@@ -572,9 +509,9 @@ function recordedProfile(root, taskPath, role) {
  * one role in the latest resolution gets that role's recorded profile; any other type (several roles, undeclared) gets null, and
  * the report's hook-time configured values note applies. Reads the recorded resolution only (no loader on the hook path).
  */
-function specialistProfile(root, taskPath, agentType) {
+function specialistProfile(files, taskPath, agentType) {
   try {
-    const resolution = latestConfigResolution(root, taskPath, { tasksRoot: parentOf(taskPath) })?.resolution;
+    const resolution = latestConfigResolution(files.auditRoot, taskPath, { tasksRoot: parentOf(taskPath) })?.resolution;
     const declared = (resolution?.effective?.agents?.specialists ?? []).find(item => item?.agent === agentType);
     const roleList = Array.isArray(declared?.roles) ? declared.roles.filter(role => roles.has(role)) : [];
     if (roleList.length !== 1 || declared.roles.length !== 1) return { model: null, effort: null };
@@ -590,29 +527,39 @@ export function captureHook(payload, { cwd = process.cwd(), store, installedRoot
   // One project store rule shared with bind; two stores (ERR_KORDRUN_STORE_CONFLICT) propagate and nothing is written.
   const { dir: storeDir } = projectStoreDir(root);
   // No global recording: a genuine task/session binding is the opt-in. Never infer attribution by time.
-  const binding = readBindings(root, { storeDir }).find(item => item.session_id === payload?.session_id);
-  if (!binding || hasLegacyHooks(root)) return false;
-  if (!taskPattern.test(binding.task_path) && !genericTaskPath(binding.task_path)) throw new Error('Invalid task binding.');
-  const metadata = smallJson(safe(root, binding.task_path + '/task.json'));
+  let binding = readBindings(root, { storeDir }).find(item => item.session_id === payload?.session_id);
+  let files = repositoryTaskFiles(root);
+  if (!binding) {
+    // Opted-in projects bind in the sync store: the worktree registration and the session binding, no configuration load.
+    // A checkout that did not opt in (raw committed configuration check) stays silent and cheap, exactly as before: central
+    // settings are never resolved for it, so their errors cannot reach it.
+    if (!auditSync.centralOptInBytes(root)) return false;
+    const central = auditSync.centralBindingFor(root, payload?.session_id);
+    if (!central) return false;
+    ({ files, binding } = central);
+  }
+  if (hasLegacyHooks(root)) return false;
+  if (!validTaskPath(binding.task_path)) throw new Error('Invalid task binding.');
+  const metadata = smallJson(files.path(binding.task_path, 'task.json'));
   if (metadata?.runtime !== RUNTIME) {
     // A genuine legacy task (no runtime marker) bound by its own workflow: captured exactly as the legacy hook wrote it,
     // with configured_* from .claude/agents/<type>.md (normalizeHook). Other runtimes are not ours to capture.
     if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata) || Object.hasOwn(metadata, 'runtime')) return false;
     const event = normalizeHook(root, payload);
     if (!event) return false;
-    deliverEvent(root, event, storeDir, store);
+    deliverEvent(root, event, storeDir, store, files);
     return true;
   }
-  const task = taskAt(root, binding.task_path);
+  const task = taskAt(root, binding.task_path, undefined, files);
   const event = normalizeHook(root, payload);
   if (!event) return false;
   if (event.agent_type?.startsWith('kordrun:')) {
     const role = event.agent_type.slice('kordrun:'.length);
     if (roles.has(role)) {
       let configured;
-      try { configured = isConfiguredForHook(root, binding.task_path, task); } catch { configured = true; }
+      try { configured = isConfiguredForHook(files, binding.task_path, task); } catch { configured = true; }
       if (configured) {
-        const profile = recordedProfile(root, binding.task_path, role);
+        const profile = recordedProfile(files, binding.task_path, role);
         event.configured_model = profile.model;
         event.configured_effort = profile.effort;
       } else {
@@ -624,18 +571,21 @@ export function captureHook(payload, { cwd = process.cwd(), store, installedRoot
   } else if (typeof event.agent_type === 'string' && event.agent_type) {
     // A project agent type in a configured task: only a specialist declared for exactly one role maps to that role's recorded profile.
     let configured;
-    try { configured = isConfiguredForHook(root, binding.task_path, task); } catch { configured = true; }
+    try { configured = isConfiguredForHook(files, binding.task_path, task); } catch { configured = true; }
     if (configured) {
-      const profile = specialistProfile(root, binding.task_path, event.agent_type);
+      const profile = specialistProfile(files, binding.task_path, event.agent_type);
       event.configured_model = profile.model;
       event.configured_effort = profile.effort;
     }
   }
-  deliverEvent(root, event, storeDir, store);
+  deliverEvent(root, event, storeDir, store, files);
   return true;
 }
-/** The registered user store when the project is known there, otherwise the checkout store (projectStoreDir). */
-function deliverEvent(root, event, storeDir, store) {
+/**
+ * The registered user store when the project is known there, otherwise the checkout store (projectStoreDir); a central
+ * (opted-in) task without a registered user store appends to the sync store's capture/ instead of the checkout.
+ */
+function deliverEvent(root, event, storeDir, store, files = null) {
   let target = store;
   if (target === undefined) {
     // Coded store/environment conflicts propagate; only uncoded open failures fall back to the checkout store.
@@ -644,7 +594,8 @@ function deliverEvent(root, event, storeDir, store) {
   if (target?.projectFor(root)) {
     target.registerSession({ sessionId: event.session_id, worktreeRoot: root, source: 'hook' });
     target.writeEvent(event);
-  } else writeEvent(root, event, { storeDir });
+  } else if (files?.central) auditSync.appendCapture(files, event);
+  else writeEvent(root, event, { storeDir });
 }
 async function hookInput() {
   let size = 0; const chunks = [];
@@ -676,9 +627,13 @@ function fingerprintExclude(root) {
  * ciWaitMain with fakes for runLine/resolveShell, ghRead, now and sleep). File writes go through writeTaskFile/makeTaskDir.
  */
 export function consumerDeps(root, cwd = root, command = null) {
+  // deps.root stays the repository (Git, command working directory, manifests); task files use the task-file root.
+  const files = filesFor(root);
   const deps = {
-    root, cwd, taskConfiguration, listBranchTasks, git, gitBytes, preconditionError,
-    readTaskRecords: (taskPath, options) => readTaskRecords(root, taskPath, options), workerState,
+    root, cwd, git, gitBytes, preconditionError, files,
+    taskConfiguration: (repoRoot, taskPath, options = {}) => taskConfiguration(repoRoot, taskPath, { ...options, files }),
+    listBranchTasks: (repoRoot, options = {}) => listBranchTasks(repoRoot, { ...options, files }),
+    readTaskRecords: (taskPath, options) => readTaskRecords(files.auditRoot, taskPath, options), workerState,
     ...(command === 'dispatch-profile' ? { installedProfiles: ctx.installedProfiles(agentsDirectory()), env: process.env } : {}),
     // Live project agent and skill checks (routing.mjs, detectConfig git pattern) for dispatch-profile --agent and runtime routing.
     ...(command === 'dispatch-profile' || command === 'routing' ? {
@@ -686,15 +641,15 @@ export function consumerDeps(root, cwd = root, command = null) {
       inspectSkill: name => routing.inspectSkill(root, name, git),
       scanSkills: () => routing.scanSkills(root, git),
     } : {}),
-    readTaskFile: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
-    taskFileExists: (taskPath, rel) => taskFileExists(root, taskPath, rel),
-    writeTaskFile: (taskPath, rel, data, options) => writeTaskFile(root, taskPath, rel, data, options),
+    readTaskFile: (taskPath, rel, options) => files.read(taskPath, rel, options),
+    taskFileExists: (taskPath, rel) => files.exists(taskPath, rel),
+    writeTaskFile: (taskPath, rel, data, options) => files.write(taskPath, rel, data, options),
     // verify run admission lock (F001 F1).
-    createTaskFile: (taskPath, rel, data) => createTaskFile(root, taskPath, rel, data),
-    removeTaskFile: (taskPath, rel) => removeTaskFile(root, taskPath, rel),
-    moveTaskFile: (taskPath, from, to) => moveTaskFile(root, taskPath, from, to),
-    makeTaskDir: (taskPath, rel, options) => makeTaskDir(root, taskPath, rel, options),
-    listTaskDir: (taskPath, rel) => listTaskDir(root, taskPath, rel),
+    createTaskFile: (taskPath, rel, data) => files.create(taskPath, rel, data),
+    removeTaskFile: (taskPath, rel) => files.remove(taskPath, rel),
+    moveTaskFile: (taskPath, from, to) => files.move(taskPath, from, to),
+    makeTaskDir: (taskPath, rel, options) => files.mkdir(taskPath, rel, options),
+    listTaskDir: (taskPath, rel) => files.list(taskPath, rel),
     // A bounded regular input file named relative to the working directory (ci wait --gates).
     readInputFile: (file, { maxBytes = 1024 * 1024 } = {}) => {
       const path = resolve(cwd, file), stat = lstatSync(path);
@@ -726,8 +681,8 @@ function testAdmissionHold(cwd, variable = 'KORDRUN_TEST_VERIFY_ADMISSION_HOLD')
   };
 }
 async function consumer(command, args, root, cwd) {
-  const deps = consumerDeps(root, cwd, command);
   try {
+    const deps = consumerDeps(root, cwd, command);
     let result;
     // verify run and ci wait are the only commands that start processes, through process-runner.mjs (imported only here).
     if (command === 'verify' && args[0] === 'run') {
@@ -746,6 +701,11 @@ async function consumer(command, args, root, cwd) {
     else if (command === 'routing') result = await routing.routingMain(args, deps);
     else if (command === 'delivery-context') result = await (await import('./delivery.mjs')).deliveryContextMain(args, deps);
     else result = await (await import('./ci-readiness.mjs')).ciReadinessMain(args, deps);
+    // Opted-in projects: verify run evidence goes to the store; a bounded automatic sync adds the audit_sync field.
+    if (deps.files.central && command === 'verify' && args[0] === 'run' && result.output && typeof result.output === 'object' && typeof args[1] === 'string') {
+      const sync = await autoSyncFor(deps.files, args[1]);
+      if (sync) result.output = { ...result.output, audit_sync: sync };
+    }
     console.log(JSON.stringify(result.output, null, 2));
     return result.exitCode;
   } catch (error) {
@@ -784,7 +744,8 @@ async function overrideCommand(args, root, cwd) {
     return invalid('override-input', 'the input must be exactly {pointer, value, evidence_path, quote} with a quote of 1 to 2000 characters');
   }
   try {
-    const configuration = taskConfiguration(root, taskPath);
+    const files = filesFor(root);
+    const configuration = taskConfiguration(root, taskPath, { files });
     if (!configuration.configured) {
       throw preconditionError('not-configured', 'overrides are recorded only for configured tasks (a committed kordrun.config.json resolved at start or adopted at resume)');
     }
@@ -797,17 +758,17 @@ async function overrideCommand(args, root, cwd) {
       'task.json, status.md, agents/execution.md and records/ are not evidence', '/evidence_path');
     if (!taskRelativePath(rel) || MANAGED_EVIDENCE(rel)) return evidenceProblem();
     let content;
-    try { content = new TextDecoder('utf-8', { fatal: true }).decode(readTaskFile(root, taskPath, rel, { maxBytes: 1024 * 1024 })); } catch { return evidenceProblem(); }
+    try { content = new TextDecoder('utf-8', { fatal: true }).decode(files.read(taskPath, rel, { maxBytes: 1024 * 1024 })); } catch { return evidenceProblem(); }
     if (!content.replaceAll('\r\n', '\n').includes(input.quote.replaceAll('\r\n', '\n'))) {
       return invalid('override-quote-not-found', 'the quote does not occur verbatim in ' + rel + ' (compared after CRLF to LF normalization)', '/quote');
     }
     // Dry run with every existing override plus the new one; nothing is written when the loader rejects it.
     const entry = { pointer: input.pointer, value: input.value, source: 'user-instruction', evidence: taskPath + '/' + rel };
-    const result = ctx.loadProject(root, { task: { path: taskPath, overrides: [...overridesFor(root, taskPath, configuration.task), entry] } });
+    const result = ctx.loadProject(root, { task: loaderTask(files, taskPath, [...overridesFor(root, taskPath, configuration.task, files), entry]) });
     if (!result.ok) return print({ diagnostics: result.diagnostics.map(item => ({ code: item.code, pointer: item.pointer ?? '', message: scrubRoot(root, item.message) })) }, 1);
     // The newest entry is always the last applied task-layer entry (the loader normalizes its pointer).
     const pointer = result.resolution.applied_overrides.filter(item => item.layer === 'task').at(-1)?.pointer ?? input.pointer;
-    const appended = appendTaskOverride(root, taskPath, { override: { pointer, value: input.value, evidence_path: rel, quote: input.quote },
+    const appended = appendTaskOverride(files.auditRoot, taskPath, { override: { pointer, value: input.value, evidence_path: rel, quote: input.quote },
       resolution: result.resolution, warnings: result.warnings, tasksRoot: configuration.tasksRoot });
     const installed = ctx.installedProfiles(agentsDirectory());
     const view = ctx.summary({ resolution: result.resolution, warnings: result.warnings, installedProfiles: installed, status: 'override', taskPath });
@@ -815,7 +776,8 @@ async function overrideCommand(args, root, cwd) {
     const blocked = ctx.ROLES.filter(role => view.profiles[role].diagnostics.some(item => item.severity === 'error' && item.field === 'max_turns'))
       .map(role => ({ role, cap: result.resolution.effective.profiles?.effective?.[role]?.max_turns ?? null, installed_max_turns: installed[role]?.max_turns ?? null }));
     const name = sequence => taskPath + '/records/' + String(sequence).padStart(6, '0') + '.json';
-    return print({ ok: true, override_id: appended.overrideRecord.event.override_id, record: name(appended.overrideRecord.sequence),
+    const auditSyncField = await autoSyncFor(files, taskPath);
+    return print({ ...(auditSyncField ? { audit_sync: auditSyncField } : {}), ok: true, override_id: appended.overrideRecord.event.override_id, record: name(appended.overrideRecord.sequence),
       resolution_record: name(appended.resolutionRecord.sequence), resolution_evidence: appended.evidencePath, set_aside_evidence: appended.setAside ?? null,
       stale_lock: appended.staleLock ?? null,
       supersedes: appended.overrideRecord.event.supersedes, applied_overrides: view.overrides.applied, superseded_overrides: view.overrides.superseded,
@@ -838,8 +800,9 @@ const ISO_NOW = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-
  * SubagentStart, SubagentStop and Agent/Task PostToolUse(Failure). Observations keep their timestamp source (hook times are
  * receipt times) and carry no session ID, agent ID or model. status: available | unbound | unavailable (never an error).
  */
-async function collectorObservations(root, taskPath) {
+async function collectorObservations(root, taskPath, files = repositoryTaskFiles(root)) {
   try {
+    if (files.central) return centralObservations(files, taskPath);
     const checkoutStore = projectStoreDir(root).dir;
     const userDir = userStoreDir(process.env);
     const dataDir = userDir && existsSync(userDir) ? userDir : undefined;
@@ -862,6 +825,21 @@ async function collectorObservations(root, taskPath) {
   } catch (error) {
     return { status: 'unavailable', observations: [], warnings: ['the collector could not be read (' + scrubRoot(root, firstLine(error?.message ?? error)) + '); progress uses task records only'] };
   }
+}
+/** Observations of a central task: its bound sessions in the sync store, events from the user store and capture/. */
+function centralObservations(files, taskPath) {
+  const { events, bindings } = auditSync.centralSources(files, taskPath);
+  if (!bindings.length) return { status: 'unbound', observations: [], warnings: [] };
+  const sessions = new Set(bindings.map(binding => binding.session_id));
+  const observations = [];
+  for (const event of events) {
+    if (!sessions.has(event?.session_id) || !Number.isFinite(Date.parse(event.timestamp))) continue;
+    const kind = event.kind === 'api_request' ? 'api_request' : event.kind === 'hook' && COLLECTOR_HOOKS.has(event.event) ? event.event : null;
+    if (!kind) continue;
+    observations.push({ at: new Date(Date.parse(event.timestamp)).toISOString(), source: 'collector', kind,
+      timestamp_source: event.timestamp_source === 'event' ? 'event' : 'received', sequence: null });
+  }
+  return { status: 'available', observations, warnings: [] };
 }
 /** Recorded configuration for progress: thresholds and command expectations from the latest resolution (version 2 only). */
 function progressSettings(effective) {
@@ -907,24 +885,26 @@ async function progressCommand(args, root) {
   }
   const taskPath = parsed.positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
   try {
-    const configuration = taskConfiguration(root, taskPath);
+    const files = filesFor(root);
+    const configuration = taskConfiguration(root, taskPath, { files });
     if (recordMode && configuration.configured && configuration.state === 'changed-unresolved') {
       throw preconditionError('config-changed-unresolved', CHANGED_NOTE + '; run runtime resume ' + taskPath + ' first', { changed_sources: [...configuration.changed_sources] });
     }
     const settings = progressSettings(configuration.configured ? configuration.latest.resolution.effective : null);
     const progress = await import('./progress.mjs');
-    const collector = await collectorObservations(root, taskPath);
+    const collector = await collectorObservations(root, taskPath, files);
     let result, appended = [], staleLock = null;
-    if (!recordMode) result = evaluateProgress(progress, readTaskRecords(root, taskPath, { tasksRoot: configuration.tasksRoot }), settings, collector, nowMs ?? Date.now());
+    if (!recordMode) result = evaluateProgress(progress, readTaskRecords(files.auditRoot, taskPath, { tasksRoot: configuration.tasksRoot }), settings, collector, nowMs ?? Date.now());
     else {
-      const written = appendProgressStates(root, taskPath, records => {
+      const written = appendProgressStates(files.auditRoot, taskPath, records => {
         result = evaluateProgress(progress, records, settings, collector, Date.now(), { recording: true });
         return result.events;
       }, { tasksRoot: configuration.tasksRoot });
       appended = written.appended; staleLock = written.staleLock ?? null;
     }
     const { live, current } = result;
-    print({ ok: true, evaluated_at: result.now, state: live.state, previous_recorded_state: result.previous,
+    const auditSyncField = recordMode ? await autoSyncFor(files, taskPath) : null;
+    print({ ...(auditSyncField ? { audit_sync: auditSyncField } : {}), ok: true, evaluated_at: result.now, state: live.state, previous_recorded_state: result.previous,
       reason_code: current && current.state === live.state ? current.reason_code : live.reason_code, reason: current && current.state === live.state ? current.reason : live.reason,
       recovery_action: live.recovery_action, phase: result.context.phase, open_wait: live.open_wait, last_progress: live.last_progress,
       collector: collector.status, thresholds: result.thresholds, thresholds_source: result.source, measures: result.measures,
@@ -945,17 +925,17 @@ async function progressCommand(args, root) {
  * when the task has no progress records; a held lock is reported as { recorded: false, reason: 'task-locked' } and never
  * fails the resume.
  */
-async function resumeProgress(root, taskPath) {
+async function resumeProgress(root, taskPath, files = filesFor(root)) {
   const tasksRoot = parentOf(taskPath);
   let records;
-  try { records = readTaskRecords(root, taskPath, { tasksRoot }); } catch { return null; }
+  try { records = readTaskRecords(files.auditRoot, taskPath, { tasksRoot }); } catch { return null; }
   if (!records.some(item => PROGRESS_TYPES.has(item.event.type))) return null;
   try {
-    const settings = progressSettings(latestConfigResolution(root, taskPath, { tasksRoot })?.resolution?.effective ?? null);
+    const settings = progressSettings(latestConfigResolution(files.auditRoot, taskPath, { tasksRoot })?.resolution?.effective ?? null);
     const progress = await import('./progress.mjs');
-    const collector = await collectorObservations(root, taskPath);
+    const collector = await collectorObservations(root, taskPath, files);
     let result;
-    const written = appendProgressStates(root, taskPath, locked => {
+    const written = appendProgressStates(files.auditRoot, taskPath, locked => {
       result = evaluateProgress(progress, locked, settings, collector, Date.now(), { recording: true });
       return result.events;
     }, { tasksRoot });
@@ -974,6 +954,30 @@ async function resumeProgress(root, taskPath) {
 function lockedPrecondition(root, error) {
   console.log(JSON.stringify({ kind: 'kordrun-precondition', code: 'task-locked', message: scrubRoot(root, error.message), details: {} }, null, 2));
   return 3;
+}
+
+/**
+ * Bounded automatic sync after a write of an opted-in task (2 s connect, 10 s total, backoff respected). Never throws and never
+ * changes the exit code; null for projects that keep their audit in the repository.
+ */
+async function autoSyncFor(files, taskPath) {
+  if (!files?.central || typeof taskPath !== 'string') return null;
+  return auditSync.autoSync(files, taskPath.replaceAll('\\', '/').replace(/\/+$/, ''));
+}
+const AUDIT_PRECONDITIONS = new Set([auditSync.TASK_NOT_LOCAL, auditSync.SYNC_UNAVAILABLE, auditSync.CENTRAL_INVALID]);
+/** The stderr line `record` prints for an opted-in task after its automatic sync (stdout stays unchanged). */
+function syncLine(sync) {
+  const pending = sync.pending ? ' (pending: ' + sync.pending.documents + ' documents, ' + sync.pending.requests + ' requests, ' + sync.pending.outbox + ' batches)' : '';
+  return 'Kordrun audit sync: ' + sync.status + pending + '\n';
+}
+/** record for an opted-in task: the automatic sync (stderr line) and, after outcome records with audit.summary, the summary. */
+async function afterCentralRecord(files, taskPath, before) {
+  try {
+    const records = readTaskRecords(files.auditRoot, taskPath, { tasksRoot: parentOf(taskPath) });
+    if (files.project.summary && records.slice(before).some(record => record.event.type === 'outcome')) auditSync.writeSummary(files, taskPath);
+  } catch { /* the summary never fails the record */ }
+  const sync = await autoSyncFor(files, taskPath);
+  if (sync) process.stderr.write(syncLine(sync));
 }
 
 export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
@@ -1007,39 +1011,88 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('  JSON on stdout; exit 0 ok, 2 invalid input, 3 precondition)');
     console.log('override <task-dir> --input <file>   (configured tasks: record one explicit user instruction {pointer, value, evidence_path, quote};');
     console.log('  JSON on stdout; exit 0 recorded, 1 rejected by the loader, 2 invalid input, 3 precondition)');
+    console.log('sync <task-dir> | sync --all | sync status | sync verify <task-dir> | summary <task-dir> [--write]   (projects with config version 3');
+    console.log('  audit.storage central: upload the local audit store, show pending items, compare with the service, render the task summary)');
     console.log('<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a repository with a committed kordrun.config.json.');
     console.log('Only verify run executes configured commands: the run lines of committed version 2 configuration, inside that one runtime call');
     console.log('(not checked one by one against Claude permission rules). verify select only renders lines for your permission-checked shell tool.');
     return;
   }
   const root = rootAt(cwd);
+  try { return await run(command, args, root, cwd); } catch (error) {
+    // Central audit preconditions (task not in the local store, no sync store, invalid central settings): JSON, exit 3.
+    if (error?.code !== PRECONDITION || !AUDIT_PRECONDITIONS.has(error.precondition)) throw error;
+    console.log(JSON.stringify({ kind: 'kordrun-precondition', code: error.precondition, message: scrubRoot(root, error.message), details: error.details ?? {} }, null, 2));
+    return 3;
+  }
+}
+async function run(command, args, root, cwd) {
   if (command === 'prepare') { if (args.length) throw new Error('prepare takes no arguments.'); console.log(JSON.stringify(prepare(root), null, 2)); return; }
   if (command === 'record') {
-    const { task, tasksRoot } = taskContext(root, args[0]);
+    const files = filesFor(root);
+    const { task, tasksRoot } = taskContext(root, args[0], undefined, files);
+    const taskPath = typeof args[0] === 'string' ? args[0].replaceAll('\\', '/').replace(/\/+$/, '') : args[0];
+    let before = 0;
+    if (files.central) { try { before = readTaskRecords(files.auditRoot, taskPath, { tasksRoot }).length; } catch { before = 0; } }
     // The running artifact's own agent definitions: the recorder recomputes configured-task profile_evidence from them.
     // The task's workflow (task.json) drives the lightweight-route dispatch rules (P2); a held task lock is exit 3 (P1).
+    let code;
     try {
       // Live project agent and skill checks for new and replacement dispatches (routing.mjs, detectConfig git pattern).
-      return await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
-        repository: routing.repositoryDeps(root, git) });
+      code = await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
+        repository: routing.repositoryDeps(root, git), ...(files.central ? { files } : {}) });
     } catch (error) {
       if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
       throw error;
     }
+    if (files.central) await afterCentralRecord(files, taskPath, before);
+    return code;
   }
   if (command === 'report') {
     if (!taskPattern.test(args[0] ?? '') && !genericTaskPath(args[0])) throw new Error('Supply one task directory: docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
-    const tasksRoot = reportTasksRoot(root, args[0]); taskAt(root, args[0]); return report(args, root, { tasksRoot }); }
+    const tasksRoot = reportTasksRoot(root, args[0]);
+    const files = filesFor(root);
+    taskAt(root, args[0], undefined, files);
+    // An opted-in task's report goes into the store (metrics/ under its tree folder) with its central telemetry sources.
+    return report(args, root, { tasksRoot, ...(files.central ? { taskRoot: files.auditRoot, sources: auditSync.centralSources(files, args[0]) } : {}) }); }
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
   if (command === 'override') return overrideCommand(args, root, cwd);
   if (command === 'progress') return progressCommand(args, root);
   if (['verify', 'ci', 'delivery-context', 'ci-readiness', 'dispatch-profile', 'routing'].includes(command)) return consumer(command, args, root, cwd);
+  if (command === 'sync' || command === 'summary') {
+    let files = null;
+    try { files = filesFor(root); } catch (error) {
+      if (error?.code !== PRECONDITION) throw error;
+      console.log(JSON.stringify({ kind: 'kordrun-precondition', code: error.precondition, message: scrubRoot(root, error.message), details: error.details ?? {} }, null, 2));
+      return 3;
+    }
+    const requireTask = taskPath => {
+      if (!validTaskPath(taskPath) || parentOf(taskPath) !== files.project?.tasksRoot) throw preconditionError('task-invalid', OUTSIDE_ROOT);
+      auditSync.requireLocalTask(files, taskPath);
+    };
+    let result;
+    try { result = await auditSync.syncMain(command, args, { files, requireTask }); } catch (error) {
+      if (error?.code !== PRECONDITION) throw error;
+      result = { output: { kind: 'kordrun-precondition', code: error.precondition, message: scrubRoot(root, error.message), details: error.details ?? {} }, exitCode: 3 };
+    }
+    if (result.sync) {
+      const sync = await autoSyncFor(files, result.sync);
+      if (sync) result.output = { ...result.output, audit_sync: sync };
+    }
+    console.log(JSON.stringify(result.output, null, 2));
+    return result.exitCode;
+  }
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
       'prompt-file': { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });
     if (positionals.length !== 1 || !values['prompt-file']) throw new Error('start needs one slug and --prompt-file.');
     const prompt = readFileSync(resolve(cwd, values['prompt-file']), 'utf8').replace(/^\uFEFF/, '');
-    console.log(JSON.stringify(startPortable({ cwd: root, slug: positionals[0], prompt, workflow: values.workflow, branch: values.branch, base: values.base }), null, 2));
+    const started = startPortable({ cwd: root, slug: positionals[0], prompt, workflow: values.workflow, branch: values.branch, base: values.base });
+    if (started.audit) {
+      const sync = await autoSyncFor(filesFor(root), started.taskPath);
+      if (sync) started.audit_sync = sync;
+    }
+    console.log(JSON.stringify(started, null, 2));
     return;
   }
   if (['resume', 'bind'].includes(command)) {
@@ -1058,8 +1111,16 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
         return 3;
       }
       // C6: only tasks that already have progress records; otherwise the resume output is unchanged.
-      const progress = await resumeProgress(root, positionals[0].replaceAll('\\', '/').replace(/\/+$/, ''));
+      const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
+      const progress = await resumeProgress(root, taskPath);
       if (progress) resumed.progress = progress;
+      // Opted-in projects: the audit store location for the coordinator, then a bounded automatic sync.
+      const files = filesFor(root);
+      if (files.central) {
+        resumed.audit = auditSync.auditView(files, taskPath);
+        const sync = await autoSyncFor(files, taskPath);
+        if (sync) resumed.audit_sync = sync;
+      }
       console.log(JSON.stringify(resumed, null, 2));
     }
     return;

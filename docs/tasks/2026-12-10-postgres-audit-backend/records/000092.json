@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 92,
+  "recorded_at": "2026-12-10T13:56:17.004Z",
+  "event": {
+    "type": "progress",
+    "phase": "deliver",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "ci",
+      "action": "end",
+      "ref": "70bd01e333083e84e0c01774162d7f7b7d678f95",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "CI wait on the closure head ended: ci-terminal, decision ready."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B057",
+    "index": 1,
+    "count": 3,
+    "sha256": "a5142b6f68a3a102b9408e7f4ec9d7cdfef6edd2282b6e80be7bac5fe2c2db1e"
+  }
+}

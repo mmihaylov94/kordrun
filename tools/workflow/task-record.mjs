@@ -2,16 +2,16 @@
 // Advisory task records. These observations do not grant publication or certify runtime/CI state.
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { hostname, uptime } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { evaluateProfile, evaluationInput, agentChangeReason, anchorInstalled, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
+import { pathOK, sha256Utf8Lf, EVIDENCE_ALGORITHM } from './audit-hash.mjs';
 
 const MARKER = '<!-- dayflow-generated-task-record:1 -->';
 const MAX = 2 * 1024 * 1024;
-const EVIDENCE_ALGORITHM = 'sha256-utf8-lf-v1';
 const DEFAULT_TASKS_ROOT = 'docs/tasks';
 const CONFIG_SOURCES = ['kordrun.config.json', 'shared', 'task-overrides'];
 const CONFIG_PHASES = ['start', 'resume', 'override'];
@@ -32,14 +32,59 @@ const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,7
 const sha = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const md = value => String(value ?? 'unavailable').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('|', '\\|').replaceAll('\n', ' ').replaceAll('\r', ' ').replaceAll('`', "'");
-const pathOK = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 &&
-  !/[\\:\0]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..' &&
-    !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 function present(path) {
   try { lstatSync(path); return true; } catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
+}
+// Durable writes for central audit trees only (plan revision 3 section 5.1: record and evidence writes in a tree are fsynced).
+// A tree root is registered when a recorder call resolves a task-file root that holds the tree marker; repository roots are
+// never registered, so repository tasks keep plain writes (no fsync, no extra file handles).
+const durableRoots = new Set();
+function registerTaskRoot(canonicalRoot) {
+  if (!durableRoots.has(canonicalRoot) && auditTreeProject(canonicalRoot)) durableRoots.add(canonicalRoot);
+}
+function durableRoot(path) {
+  if (!durableRoots.size) return null;
+  for (const root of durableRoots) if (path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)) return root;
+  return null;
+}
+const isDurable = path => durableRoot(path) !== null;
+// Central trees only (F001 F2): the offline audit sync journals every revision the recorder writes. The observer is set by
+// audit-sync.mjs; it is never called for repository roots, and its failures never fail the write (the sync scan catches up).
+let writeObserver = null;
+/** Set the central-tree write observer: fn(treeRoot, absolutePath) after a durable file lands at its final name. */
+export function setTaskWriteObserver(fn) { writeObserver = typeof fn === 'function' ? fn : null; }
+function observeWrite(path) {
+  if (!writeObserver) return;
+  const root = durableRoot(path);
+  if (root === null) return;
+  try { writeObserver(root, path); } catch { /* best effort; the sync scan journals the current bytes */ }
+}
+/** fsync a directory so a new or renamed entry survives a crash; skipped on Windows, where directories cannot be fsynced. */
+function syncDirectory(path) {
+  if (process.platform === 'win32') return;
+  let fd;
+  try { fd = openSync(path, 'r'); fsyncSync(fd); } catch { /* not supported by this filesystem */ } finally { if (fd !== undefined) closeSync(fd); }
+}
+/** Exclusive create; inside a central tree the bytes and the parent directory entry are flushed to disk. */
+function writeNewFile(path, data, encoding = 'utf8') {
+  if (!isDurable(path)) { writeFileSync(path, data, { ...(encoding ? { encoding } : {}), flag: 'wx' }); return; }
+  const fd = openSync(path, 'wx');
+  try { writeSync(fd, typeof data === 'string' ? Buffer.from(data, encoding ?? 'utf8') : data); fsyncSync(fd); } finally { closeSync(fd); }
+  syncDirectory(dirname(path));
+  observeWrite(path);
+}
+/** mkdir; inside a central tree the new entry is flushed in its parent directory. */
+function makeDir(path) {
+  mkdirSync(path);
+  if (isDurable(path)) syncDirectory(dirname(path));
+}
+/** rename; inside a central tree the parent directory is flushed afterwards. */
+function renameDurable(from, to) {
+  renameSync(from, to);
+  if (isDurable(to)) { syncDirectory(dirname(to)); observeWrite(to); }
 }
 function keys(value, allowed, required = []) {
   if (!object(value) || Object.keys(value).some(key => !allowed.includes(key)) || required.some(key => !Object.hasOwn(value, key))) {
@@ -53,7 +98,7 @@ function directory(root, relative, create = false) {
     current = join(current, part);
     if (!present(current)) {
       if (!create) throw new Error('Audit directory does not exist.');
-      mkdirSync(current);
+      makeDir(current);
     }
     const stat = lstatSync(current);
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Audit directories must not be links.');
@@ -79,9 +124,12 @@ function taskLocation(taskPath, tasksRoot) {
       !pathOK(taskPath)) throw new Error('Use a repository-relative ' + base + '/<task-id>.');
   return { tasksRoot: base, taskId: taskPath.slice(prefix.length) };
 }
-function taskDirectory(root, taskPath, tasksRoot) {
+// taskRoot is the task-file root (task-files.mjs): the repository, or a central audit tree for opted-in projects.
+function taskDirectory(taskRoot, taskPath, tasksRoot) {
   taskLocation(taskPath, tasksRoot);
-  const task = directory(realpathSync(root), taskPath);
+  const canonicalRoot = realpathSync(taskRoot);
+  registerTaskRoot(canonicalRoot);
+  const task = directory(canonicalRoot, taskPath);
   const metadata = JSON.parse(readFileSync(file(task, 'task.json'), 'utf8'));
   if (!object(metadata) || metadata.id !== taskPath.split('/').at(-1)) throw new Error('Task identity does not match its directory.');
   return task;
@@ -501,7 +549,7 @@ function evidence(task, event) {
     throw error;
   }
   if (event.type === 'outcome' && !content.trim()) throw new Error('Final outcome report must not be empty.');
-  return { path, algorithm: EVIDENCE_ALGORITHM, sha256: digest(content.replaceAll('\r\n', '\n')) };
+  return { path, algorithm: EVIDENCE_ALGORITHM, sha256: sha256Utf8Lf(content) };
 }
 function stateFor(records) {
   const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [],
@@ -1247,7 +1295,7 @@ function writeViews(task, records, targets) {
   directory(task, 'agents', true); directory(task, 'records', true);
   for (const target of targets) if (target.legacy) {
     directory(task, 'records/legacy', true);
-    if (!present(join(task, target.backup))) writeFileSync(join(task, target.backup), target.bytes, { flag: 'wx' });
+    if (!present(join(task, target.backup))) writeNewFile(join(task, target.backup), target.bytes, null);
   }
   const output = views(records);
   const historical = targets.filter(target => present(join(task, target.backup)));
@@ -1258,8 +1306,8 @@ function writeViews(task, records, targets) {
   for (const target of targets) {
     const temporary = target.path + '.' + randomUUID() + '.tmp';
     try {
-      writeFileSync(temporary, output[target.relative === 'status.md' ? 'status' : 'ledger'], { encoding: 'utf8', flag: 'wx' });
-      renameSync(temporary, target.path);
+      writeNewFile(temporary, output[target.relative === 'status.md' ? 'status' : 'ledger']);
+      renameDurable(temporary, target.path);
     } finally { if (present(temporary)) unlinkSync(temporary); }
   }
   return output;
@@ -1321,7 +1369,7 @@ function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoo
   const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository });
   const targets = viewTargets(task, adoptLegacy);
   directory(task, 'records', true);
-  writeFileSync(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+  writeNewFile(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
   records.push(record);
   // If a generated view write is interrupted, --render rebuilds from the durable record.
   return { record, records, ...writeViews(task, records, targets) };
@@ -1392,7 +1440,7 @@ function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRo
   }
   const targets = viewTargets(task, adoptLegacy);
   const folder = directory(task, 'records', true);
-  for (const record of appended) writeFileSync(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+  for (const record of appended) writeNewFile(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
   const output = { kind: 'kordrun-record-batch', batch_id: id, status: existing.length ? 'completed-retry' : 'recorded', appended: appended.map(path), existing: existing.map(path) };
   return { batch: output, appended, records: accumulated, ...writeViews(task, accumulated, targets) };
 }
@@ -1450,9 +1498,10 @@ export function initializeTask(root, taskPath, { taskBytes, prompt, resolution, 
   const content = resolutionText(root, taskId, resolution, warnings);
   const event = configEvent('start', resolution.project_id, taskId, [], null, 1);
   const canonical = realpathSync(root);
+  registerTaskRoot(canonical);
   const created = [];
   const makeDirectory = path => {
-    if (!present(path)) { mkdirSync(path); created.push({ path, folder: true }); }
+    if (!present(path)) { makeDir(path); created.push({ path, folder: true }); }
     const stat = lstatSync(path);
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Audit directories must not be links.');
   };
@@ -1460,7 +1509,7 @@ export function initializeTask(root, taskPath, { taskBytes, prompt, resolution, 
     let current = canonical;
     for (const part of location.tasksRoot.split('/')) makeDirectory(current = join(current, part));
     const task = join(current, taskId);
-    try { mkdirSync(task); } catch (error) {
+    try { makeDir(task); } catch (error) {
       if (error.code === 'EEXIST') throw new Error('Task directory already exists: ' + taskPath + '.');
       throw error;
     }
@@ -1471,7 +1520,7 @@ export function initializeTask(root, taskPath, { taskBytes, prompt, resolution, 
       for (const part of parts) makeDirectory(parent = join(parent, part));
       const path = join(parent, name);
       created.push({ path, folder: false });
-      writeFileSync(path, data, { encoding: 'utf8', flag: 'wx' });
+      writeNewFile(path, data);
     };
     write('prompts/001.md', prompt);
     write(event.resolution_path, content);
@@ -1514,7 +1563,7 @@ function appendConfigResolutionLocked(root, taskPath, { phase = 'resume', resolu
     record = { schema_version: 1, sequence, recorded_at: new Date().toISOString(), event, evidence: evidence(task, event) };
     stateFor([...records, record]);
     recordFile = join(directory(task, 'records', true), recordName(sequence));
-    writeFileSync(recordFile, JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    writeNewFile(recordFile, JSON.stringify(record, null, 2) + '\n');
   } catch (error) {
     // Remove the new evidence only while no record can reference it.
     if (created && (recordFile === null || !present(recordFile))) { try { unlinkSync(target); } catch { /* identical bytes are reused next time */ } }
@@ -1557,7 +1606,31 @@ const PID_NAMESPACE = /^pid:\[\d+\]$/;
  * the raw `git rev-parse --git-dir` output when absolute) with `<git-dir>`. A linked worktree's git directory is outside its
  * checkout, so scrubbing the checkout root alone would miss it.
  */
+/** The marker file at the root of a central audit tree (audit-sync.mjs); a repository never contains it. */
+export const AUDIT_TREE_MARKER = 'kordrun-audit-tree.json';
+/** The project folder of a central audit tree rooted at `root` (its parent), or null for a repository root. */
+export function auditTreeProject(root) {
+  try {
+    const stat = lstatSync(join(root, AUDIT_TREE_MARKER));
+    return stat.isFile() && !stat.isSymbolicLink() ? dirname(resolve(root)) : null;
+  } catch { return null; }
+}
 function lockLocation(root, taskPath) {
+  // A central audit tree keeps its task locks beside the tree (<store>/projects/<id>/locks), labelled without machine paths.
+  const project = auditTreeProject(root);
+  if (project) {
+    const name = digest(taskPath).slice(0, 24) + '.lock';
+    const forms = new Set([project]);
+    for (const real of [realpathSync, realpathSync.native]) { try { forms.add(real(project)); } catch { /* not resolvable */ } }
+    for (const form of [...forms]) forms.add(form.replaceAll('\\', '/'));
+    const ordered = [...forms].filter(form => form.length > 1).sort((a, b) => b.length - a.length);
+    const clean = value => { let result = value; for (const form of ordered) result = result.split(form).join('<audit-store>'); return result; };
+    const redact = error => {
+      if (error && typeof error === 'object') for (const key of ['message', 'path', 'dest']) if (typeof error[key] === 'string') error[key] = clean(error[key]);
+      return error;
+    };
+    return { lock: join(project, 'locks', name), label: '<audit-store>/locks/' + name, redact };
+  }
   const raw = execFileSync('git', ['rev-parse', '--git-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const gitDir = resolve(root, raw);
   const name = digest(taskPath).slice(0, 24) + '.lock';
@@ -1767,9 +1840,9 @@ function writeNewEvidence(task, relative, content) {
       if (!present(file(task, stem + '.orphaned-' + k + '.json', { missing: true }))) setAside = stem + '.orphaned-' + k + '.json';
     }
     if (setAside === null) throw new Error('Too many set-aside configuration evidence files for ' + relative + '; inspect them.');
-    renameSync(target, file(task, setAside, { missing: true }));
+    renameDurable(target, file(task, setAside, { missing: true }));
   }
-  writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' });
+  writeNewFile(target, content);
   return { created: true, setAside };
 }
 
@@ -1808,9 +1881,9 @@ function appendTaskOverrideLocked(root, taskPath, { override, resolution, warnin
   try {
     resolutionRecord = { schema_version: 1, sequence: records.length + 2, recorded_at: new Date().toISOString(), event: configEventValue, evidence: evidence(task, configEventValue) };
     stateFor([...records, overrideRecord, resolutionRecord]);
-    writeFileSync(join(folder, recordName(overrideRecord.sequence)), JSON.stringify(overrideRecord, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    writeNewFile(join(folder, recordName(overrideRecord.sequence)), JSON.stringify(overrideRecord, null, 2) + '\n');
     resolutionFile = join(folder, recordName(resolutionRecord.sequence));
-    writeFileSync(resolutionFile, JSON.stringify(resolutionRecord, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    writeNewFile(resolutionFile, JSON.stringify(resolutionRecord, null, 2) + '\n');
   } catch (error) {
     // The resolution evidence is referenced only by the resolution record: while that record is missing the evidence is
     // removed, so nothing unreferenced blocks the next append. An override record written without its resolution stays
@@ -1850,7 +1923,7 @@ function appendProgressStatesLocked(root, taskPath, events, { tasksRoot, now } =
   const targets = viewTargets(task, false);
   const folder = directory(task, 'records', true);
   for (const record of appended) {
-    writeFileSync(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    writeNewFile(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
     records.push(record);
   }
   return { appended, records, ...writeViews(task, records, targets) };
@@ -1878,7 +1951,7 @@ export function latestConfigResolution(root, taskPath, { tasksRoot } = {}) {
  * CLI (also the runtime `record` command). `repository` ({agent(name), skill(name)} from routing.repositoryDeps) is passed only by the
  * plugin runtime; without it, dispatches with a project agent or non-empty skills are refused (fail closed).
  */
-export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow, repository } = {}) {
+export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow, repository, files } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     input: { type: 'string' }, render: { type: 'boolean' }, 'adopt-legacy': { type: 'boolean' }, help: { type: 'boolean' },
   } });
@@ -1895,7 +1968,8 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
     return;
   }
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');
-  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
+  // The runtime passes its task-file root (task-files.mjs): the repository, or a central audit tree for opted-in projects.
+  const root = files ? files.auditRoot : execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
   const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow, repository };
   if (values.render) renderTask(root, positionals[0], options);
   else {

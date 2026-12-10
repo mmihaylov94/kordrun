@@ -105,7 +105,14 @@ export function policyFrom(result) {
     configured: true, remote: repository.remote, tasksRoot: tasks.root, prefixes: { ...tasks.branch_prefixes },
     protectedBranches: [...repository.protected_branches], defaultBranch: repository.default_branch,
     newTaskBase: tasks.new_task.base, scratchDir: tasks.scratch_dir, projectId: project.id,
+    // Version 3 only, so version 1 and 2 policies keep their exact shape.
+    ...(result.config.audit ? { audit: { storage: result.config.audit.storage, summary: result.config.audit.summary } } : {}),
   });
+}
+
+/** True for a successful version 3 configuration that keeps the task audit in the central sync store. */
+export function auditCentral(result) {
+  return Boolean(result?.ok && result.config?.audit?.storage === 'central');
 }
 
 /** Raw launch arguments become launch-argument override entries with task.json as evidence. Slug is not overridable. */

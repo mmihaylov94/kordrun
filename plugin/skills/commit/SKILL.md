@@ -57,9 +57,10 @@ and stop with exactly "committed locally; CI not run; not ready".
    failure blocks delivery until fixed. No blanket full-suite run for tiny changes.
    Inspect configured CI workflows and run applicable local equivalents; label remote-only checks.
 4. Stage explicit paths only; never git add ., -A, -u or git commit -a. Review the staged diff, including
-   task records. Match the repository's commit style with a short imperative subject and useful why.
+   task records (central storage: the only staged task path is the optional summary; see the central-audit block below). Match the repository's commit style with a short imperative subject and useful why.
    Write multiline commit text to a temporary file and use git commit -F. Never amend, force, bypass
-   hooks or change Git identity. Separate unrelated concerns; do not split the audit from its feature.
+   hooks or change Git identity. Separate unrelated concerns; do not split the audit from its feature
+   (central storage: the audit stays in the store, so only code and the optional summary are committed).
 5. Verify the commit/tree and working status. Query PRs with argv.pr_lookup (exact head branch,
    default_branch base, --repo repository_slug). Before pushing updates to an open ready PR, convert it
    to draft (argv.pr_convert_to_draft with the number). If that fails, stop publication and report why;
@@ -78,7 +79,18 @@ and stop with exactly "committed locally; CI not run; not ready".
    Failures return through focused fix/test/review/docs and a new commit; recheck that new head.
 7. Reconcile remaining gates and supply explicit open_items (or []) in each delivery record. Preserve historical checkpoints; do not leave completed push/check items in current status. Record publication/observed checks once in immutable evidence and a task-record delivery entry; link that evidence from delivery.md and the PR body. Before an audit closure commit, the generated published status must direct readers to the PR for later final-head CI/readiness, not leave obsolete push/check instructions. Do not claim a
    commit contains its own hash or its future CI outcome. See the audit closure rule in the workflow
-   guide: one audit closure commit is allowed, and its own remote checks must also be verified.
+   guide: one audit closure commit is allowed, and its own remote checks must also be verified (central storage: no
+   audit closure commit; record delivery in the store and check runtime sync status, see the central-audit block below).
 
 Report commit, branch, PR, checks that actually ran and remaining gaps. If push/auth fails, preserve
 the local commit and record recovery; never print tokens, change credential stores or retry blindly.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+For a task whose resume output shows `audit.storage` "central": `runtime report <task-dir>` writes the metrics into the
+store, not the checkout. Stage no `<tasks.root>` path except `<tasks.root>/<task-id>.md`, written by
+`runtime summary <task-dir> --write` (`summary --write`; automatic after outcome records when the project enables
+`audit.summary`). Make no audit-only commits: the audit
+reaches the central service through `runtime sync`, not through Git.
+<!-- /kordrun:central-audit -->

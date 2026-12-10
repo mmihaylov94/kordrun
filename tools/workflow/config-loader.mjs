@@ -15,7 +15,7 @@ import {
 } from './config-schema.mjs';
 
 export const PROJECT_CONFIG_FILE = 'kordrun.config.json';
-export const SUPPORTED_SCHEMA_VERSIONS = Object.freeze([1, 2]);
+export const SUPPORTED_SCHEMA_VERSIONS = Object.freeze([1, 2, 3]);
 export const SUPPORTED_PLATFORMS = Object.freeze(['windows', 'linux']);
 
 const P = PROJECT_CONFIG_FILE;
@@ -300,6 +300,15 @@ function loadSchemaV2() {
   schemaV2 = schema;
   return schemaV2;
 }
+// The version 3 schema (version 2 plus `audit`) is read only for documents that declare version 3.
+let schemaV3 = null;
+function loadSchemaV3() {
+  if (schemaV3) return schemaV3;
+  const schema = readAssetJson('../../docs/workflow-config/project-config.v3.schema.json').value;
+  checkSchemaKeywords(schema);
+  schemaV3 = schema;
+  return schemaV3;
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // Options
@@ -333,13 +342,16 @@ function checkOptions(options) {
   let task = null;
   if (options.task !== undefined) {
     if (!isObject(options.task)) throw argumentError('task must be an object.');
-    for (const key of Object.keys(options.task)) if (!['path', 'overrides'].includes(key)) throw argumentError(`Unknown task member '${key}'.`);
-    const { path, overrides = [] } = options.task;
+    for (const key of Object.keys(options.task)) if (!['path', 'overrides', 'root'].includes(key)) throw argumentError(`Unknown task member '${key}'.`);
+    const { path, overrides = [], root: taskRoot } = options.task;
+    // Optional task-file root (a central audit tree, plan revision 3 section 5.1): task.json and override evidence are read
+    // there instead of the repository. Absent: the repository, unchanged.
+    if (taskRoot !== undefined && (typeof taskRoot !== 'string' || !isAbsolute(taskRoot))) throw argumentError('task.root must be an absolute path.');
     if (typeof path !== 'string' || classifyPathDefect(path) || classifyPathRule(path) || !RELATIVE_PATH.test(path)) {
       throw argumentError('task.path must be a repository-relative POSIX path.');
     }
     if (!Array.isArray(overrides)) throw argumentError('task.overrides must be an array.');
-    task = { path, overrides };
+    task = taskRoot === undefined ? { path, overrides } : { path, overrides, root: taskRoot };
   }
   return { root: options.repositoryRoot, platform: options.platform, git: options.git, flags, env, file, defaults, task };
 }
@@ -430,6 +442,10 @@ export function loadConfig(options) {
   let rootReal;
   try { rootReal = realpathSync.native(opts.root); } catch { throw coded(Error, 'ERR_KORDRUN_NOT_REPOSITORY', 'repositoryRoot does not exist.'); }
   if (!statSync(rootReal).isDirectory()) throw coded(Error, 'ERR_KORDRUN_NOT_REPOSITORY', 'repositoryRoot is not a directory.');
+  let taskRootReal = rootReal;
+  if (opts.task?.root !== undefined) {
+    try { taskRootReal = realpathSync.native(opts.task.root); } catch { throw argumentError('task.root does not exist.'); }
+  }
   const git = guardGit(opts.git ?? createGitAdapter({ env: process.env }), rootReal);
   const top = git(['rev-parse', '--show-toplevel']);
   if (top.status !== 0) {
@@ -496,10 +512,10 @@ export function loadConfig(options) {
     return versionDiagnostic('version.unsupported', `unsupported schema_version ${version}; no migration is guessed`,
       `a supported version (supported: ${supported})`, 'use a workflow package that supports it');
   }
-  const versionSchema = version === 2 ? loadSchemaV2() : schema;
+  const versionSchema = version === 3 ? loadSchemaV3() : version === 2 ? loadSchemaV2() : schema;
 
   const state = {
-    opts, platform, schema: versionSchema, version, defaults, sharedLabel, git, rootReal, doc, positions, warnings,
+    opts, platform, schema: versionSchema, version, defaults, sharedLabel, git, rootReal, taskRootReal, doc, positions, warnings,
     schemaErrors: validateAgainstSchema(versionSchema, doc, positions), bad: [],
   };
   const projectDiagnostics = projectPhase(state);
@@ -755,7 +771,8 @@ function projectPhase(state) {
     }
   }
 
-  if (state.version === 2) versionTwoRules(state, add, ok);
+  // Version 3 is version 2 plus `audit`, so the version 2 rules apply to both.
+  if (state.version >= 2) versionTwoRules(state, add, ok);
 
   items.sort((a, b) => a.offset - b.offset || a.seq - b.seq || (a.pointer < b.pointer ? -1 : a.pointer > b.pointer ? 1 : 0));
   return items.map(item => item.diagnostic);
@@ -1117,7 +1134,7 @@ function taskPhase(state) {
     }
   }
   if (recordReadable) {
-    const walk = walkPath(state.rootReal, recordPath);
+    const walk = walkPath(state.taskRootReal, recordPath);
     let bytes = null;
     if (walk.kind === 'file') {
       const read = readBoundedFile(walk.absolute);
@@ -1242,7 +1259,7 @@ function taskPhase(state) {
       const relative = validEvidencePath(evidence) && evidence.startsWith(taskPath + '/') ? evidence.slice(taskPath.length + 1) : null;
       const managed = relative === null || relative === 'task.json' || relative === 'status.md' || relative === 'agents/execution.md' || relative.startsWith('records/');
       let walk = null;
-      if (!managed) walk = walkPath(state.rootReal, evidence);
+      if (!managed) walk = walkPath(state.taskRootReal, evidence);
       let readable = null;
       if (walk && walk.kind === 'file') {
         const read = readBoundedFile(walk.absolute);
@@ -1526,7 +1543,8 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
     branch_prefixes: { ...shared.tasks.branch_prefixes, ...(project.tasks.branch_prefixes ?? {}) },
     new_task: { base: project.tasks.new_task?.base ?? `${remote}/${repository.default_branch}` },
   };
-  const v2 = state.version === 2;
+  // Version 3 keeps every version 2 field; it adds only `audit`.
+  const v2 = state.version >= 2;
   const commands = project.commands ?? {};
   const resolvedCommands = plainEntries(Object.keys(commands).map(id => {
     const command = commands[id];
@@ -1554,7 +1572,7 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
   const record = task.record;
   const config = {
     platform,
-    schema_version: v2 ? 2 : 1,
+    schema_version: state.version,
     project: project.project,
     repository,
     tasks,
@@ -1589,6 +1607,8 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
     };
     config.progress = { thresholds: { ...(project.progress?.thresholds ?? {}) } };
   }
+  // Version 3 only (versions 1 and 2 resolve byte-identically): the audit storage opt-in with its defaults.
+  if (state.version === 3) config.audit = { storage: project.audit?.storage ?? 'repository', summary: project.audit?.summary ?? false };
   const safe = redactValue(toPlain(config));
   for (const key of Object.keys(safe.machine)) if (safe.machine[key] !== null) safe.machine[key] = REDACTED;
   const sources = [

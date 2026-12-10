@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "sequence": 143,
+  "recorded_at": "2026-12-10T20:39:21.891Z",
+  "event": {
+    "type": "outcome",
+    "follow_up_id": "F001",
+    "outcome": "completed",
+    "evidence_path": "follow-ups/F001/outcomes/001.md"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/outcomes/001.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "ae2c749e3cf996941dba36913da087d0480f254669a2c4828e96ffa5f273cfb5"
+  },
+  "batch": {
+    "id": "B072",
+    "index": 4,
+    "count": 5,
+    "sha256": "236ec47aace3e9c7638eace34064a76f07f35277677c4cdde563fed01b82e91b"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 3,
+  "recorded_at": "2026-12-10T09:09:37.794Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "plan",
+    "next_action": "Dispatch the planner.",
+    "open_items": [
+      "Planner draft",
+      "Owner questions (including local PostgreSQL server availability)",
+      "Plan critique"
+    ],
+    "summary": "Task started and bound; route escalated to full at scoping. Planner drafts the plan."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B001",
+    "index": 3,
+    "count": 4,
+    "sha256": "692ac0c1b9bc58e0c23a376cad40371594256fefe7fa7a882b94dca8a7efe929"
+  }
+}

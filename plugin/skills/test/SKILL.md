@@ -104,3 +104,10 @@ Recorded task overrides apply here: /task/extra_verification command IDs are par
 must run like configured commands. A local-commit task (delivery_mode local-commit) still needs the
 full local gate before its commit, but no remote CI follows: report its outcome as "committed locally;
 CI not run; not ready", never as CI passed or ready.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+For a task whose resume output shows `audit.storage` "central", `runtime verify run` writes its evidence into the store
+automatically (under `audit_dir`) and syncs it; there is nothing to stage or commit for the evidence.
+<!-- /kordrun:central-audit -->

@@ -70,3 +70,12 @@ or a PR was accepted or merged.
 Historical tasks remain readable without outcomes and show "not recorded". Do not backfill them.
 On the next continuation, save the new round's outcome using this protocol. Older installed recorders
 do not recognize the additive outcome event; use the updated plugin to record or read it.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+For projects with config version 3 `audit.storage` central, numbered outcome reports (`outcomes/NNN.md`,
+`follow-ups/Fnnn/outcomes/NNN.md`) and their hashed outcome records live in the machine-local sync store under `audit_dir`
+and are uploaded by `runtime sync`. The optional summary `<tasks.root>/<task-id>.md` (written after each outcome record when
+`audit.summary` is true, or by `runtime summary <task-dir> --write`) is the only repository file of such a task.
+<!-- /kordrun:central-audit -->

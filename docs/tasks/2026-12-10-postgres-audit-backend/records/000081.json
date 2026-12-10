@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 81,
+  "recorded_at": "2026-12-10T13:11:25.380Z",
+  "event": {
+    "type": "progress",
+    "phase": "deliver",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "ci",
+      "action": "start",
+      "ref": "60ab4b225b8e721685f14744eaf6882a0d6f9391",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "Committed 60ab4b225b8e721685f14744eaf6882a0d6f9391, pushed and opened draft PR #19; waiting for hosted CI."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B049",
+    "index": 1,
+    "count": 1,
+    "sha256": "3b932ab9312736ce0396202767fb5c1ada80600f8142b5eb00ba2084dbcac5a5"
+  }
+}

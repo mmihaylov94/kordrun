@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "sequence": 51,
+  "recorded_at": "2026-12-10T11:36:20.514Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D020",
+    "worker_id": "W-impl-runtime",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a11c4649bd42adf78",
+    "profile": null,
+    "phase": "implement",
+    "group": "G6",
+    "dependencies": [
+      "D019"
+    ],
+    "ownership": [
+      "tools/workflow/**",
+      "tools/cli/**",
+      "plugin/skills/**",
+      "plugin/docs/**"
+    ],
+    "snapshot": "0b521d1d1238add9b84ac818ad07e534a7dc0e98cbeffe66ebfff2ede386a874",
+    "prompt_path": "agents/020-impl-runtime-repair1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/020-impl-runtime-repair1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "8e9ffb5096f1e96b10c60060a6dc6c100af32711bf73d582a60c6448ef5557f0"
+  },
+  "batch": {
+    "id": "B034",
+    "index": 2,
+    "count": 4,
+    "sha256": "57f72ce7dd2d0ef4014ba8094fecc9a05121ae545a9243aa45ca675daa3c356d"
+  }
+}

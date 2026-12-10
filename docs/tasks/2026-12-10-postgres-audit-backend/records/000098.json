@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "sequence": 98,
+  "recorded_at": "2026-12-10T14:16:01.092Z",
+  "event": {
+    "type": "route",
+    "scope": "F001",
+    "route": "full",
+    "source": "escalation",
+    "triggers": [
+      "risk-audit",
+      "risk-public-interface",
+      "scope-breadth"
+    ],
+    "reason": "The fixes change audit evidence identity, journaling and verification, add a service route, and span service, runtime and real-PostgreSQL tests in parallel slices.",
+    "evidence_path": "follow-ups/F001/decisions/002-route-escalation.md",
+    "quote": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/decisions/002-route-escalation.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "884af1f71e0bc1f785236d8ab383e4504356eda8b55c85fcf990d8c4f86a8240"
+  },
+  "batch": {
+    "id": "B058",
+    "index": 3,
+    "count": 7,
+    "sha256": "61dc46a4465f0028e7df7c5ca77cb6f8c2747794ddabc8821beae9905c507d4e"
+  }
+}

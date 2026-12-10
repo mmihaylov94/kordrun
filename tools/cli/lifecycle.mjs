@@ -1501,7 +1501,22 @@ export async function status(ctx, deps) {
       if (!report.healthy) exit = EXIT.UNHEALTHY;
     }
   }
+  // Central audit sync (plan revision 3 section 5.4): only when a central settings file or a sync store layout exists, so the
+  // output stays byte-identical otherwise. No network; counts, times and codes only (never the service URL or a path).
+  const auditSync = await auditSyncSection(ctx.env ?? process.env);
+  if (auditSync) details.audit_sync = auditSync;
   return finish(result, exit, 'checked');
+}
+
+async function auditSyncSection(env) {
+  const sync = await import('../workflow/audit-sync.mjs');
+  if (!sync.syncSectionWanted({ env })) return null;
+  const { resolveAuditCentral } = await import('../workflow/audit-central-config.mjs');
+  let central;
+  try { central = resolveAuditCentral({ env }); } catch { return { state: 'settings-invalid', service_configured: null, layout: null, tasks: null, pending_tasks: null, pending_documents: null, pending_revisions: null, pending_requests: null, outbox_batches: null, blocked: null, rejected: null, last_success_at: null, last_error: null }; }
+  const status = sync.syncStatus({ syncDir: central.sync_dir.value, env });
+  return { state: status.layout ? 'store' : 'no-store', service_configured: Boolean(central.service_url.value), layout: status.layout, ...status.totals,
+    last_success_at: status.last_success_at, last_error: status.last_error };
 }
 
 export async function doctor(ctx, deps) {

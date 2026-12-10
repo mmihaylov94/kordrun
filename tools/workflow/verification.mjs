@@ -131,7 +131,7 @@ export function validateDecisions(input, effective, base = '') {
     return { diagnostics, decisions: null };
   }
   // A version 2 configuration accepts decisions versions 1 and 2 and normalizes them to version 2 (reuse_reviews added).
-  const v2 = effective?.schema_version === 2;
+  const v2 = v2Config(effective);
   const fields = ['schema_version', 'rules', 'manual_acceptance', 'docs', 'additional_commands', 'extra_args', ...(v2 ? ['reuse_reviews'] : [])];
   for (const key of Object.keys(input)) if (!fields.includes(key)) add('decisions.unknown-field', pointer(key), 'unknown field ' + JSON.stringify(key));
   if (v2) {
@@ -333,6 +333,8 @@ const MAX_OUTPUT_FILE = 1024 * 1024;
 const RUN_DIR = /^evidence\/[0-9]{3,6}-run$/;
 const isoTime = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value) && Number.isFinite(Date.parse(value));
 /** Evidence versions 2 and 3 share every rule except the execution section. */
+/** Configuration versions with the version 2 verification features (version 3 adds only `audit`). */
+export const v2Config = effective => effective?.schema_version === 2 || effective?.schema_version === 3;
 export const isV2Family = evidence => isObject(evidence) && (evidence.schema_version === 2 || evidence.schema_version === 3);
 
 /** Shape of verification evidence version 1 (unchanged), version 2 (route, reuse per command, execution context, device) or 3 (2 + execution). */
@@ -692,7 +694,7 @@ function inspectFile(env, rel, depth, visited, at) {
   const entry = env.configuration.history.find(item => item.sequence === evidence.configuration.record_sequence &&
     item.resolution_path === evidence.configuration.resolution_path && item.evidence_sha256 === evidence.configuration.resolution_sha256);
   if (!entry) diagnostics.push({ code: 'evidence.configuration-unknown', pointer: '/configuration', message: 'the configuration reference matches no verified config-resolution record of this task' });
-  else if (isV2Family(evidence) && entry.resolution?.effective?.schema_version !== 2) {
+  else if (isV2Family(evidence) && !v2Config(entry.resolution?.effective)) {
     diagnostics.push({ code: 'evidence.schema-version', pointer: '/schema_version', message: 'version ' + evidence.schema_version + ' evidence needs a referenced resolution of a version 2 configuration' });
   }
   const manifest = readManifest(env, evidence.content.manifest_path, '/content/manifest_path', diagnostics);
@@ -957,11 +959,11 @@ function contextOutput(configuration) {
   const commands = {};
   for (const [id, command] of Object.entries(effective.resolved_commands ?? {})) {
     commands[id] = { description: command.description ?? null, argv: [...command.argv], cwd: command.cwd, exclusive_group: command.exclusive_group ?? null, extra_args: Boolean(command.extra_args) };
-    if (effective.schema_version === 2) Object.assign(commands[id], { covers: [...(command.covers ?? [])], expected_minutes: command.expected_minutes ?? null, reads_neutral_paths: command.reads_neutral_paths === true });
+    if (v2Config(effective)) Object.assign(commands[id], { covers: [...(command.covers ?? [])], expected_minutes: command.expected_minutes ?? null, reads_neutral_paths: command.reads_neutral_paths === true });
   }
   const docs = (effective.docs ?? []).map(doc => ({ path: doc.path, when: doc.when, auto_applies: doc.when === 'always' }));
   const manual = (effective.manual_acceptance ?? []).map(item => ({ id: item.id, applies_when: item.applies_when, requirement: item.requirement, procedure: item.procedure ?? null }));
-  const v2 = effective.schema_version === 2;
+  const v2 = v2Config(effective);
   const output = {
     kind: 'kordrun-verification-context', configured: true, task: configuration.taskPath,
     configuration: configurationReference(entry, configuration.platform),
@@ -1007,7 +1009,8 @@ function readContextFile(deps, file) {
 /** Evidence files already recorded for this content fingerprint (top-level evidence/*.json); unreadable files are skipped. */
 function evidenceForSnapshot(deps, taskPath, fingerprint) {
   let names;
-  try { names = readdirSync(resolve(deps.root, taskPath, 'evidence')); } catch { return []; }
+  // Through the task-file deps (the repository or a central audit tree); direct reads remain for callers without them.
+  try { names = deps.listTaskDir ? deps.listTaskDir(taskPath, 'evidence') : readdirSync(resolve(deps.root, taskPath, 'evidence')); } catch { return []; }
   const found = [];
   for (const name of names.filter(item => item.endsWith('.json')).sort()) {
     const rel = 'evidence/' + name;
@@ -1033,7 +1036,7 @@ export { errorCode as inputErrorCode };
 /** Shared first part of select and run: usage, decisions file, leak scan, validation and selection. Returns { result } on failure. */
 function prepareSelection(configuration, deps, { decisions: file, shell, prior: priorFile, context: contextFile }) {
   const fail = (code, at, message) => ({ result: diagnosticsResult([{ code, pointer: at, message }]) });
-  const v2 = configuration.resolution.effective?.schema_version === 2;
+  const v2 = v2Config(configuration.resolution.effective);
   if (!v2 && (priorFile !== undefined || contextFile !== undefined)) {
     return fail('usage.v2-only', '', '--prior and --context need a version 2 configuration (schema_version 2 in kordrun.config.json)');
   }
@@ -1062,7 +1065,7 @@ function prepareSelection(configuration, deps, { decisions: file, shell, prior: 
  * existing }. A configuration that is not version 2 is usage.v2-only.
  */
 export function planVerification(configuration, deps, values) {
-  if (configuration.resolution?.effective?.schema_version !== 2) {
+  if (!v2Config(configuration.resolution?.effective)) {
     return { ok: false, result: diagnosticsResult([{ code: 'usage.v2-only', pointer: '', message: 'this command needs a version 2 configuration (schema_version 2 in kordrun.config.json)' }]) };
   }
   const prepared = prepareSelection(configuration, deps, values);

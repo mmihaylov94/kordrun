@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 35,
+  "recorded_at": "2026-12-10T10:44:00.858Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D013",
+    "outcome": "completed",
+    "result_path": "agents/013-tests-realpg-result.md",
+    "runtime_id": "a76a8f0178b46b03e"
+  },
+  "evidence": {
+    "path": "agents/013-tests-realpg-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "b3e8f0b8289242064b5f7eecc015441341b76ab16fb497d822ed72acf6ece05a"
+  },
+  "batch": {
+    "id": "B024",
+    "index": 1,
+    "count": 1,
+    "sha256": "66ccc4af77d1e1428fa4059741732abe9a78b92de071719c536a967f23d4e8c0"
+  }
+}

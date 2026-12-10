@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "sequence": 36,
+  "recorded_at": "2026-12-10T10:44:02.026Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "implement",
+    "next_action": "Resume both implementers.",
+    "open_items": [
+      "Service record envelope fix",
+      "Recorder durability in the store",
+      "e2e rerun",
+      "Integrated checks",
+      "Independent review",
+      "Docs",
+      "Delivery and CI"
+    ],
+    "summary": "Real-PostgreSQL schema 14/14 and service 21/21 after test fixes; e2e blocked by a service defect (record batch envelope refused). Repair: service validation fix and recorder fsync for tree tasks."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B025",
+    "index": 1,
+    "count": 3,
+    "sha256": "cec1d0863fe7b7ebfe90b01f107b8246cfbd562eb5379a4aca50c96e3b8c88e9"
+  }
+}

@@ -51,3 +51,14 @@ guidance when their stage is reached. They are instructions, not automatically g
 
 Before returning a completed, blocked or cancelled result, preserve the final outcome report and
 record it as specified in ${CLAUDE_PLUGIN_ROOT}/docs/OUTCOMES.md; link the saved report in the reply.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+When the start or resume output contains `audit.storage` "central" (the project's committed config version 3 sets
+`audit.storage` to central), the detailed task audit lives in the machine-local sync store, not in the checkout. Write every
+task file (prompts, agent prompts and results, decisions, evidence, outcome reports, recorder input) under the absolute
+`audit.audit_dir` from that output, and scratch files under `audit.scratch_dir`; never create the task folder or any task
+file in the checkout or repository. The task handle stays `<tasks.root>/<task-id>` for every runtime command. Runtime
+commands sync automatically (bounded; an `audit_sync` field or one stderr line); offline work continues and syncs later.
+<!-- /kordrun:central-audit -->
