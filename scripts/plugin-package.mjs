@@ -12,9 +12,12 @@ const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
 const runtimeFiles = ['start-task.mjs', 'task-record.mjs', 'fingerprint.mjs', 'agent-audit.mjs', 'audit-report.mjs', 'audit-store.mjs', 'plugin-runtime.mjs',
   'config-loader.mjs', 'config-schema.mjs', 'config-json.mjs', 'project-context.mjs', 'command-render.mjs', 'verification.mjs', 'delivery.mjs', 'ci-readiness.mjs',
   'dispatch-profile.mjs', 'machine-local.mjs', 'ci-inventory.mjs', 'verification-route.mjs', 'device-scope.mjs', 'progress.mjs',
-  'process-runner.mjs', 'verify-run.mjs', 'ci-wait.mjs', 'frontmatter.mjs', 'routing.mjs'];
+  'process-runner.mjs', 'verify-run.mjs', 'ci-wait.mjs', 'frontmatter.mjs', 'routing.mjs',
+  // Central audit storage (config version 3): task-file root, central settings, shared hashes and the offline sync.
+  'task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs'];
 // Loader assets, read through the loader's relative URLs; the artifact keeps the source layout.
-const assetFiles = ['tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json', 'docs/workflow-config/project-config.v2.schema.json'];
+const assetFiles = ['tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json', 'docs/workflow-config/project-config.v2.schema.json',
+  'docs/workflow-config/project-config.v3.schema.json'];
 const MANIFEST = '.claude-plugin/plugin.json';
 const METADATA = 'kordrun-install.json';
 const PACKAGE = 'package.json';

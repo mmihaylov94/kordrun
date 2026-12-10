@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "sequence": 50,
+  "recorded_at": "2026-12-10T11:36:20.513Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Resume W-impl-runtime, W-impl-service and W-tests.",
+    "open_items": [
+      "Repair round 1 (runtime, service, tests)",
+      "Targeted re-review",
+      "Docs application",
+      "S2 freeze, Windows and Linux checks",
+      "Delivery and CI"
+    ],
+    "summary": "Review at S1: 0 blockers, 3 major, 10 minor, 1 nit; dispositions in decisions/004 (M3 rejected; M1, M2, minors 1-8 and nit accepted; minors 9-10 documented). S1 check (evidence/004) ran on Windows Node: 13 failures, 12 stale list expectations, 1 pre-existing on main. Repair round 1 to the same workers."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B034",
+    "index": 1,
+    "count": 4,
+    "sha256": "57f72ce7dd2d0ef4014ba8094fecc9a05121ae545a9243aa45ca675daa3c356d"
+  }
+}

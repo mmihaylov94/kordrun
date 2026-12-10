@@ -1,0 +1,388 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Schema version 3, read by the configuration loader in tools/workflow/config-loader.mjs (documented in docs/CONFIG_LOADER.md) only for documents that declare schema_version 3; version 1 and 2 documents keep using project-config.v1.schema.json and project-config.v2.schema.json. Version 3 is version 2 plus the audit section (audit.storage repository or central, audit.summary); central storage keeps the detailed task audit in the machine-local sync store instead of the repository (docs/AUDIT_BACKEND.md). Version 2 added command coverage (covers), expected durations, neutral verification paths, the device acceptance section and progress thresholds. Contract: docs/WORKFLOW_CONFIG_CONTRACT.md. Rules that need more than one field, the file system or Git (cross-field conflicts, unique IDs, command references, covers references and cycles, neutral path placement, threshold order, git-ignored scratch_dir, .bat/.cmd argument rules, resolved-path containment, layer permissions) are validator rules defined in the contract and checked by the loader, not in this schema. Defaults for the device and progress sections live in their consumer modules.",
+  "title": "Workflow project configuration, schema version 3 (read by the configuration loader)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project", "repository", "tasks"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "$comment": { "$ref": "#/$defs/comment" },
+    "schema_version": { "type": "integer", "const": 3 },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "name": { "$ref": "#/$defs/text" }
+      }
+    },
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "slug", "default_branch"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "host": { "enum": ["github"] },
+        "slug": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$" },
+        "default_branch": { "$ref": "#/$defs/branchName" },
+        "remote": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$", "default": "origin" },
+        "protected_branches": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/branchName" },
+          "default": []
+        }
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "root": { "$ref": "#/$defs/relativePath" },
+        "scratch_dir": { "$ref": "#/$defs/relativePath" },
+        "branch_prefixes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "$comment": { "$ref": "#/$defs/comment" },
+            "feature": { "$ref": "#/$defs/branchPrefix", "default": "feat/" },
+            "bug": { "$ref": "#/$defs/branchPrefix", "default": "bug/" }
+          }
+        },
+        "new_task": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "$comment": { "$ref": "#/$defs/comment" },
+            "base": {
+              "$ref": "#/$defs/branchName",
+              "$comment": "Default: <repository.remote>/<repository.default_branch>."
+            }
+          }
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "$comment": "Map from command ID to command. Keys other than $comment must match the ID pattern; values are closed command objects.",
+      "propertyNames": { "anyOf": [{ "const": "$comment" }, { "$ref": "#/$defs/id" }] },
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" }
+      },
+      "additionalProperties": { "$ref": "#/$defs/command" },
+      "default": {}
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rules"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/verificationRule" } },
+        "neutral_paths": {
+          "type": "array",
+          "$comment": "Paths whose added, removed or content-changed files do not invalidate an earlier passing run. Never-neutral paths (instruction files, tool folders and settings, kordrun.config.json, manual acceptance procedures) are never neutral.",
+          "items": { "$ref": "#/$defs/neutralPath" },
+          "default": []
+        }
+      }
+    },
+    "ci": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required_checks"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "required_checks": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^\\S(.*\\S)?$" }
+        }
+      }
+    },
+    "manual_acceptance": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/manualAcceptance" },
+      "default": []
+    },
+    "docs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/docEntry" },
+      "default": []
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["profiles"] }, { "required": ["specialists"] }],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "profiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "$comment": { "$ref": "#/$defs/comment" },
+            "planner": { "$ref": "#/$defs/profile" },
+            "plan-critic": { "$ref": "#/$defs/profile" },
+            "implementer": { "$ref": "#/$defs/profile" },
+            "test-writer": { "$ref": "#/$defs/profile" },
+            "code-reviewer": { "$ref": "#/$defs/profile" },
+            "docs-updater": { "$ref": "#/$defs/profile" },
+            "bug-investigator": { "$ref": "#/$defs/profile" }
+          }
+        },
+        "specialists": {
+          "type": "array",
+          "$comment": "Project agents (.claude/agents/<agent>.md at the repository root) eligible for workflow roles. The loader checks the document only; the runtime checks each definition at routing, dispatch-profile and record time.",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/specialist" }
+        }
+      }
+    },
+    "concurrency": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "max_active_agents": { "type": "integer", "minimum": 1, "maximum": 3, "default": 3 },
+        "max_implementers": { "type": "integer", "minimum": 1, "maximum": 2, "default": 2 }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "$comment": "Where the detailed task audit lives. repository (the default) keeps today's task folders under tasks.root; central keeps them in the machine-local sync store and uploads them to the central audit service. summary writes one <tasks.root>/<task-id>.md summary per task (central storage only). Defaults: repository, false.",
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "storage": { "enum": ["repository", "central"], "default": "repository" },
+        "summary": { "type": "boolean", "default": false }
+      }
+    },
+    "device_acceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "$comment": "Device acceptance scope inputs. The retry limit default (2) lives in tools/workflow/device-scope.mjs.",
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "shared_paths": {
+          "type": "array",
+          "$comment": "A change touching any of these paths requires an expanded or full device scope.",
+          "items": { "$ref": "#/$defs/scopedPath" }
+        },
+        "full_suite_policy": { "$ref": "#/$defs/text" },
+        "environment_retry_limit": { "type": "integer", "minimum": 0, "maximum": 3 }
+      }
+    },
+    "progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thresholds"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "thresholds": {
+          "type": "object",
+          "additionalProperties": false,
+          "$comment": "Only declared thresholds are recorded; the defaults live in tools/workflow/progress.mjs.",
+          "anyOf": [
+            { "required": ["quiet_minutes"] },
+            { "required": ["long_running_minutes"] },
+            { "required": ["agent_long_running_minutes"] },
+            { "required": ["probable_stall_minutes"] },
+            { "required": ["usage_limit_grace_minutes"] },
+            { "required": ["ci_long_running_minutes"] },
+            { "required": ["stall_multiple"] }
+          ],
+          "properties": {
+            "$comment": { "$ref": "#/$defs/comment" },
+            "quiet_minutes": { "$ref": "#/$defs/minutes" },
+            "long_running_minutes": { "$ref": "#/$defs/minutes" },
+            "agent_long_running_minutes": { "$ref": "#/$defs/minutes" },
+            "probable_stall_minutes": { "$ref": "#/$defs/minutes" },
+            "usage_limit_grace_minutes": { "$ref": "#/$defs/minutes" },
+            "ci_long_running_minutes": { "$ref": "#/$defs/minutes" },
+            "stall_multiple": { "type": "integer", "minimum": 2, "maximum": 10 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "comment": { "type": "string" },
+    "text": { "type": "string", "minLength": 1 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+    "minutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+    "relativePath": {
+      "type": "string",
+      "$comment": "Repository-relative POSIX path: no leading /, drive letter, backslash, empty, . or .. segment, or control character. Containment after resolution is a validator rule.",
+      "pattern": "^(?![A-Za-z]:)(?!\\.\\.?(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f]+)*$"
+    },
+    "cwd": {
+      "anyOf": [{ "const": "." }, { "$ref": "#/$defs/relativePath" }],
+      "default": "."
+    },
+    "branchName": {
+      "type": "string",
+      "$comment": "Same character rule as tools/workflow/start-task.mjs:48,52; git check-ref-format is a validator rule.",
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._/-]*$"
+    },
+    "branchPrefix": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/$" },
+    "argElement": {
+      "type": "string",
+      "$comment": "Non-empty and free of control characters (including CR and LF). The .bat/.cmd metacharacter rule depends on argv[0] and is a validator rule.",
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/argElement" }
+    },
+    "platformVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["argv"] }, { "required": ["cwd"] }],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "argv": { "$ref": "#/$defs/argv" },
+        "cwd": { "$ref": "#/$defs/cwd" }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["argv"] }, { "required": ["platforms"] }],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "argv": { "$ref": "#/$defs/argv" },
+        "cwd": { "$ref": "#/$defs/cwd" },
+        "platforms": {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [{ "required": ["windows"] }, { "required": ["linux"] }],
+          "properties": {
+            "$comment": { "$ref": "#/$defs/comment" },
+            "windows": { "$ref": "#/$defs/platformVariant" },
+            "linux": { "$ref": "#/$defs/platformVariant" }
+          }
+        },
+        "exclusive_group": { "$ref": "#/$defs/id" },
+        "extra_args": { "type": "boolean", "default": false },
+        "description": { "$ref": "#/$defs/text" },
+        "covers": {
+          "type": "array",
+          "$comment": "Command IDs whose checks this command fully performs. Coverage is transitive and only explicit; names and descriptions are never interpreted.",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "expected_minutes": { "$ref": "#/$defs/minutes" },
+        "reads_neutral_paths": { "type": "boolean", "default": false }
+      }
+    },
+    "verificationRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "applies_when", "commands"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "id": { "$ref": "#/$defs/id" },
+        "applies_when": { "$ref": "#/$defs/text" },
+        "commands": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
+      }
+    },
+    "neutralPath": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "path": { "$ref": "#/$defs/relativePath" },
+        "kind": { "enum": ["file", "directory"] },
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^\\.[A-Za-z0-9]{1,16}$" }
+        }
+      }
+    },
+    "scopedPath": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "path": { "$ref": "#/$defs/relativePath" },
+        "kind": { "enum": ["file", "directory"] }
+      }
+    },
+    "manualAcceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "applies_when", "requirement"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "id": { "$ref": "#/$defs/id" },
+        "applies_when": { "$ref": "#/$defs/text" },
+        "requirement": { "$ref": "#/$defs/text" },
+        "procedure": { "$ref": "#/$defs/relativePath" }
+      }
+    },
+    "docEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "when"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "path": { "$ref": "#/$defs/relativePath" },
+        "when": { "$ref": "#/$defs/text", "$comment": "\"always\" or a condition sentence." }
+      }
+    },
+    "specialist": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "roles", "tags"],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "agent": { "$ref": "#/$defs/id", "$comment": "Must not start with kordrun (loader rule specialists.kordrun-prefix)." },
+        "roles": {
+          "type": "array",
+          "$comment": "Writer roles and independent roles (code-reviewer, plan-critic) must not be mixed (loader rule specialists.independence).",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["planner", "plan-critic", "implementer", "test-writer", "code-reviewer", "docs-updater", "bug-investigator"] }
+        },
+        "tags": {
+          "type": "array",
+          "$comment": "At most 8 (loader rule specialists.too-many-tags).",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "description": { "$ref": "#/$defs/text" }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["model"] }, { "required": ["effort"] }, { "required": ["max_turns"] }],
+      "properties": {
+        "$comment": { "$ref": "#/$defs/comment" },
+        "model": {
+          "type": "string",
+          "$comment": "Same form as the model normalizer in tools/workflow/agent-audit.mjs:18.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\-]{0,255}$"
+        },
+        "effort": {
+          "$comment": "Levels accepted by tools/workflow/agent-audit.mjs:15.",
+          "enum": ["low", "medium", "high", "xhigh", "max"]
+        },
+        "max_turns": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

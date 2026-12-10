@@ -23,7 +23,10 @@ jobs:
   linux:
     name: Workflow tooling checks (Linux)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    env:
+      # The real-PostgreSQL test files run (cluster mode) instead of skipping; a missing server or dependency fails them.
+      KORDRUN_TEST_PG: require
     defaults:
       run:
         shell: bash
@@ -33,12 +36,29 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Node 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
+
+      - name: Install the private service package (pinned pg, no scripts)
+        run: npm ci --ignore-scripts --prefix service
+
+      - name: Locate the PostgreSQL server binaries
+        run: |
+          set -euo pipefail
+          found=""
+          for dir in $(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V -r); do
+            if [ -x "$dir/initdb" ]; then found="$dir"; break; fi
+          done
+          if [ -z "$found" ]; then
+            echo "No PostgreSQL server binaries (initdb) found under /usr/lib/postgresql/*/bin." >&2
+            exit 1
+          fi
+          echo "KORDRUN_TEST_PG_BIN=$found" >> "$GITHUB_ENV"
 
       - name: Validate definitions and test tooling and local packaging
         # All service tests use isolated fixtures; no real collector or publication. npm run check also runs
@@ -90,6 +110,9 @@ jobs:
     runs-on: windows-2025
     # The longest shard is expected to take about 7 minutes (its longest test file alone is about 6.3 minutes).
     timeout-minutes: 15
+    env:
+      # Shards 2-4 hold the real-PostgreSQL files and must run them; shard 1 holds none (scripts/test-shards.mjs SERVICE_FILES).
+      KORDRUN_TEST_PG: require
     strategy:
       fail-fast: false
       matrix:
@@ -111,12 +134,27 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Node 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
+
+      - name: Install the private service package (pinned pg, no scripts)
+        if: ${{ matrix.shard != 1 }}
+        run: npm ci --ignore-scripts --prefix service
+
+      - name: Locate the PostgreSQL server binaries
+        if: ${{ matrix.shard != 1 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PGBIN:-}" ] || [ ! -f "$PGBIN/initdb.exe" ]; then
+            echo "PGBIN does not point at a directory with initdb.exe on this runner." >&2
+            exit 1
+          fi
+          echo "KORDRUN_TEST_PG_BIN=$PGBIN" >> "$GITHUB_ENV"
 
       - name: Run this shard's test files (and the validator in its shard)
         # All service tests use isolated fixtures; no real collector or publication. Writes the shard result file.
@@ -209,6 +247,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Node 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

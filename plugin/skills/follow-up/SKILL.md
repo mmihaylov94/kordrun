@@ -42,3 +42,12 @@ check with runtime progress <task-dir>; Kordrun never stops a process.
 
 Before returning a completed, blocked or cancelled result, preserve the final outcome report and
 record it as specified in ${CLAUDE_PLUGIN_ROOT}/docs/OUTCOMES.md; link the saved report in the reply.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+When `runtime resume` prints `audit.storage` "central", the task and its follow-ups live in the sync store. Write the
+follow-up prompt, agent files, evidence and outcome reports under `audit_dir/follow-ups/Fnnn/` (the absolute `audit.audit_dir`
+from the resume output), never in the checkout or repository. A task missing from this machine's store gives exit 3
+`audit-task-not-local` (cross-machine resume is not supported until step 13).
+<!-- /kordrun:central-audit -->

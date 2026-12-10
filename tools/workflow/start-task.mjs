@@ -51,7 +51,7 @@ export function planTask({
   cwd = process.cwd(), slug, prompt, base, branch: requestedBranch, workflow = 'feature', launch = true,
   fetch = true, now = new Date(), runClaude = spawnSync, sessionId: presetSessionId,
   requiredEntrypoints, runtime, runtimeArtifact, forbiddenBasePaths = [], defaultBase = 'origin/main',
-  policy, launchArguments, writeOrder = 'legacy', beforeResolve,
+  policy, launchArguments, writeOrder = 'legacy', beforeResolve, files,
 }) {
   const p = { ...BOOTSTRAP_POLICY, ...(policy ?? {}) };
   const remote = p.remote;
@@ -79,9 +79,12 @@ export function planTask({
     throw new Error('Bug fixes require a ' + p.prefixes.bug + ' branch. Use --base to build a new bug branch on other work.');
   }
   const taskPath = p.tasksRoot + '/' + id;
+  // `files` (task-files.mjs) is the runtime's task-file root, a central audit tree for opted-in projects; without it the
+  // repository-only checks below apply (the legacy CLI and unconfigured or repository-audit projects).
+  const taskEntry = rel => (files ? existsSync(files.path(taskPath, rel)) : existsSync(rel ? join(root, taskPath, rel) : join(root, taskPath)));
   const taskExists = () => {
-    if (!existsSync(join(root, taskPath))) return;
-    if (runtime && !existsSync(join(root, taskPath, 'task.json'))) {
+    if (!taskEntry('')) return;
+    if (runtime && !taskEntry('task.json')) {
       throw new Error('Task directory ' + taskPath + ' exists without task.json (incomplete initialization); remove it before starting again.');
     }
     throw new Error('This task already exists. Resume its record or choose a different slug.');
@@ -273,6 +276,16 @@ export function startTask(options) {
   return result;
 }
 
+/** True when the checkout's kordrun.config.json opts in to central audit storage (version 3, audit.storage central). */
+function centralAuditRoot(cwd) {
+  const root = configuredRoot(cwd);
+  if (!root) return false;
+  try {
+    const doc = JSON.parse(readFileSync(join(root, 'kordrun.config.json'), 'utf8').replace(/^\uFEFF/, ''));
+    return doc?.schema_version === 3 && doc?.audit?.storage === 'central';
+  } catch { return false; }
+}
+
 /** True when the git top level of cwd has a kordrun.config.json entry (the runtime then validates it). */
 function configuredRoot(cwd) {
   let root;
@@ -337,6 +350,14 @@ export function main(argv = process.argv.slice(2)) {
     throw new Error('Supply one slug and exactly one of --prompt or --prompt-file. See --help.');
   }
   const prompt = values['prompt-file'] ? readFileSync(resolve(values['prompt-file']), 'utf8') : values.prompt;
+  // Projects that keep their audit in the central store (config version 3, audit.storage central) start through the plugin
+  // runtime only; the legacy CLI refuses them and writes nothing.
+  if (centralAuditRoot(process.cwd())) {
+    console.log(JSON.stringify({ kind: 'kordrun-precondition', code: 'audit-central-unsupported',
+      message: 'this project keeps its task audit in the central store; start tasks with /kordrun:task or /kordrun:bug (plugin runtime start). Nothing was written.', details: {} }, null, 2));
+    process.exitCode = 3;
+    return;
+  }
   if (configuredRoot(process.cwd())) {
     return startConfigured({ slug: positionals[0], prompt, base: values.base, branch: values.branch,
       workflow: values.workflow, launch: !values['no-launch'] }).then(result => {

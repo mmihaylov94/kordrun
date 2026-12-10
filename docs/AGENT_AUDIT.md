@@ -222,6 +222,15 @@ remaining startup, settings-location, standard-user and version-identity accepta
 - `stop` leaves telemetry configured; Claude then exports to a closed port until `start` or
   `telemetry revert`.
 
+### Central audit upload (steps 11-12)
+
+The collector, its stores and the machine-local file `machine.json` are unchanged by the central audit backend. For
+an opted-in task the runtime reads (never writes) the user collector store's events for the task's bound sessions, plus
+hook events it captured itself under the sync store's `capture/` folder when no collector store knows the project, and
+uploads them as request rows with the task's documents. Absent token fields stay unknown. Paths and transcript locations
+are dropped from the stored raw fields. The collector service is not installed or changed, and uploads are not a
+collector function. See [AUDIT_BACKEND.md](AUDIT_BACKEND.md).
+
 ### Manual validation and remaining coverage
 
 Verified on the owner's Windows setup on 2026-12-04: installation and telemetry setup, normal VS Code

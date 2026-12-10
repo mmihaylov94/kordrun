@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence": 66,
+  "recorded_at": "2026-12-10T12:09:11.961Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Resume W-tests and W-docs.",
+    "open_items": [
+      "R1/R2 test and harness fixes",
+      "R3/R4 docs wording",
+      "S2 freeze, Windows and Linux full checks",
+      "Delivery and CI"
+    ],
+    "summary": "Re-review: no blockers or majors; all round-1 repairs confirmed; minor findings R1-R4 accepted (decisions/006). The gate stays open until the S2 checks and hosted CI."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B040",
+    "index": 2,
+    "count": 4,
+    "sha256": "a30c64f1dbc8ca51ef07f9739ecba77010266ce7a16e329f1f378143592985e5"
+  }
+}

@@ -979,10 +979,34 @@ appends the recorded state. Other tasks and their resume output are unchanged. A
 audit report adds a "Progress measures" section built only from recorded states. `--record` and the resume
 integration need a git repository for the task lock.
 
+## Central audit storage (opt-in, steps 11-12)
+
+By default a project keeps its task audit in the repository. A project opts in by setting `"schema_version": 3` and
+`"audit": { "storage": "central", "summary": true }` in its committed `kordrun.config.json`. Its tasks then keep every task
+file in the local sync store under `<sync_dir>/projects/<project id>/` (not in the checkout) and upload it to the audit
+service when one is configured. Setup, the central settings file, credentials and the service are in
+[AUDIT_BACKEND.md](AUDIT_BACKEND.md). It is fixture-tested and real-PostgreSQL-tested locally, with no live Claude or
+pilot acceptance.
+
+Use `/kordrun:task`, `/kordrun:bug` and `/kordrun:follow-up` as usual. The skills read `audit.storage` from the start and
+resume output, write task files under its absolute `audit.audit_dir` and scratch files under `audit.scratch_dir`, and never
+create task files in the checkout. The legacy `start-task` CLI refuses an opted-in project.
+
+- Runtime commands sync automatically (bounded, an `audit_sync` field or one stderr line) and never fail because the
+  service is down. `runtime sync <task-dir>` or `runtime sync --all` uploads now.
+- `runtime sync status` shows pending documents and requests, outbox batches, blocked files and rejections without
+  contacting the service. `runtime sync verify <task-dir>` compares hashes with the service (exit 1 when incomplete or
+  when a file is blocked).
+- `runtime report` writes into the store. `runtime summary <task-dir> [--write]` renders the one optional repository file,
+  `<tasks.root>/<task-id>.md`; stage no other `<tasks.root>` path and make no audit-only commits.
+- `kordrun status` prints an `audit sync:` line only when a central settings file or a store layout exists.
+- Files over 2 MiB are blocked, not uploaded. There is no search before step 14, and no resume of a task that is not in
+  the local store before step 13 (`audit-task-not-local`).
+
 ## Audit and telemetry
 
 Prompts, actual answers, plans, decisions, exact worker handoffs/results and verification stay under
-the consuming repository's task directory (`docs/tasks/<id>/`, or `<tasks.root>/<id>/`). Use the installed recorder; its evidence hash checks remain intact, with additive numbered follow-up and `config-resolution` events. New task metadata records the installed plugin version/hash; a direct source invocation
+the consuming repository's task directory (`docs/tasks/<id>/`, or `<tasks.root>/<id>/`); for a project that opted in to central audit storage they stay in the local sync store instead ([above](#central-audit-storage-opt-in-steps-11-12)). Use the installed recorder; its evidence hash checks remain intact, with additive numbered follow-up and `config-resolution` events. New task metadata records the installed plugin version/hash; a direct source invocation
 has no installed-artifact proof. Source provenance does not prove which runtime model was selected.
 
 Task and follow-up final reports are saved under outcomes/ and recorded with a hashed outcome event.

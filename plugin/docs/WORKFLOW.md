@@ -627,3 +627,13 @@ record the exact numbered final outcome report, then link it in the user-facing 
 changes, actual verification, review dispositions, limitations and next steps. The commit gate requires
 this artifact; final publication observations remain distinct from the committed snapshot. Do not
 replace original outputs with later summaries or claim automatic full-conversation capture.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+With config version 3 `audit.storage` central, `runtime start` and `runtime resume` add `audit: {storage, audit_id,
+audit_dir, scratch_dir}` and `audit_sync`. Keep using `<tasks.root>/<task-id>` as the task handle; write task files under
+the absolute `audit_dir` and scratch under `scratch_dir` (prepare creates nothing in the checkout). Use `runtime sync`,
+`runtime sync status`, `runtime sync verify` and `runtime summary` to upload and check; commands work offline and sync
+later. The generated views are captured as they were at sync time; records are authoritative.
+<!-- /kordrun:central-audit -->

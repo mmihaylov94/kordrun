@@ -128,5 +128,13 @@ steps 1-4 below remain the fallback (for example where the runtime is older than
    Never enable auto-merge or merge the PR.
 
 Include explicit remaining open_items (including [] when none) in each delivery record, based on evidence rather than automatically clearing gates. Save each observed SHA/check result/link in immutable evidence and record its machine timestamp with the packaged runtime record command; delivery.md links to the evidence. Recording time is not the job runtime. Subsequent audit-only commits
-also need their checks verified; the final SHA observation lives in the PR body/final report, avoiding
+also need their checks verified (central storage has none; see the central-audit block below); the final SHA observation lives in the PR body/final report, avoiding
 an endless "commit the result of the commit" loop.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+For a task whose resume output shows `audit.storage` "central", make no audit-only commits (outcome records and evidence
+live in the store). Before reporting the final outcome, run `runtime sync status` and report pending, blocked or rejected
+items; run `runtime sync <task-dir>` to upload when the service is reachable.
+<!-- /kordrun:central-audit -->

@@ -62,12 +62,13 @@ test('artifact identity ignores checkout CRLF differences and installer refuses 
  const dir=fixture(t),copy=join(dir,'source');mkdirSync(copy);cpSync(join(source,'plugin'),join(copy,'plugin'),{recursive:true});
  mkdirSync(join(copy,'tools/workflow'),{recursive:true});
  const crlf=file=>readFileSync(join(source,file),'utf8').replace(/\r?\n/g,'\r\n');
- for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','machine-local.mjs','ci-inventory.mjs','verification-route.mjs','device-scope.mjs','progress.mjs','process-runner.mjs','verify-run.mjs','ci-wait.mjs','frontmatter.mjs','routing.mjs','config-defaults.v1.json']) {
+ for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','machine-local.mjs','ci-inventory.mjs','verification-route.mjs','device-scope.mjs','progress.mjs','process-runner.mjs','verify-run.mjs','ci-wait.mjs','frontmatter.mjs','routing.mjs','audit-hash.mjs','audit-central-config.mjs','task-files.mjs','audit-sync.mjs','config-defaults.v1.json']) {
   writeFileSync(join(copy,'tools/workflow',name),crlf('tools/workflow/'+name));
  }
  mkdirSync(join(copy,'docs/workflow-config'),{recursive:true});
  writeFileSync(join(copy,'docs/workflow-config/project-config.v1.schema.json'),crlf('docs/workflow-config/project-config.v1.schema.json'));
  writeFileSync(join(copy,'docs/workflow-config/project-config.v2.schema.json'),crlf('docs/workflow-config/project-config.v2.schema.json'));
+ writeFileSync(join(copy,'docs/workflow-config/project-config.v3.schema.json'),crlf('docs/workflow-config/project-config.v3.schema.json'));
  writeFileSync(join(copy,'package.json'),crlf('package.json'));
  assert.equal(buildPlugin({root:copy,output:join(dir,'copy')}).digest,buildPlugin({output:join(dir,'original')}).digest);
  const home=join(dir,'home');mkdirSync(join(home,'skills/kordrun'),{recursive:true});writeFileSync(join(home,'skills/kordrun/keep.md'),'keep');

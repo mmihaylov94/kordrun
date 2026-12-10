@@ -568,3 +568,21 @@ export regenerates it from the current verified records.
 
 An export must not overwrite an immutable referenced snapshot. Save versioned evidence when needed;
 refreshing a mutable report preserves absent sessions and refuses incomplete overlapping capture.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+Projects opt in with the committed config version 3 `audit: {"storage": "central", "summary": true|false}`. The task
+folder then lives in the machine-local sync store (`sync_dir` from `audit-central.json` or `KORDRUN_AUDIT_SYNC_HOME`), at
+`<sync_dir>/projects/<project.id>/tree/<tasks.root>/<task-id>`; start and resume print it as the absolute `audit.audit_dir`.
+Write every task file under `audit_dir`; the checkout gets at most the summary `<tasks.root>/<task-id>.md`. Bindings and
+hook capture also stay in the store (or the registered user collector store).
+
+Commands: `runtime sync <task-dir>` (upload now, ignoring backoff; clears a rejection), `runtime sync --all`,
+`runtime sync status` (pending documents and requests, outbox batches, blocked files over 2 MiB, rejections; no network),
+`runtime sync verify <task-dir>` (compare the service's document hashes with the local files; exit 1 when incomplete or
+blocked), `runtime summary <task-dir> [--write]`. Writes sync automatically (2 s connect, 10 s total, with backoff); offline
+work continues and uploads later. The generated views `status.md` and `agents/execution.md` are captured as they were at
+sync time; records are authoritative. A task missing from this machine's store gives exit 3 `audit-task-not-local`; no
+resolvable sync directory gives exit 3 `audit-sync-unavailable` with nothing written.
+<!-- /kordrun:central-audit -->

@@ -27,8 +27,8 @@ const PLUGIN_FILES = ['.claude-plugin/plugin.json', 'README.md',
   ...['bug', 'ci', 'commit', 'follow-up', 'task', 'test'].map(name => `skills/${name}/SKILL.md`)];
 const RUNTIME_FILES = ['start-task', 'task-record', 'fingerprint', 'agent-audit', 'audit-report', 'audit-store', 'plugin-runtime', 'config-loader', 'config-schema',
   'config-json', 'project-context', 'command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile', 'machine-local', 'ci-inventory',
-  'verification-route', 'device-scope', 'progress', 'process-runner', 'verify-run', 'ci-wait', 'frontmatter', 'routing'].map(name => `tools/workflow/${name}.mjs`);
-const ASSET_FILES = ['tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json', 'docs/workflow-config/project-config.v2.schema.json'];
+  'verification-route', 'device-scope', 'progress', 'process-runner', 'verify-run', 'ci-wait', 'frontmatter', 'routing', 'audit-central-config', 'audit-hash', 'audit-sync', 'task-files'].map(name => `tools/workflow/${name}.mjs`);
+const ASSET_FILES = ['tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json', 'docs/workflow-config/project-config.v2.schema.json', 'docs/workflow-config/project-config.v3.schema.json'];
 const codePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const EXPECTED_FILES = [...PLUGIN_FILES, ...RUNTIME_FILES, ...ASSET_FILES, 'package.json'].sort(codePoint);
 const RECORD = 'kordrun-install.json';
@@ -275,8 +275,8 @@ function checkModule(file, text, shipped, justified = []) {
 
 test('AC-01 artifact holds exactly the closed file set with canonical metadata and manifest', () => {
   const art = sharedArtifact(), dir = art.destination;
-  // Plan 005 added three runtime modules (verification-route, device-scope, progress) and the version 2 schema asset: 41 + 4; the lightweight-default task added three more (process-runner, verify-run, ci-wait): 48; the project skills and agents task added two (frontmatter, routing): 50.
-  assert.equal(EXPECTED_FILES.length, 50, 'the closed list has 6 skills, 7 agents, hooks, 4 docs, README, manifest, 26 modules, 3 assets and package.json');
+  // Plan 005 added three runtime modules (verification-route, device-scope, progress) and the version 2 schema asset: 41 + 4; the lightweight-default task added three more (process-runner, verify-run, ci-wait): 48; the project skills and agents task added two (frontmatter, routing): 50; the central audit task added four modules (audit-central-config, audit-hash, audit-sync, task-files) and the version 3 schema asset: 55.
+  assert.equal(EXPECTED_FILES.length, 55, 'the closed list has 6 skills, 7 agents, hooks, 4 docs, README, manifest, 30 modules, 4 assets and package.json');
   assert.deepEqual(fileNames(join(source, 'plugin')).sort(codePoint), PLUGIN_FILES.slice().sort(codePoint), 'the source plugin/ tree matches the closed list');
   assert.deepEqual(fileNames(dir).sort(codePoint), [...EXPECTED_FILES, RECORD].sort(codePoint));
   assert.equal(listTree(dir).some(entry => entry.kind === 'link'), false);

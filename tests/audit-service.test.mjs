@@ -1,0 +1,419 @@
+// The audit service against real PostgreSQL (plan revision 005 section 7.2, criteria 5 to 14): credentials, authentication, project
+// boundaries, batch validation, replay, revisions, immutability, retrieval, logs and pg environment isolation. The service runs as
+// `node service/bin/kordrun-audit.mjs serve` in a per-file schema. Without a server this file skips with the harness reason;
+// KORDRUN_TEST_PG=require turns skips into failures.
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { sha256Raw, sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
+import { fetchRetrySocket, setupPostgres } from './pg-harness.mjs';
+
+const pg = await setupPostgres();
+const skip = pg.skip ? pg.skip : false;
+after(async () => { if (!pg.skip) await pg.teardown(); });
+
+const json = text => { try { return JSON.parse(text); } catch { assert.fail('not JSON: ' + String(text).slice(0, 300)); } };
+let service, creds = {};
+const MACHINE = randomUUID();
+const hex64 = () => randomBytes(32).toString('hex');
+
+async function http(method, path, { token, body, raw, headers = {} } = {}) {
+  const response = await fetchRetrySocket(service.url + path, { method, headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+    body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined) });
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const type = response.headers.get('content-type') ?? '';
+  return { status: response.status, headers: response.headers, bytes, body: /^application\/json/.test(type) ? json(bytes.toString('utf8')) : null, text: bytes.toString('utf8') };
+}
+const doc = (path, text, extra = {}) => {
+  const content = Buffer.isBuffer(text) ? text : Buffer.from(text, 'utf8');
+  return { path, content_base64: content.toString('base64'), size: content.length, sha256: sha256Raw(content), sha256_utf8_lf: sha256Utf8Lf(content), captured_at: '2026-01-02T03:04:06Z', ...extra };
+};
+const record = (sequence, event = { type: 'route' }, evidence = null, extra = {}) => doc('records/' + String(sequence).padStart(6, '0') + '.json',
+  JSON.stringify({ schema_version: 1, sequence, recorded_at: '2026-01-02T03:04:05Z', event, evidence, ...extra }));
+const taskOf = (slug, auditId = randomUUID()) => ({ audit_id: auditId, slug, workflow: 'feature', branch: 'feature/' + slug, tasks_root: 'docs/tasks', created_at: '2026-01-02T03:04:05Z' });
+const batchOf = (task, documents, requests = [], extra = {}) => ({ schema_version: 1, idempotency_key: hex64(), machine_id: MACHINE, client: { runtime: 'kordrun-bootstrap-v1', version: 'test' }, task, documents, requests, ...extra });
+const post = (project, token, batch) => http('POST', '/v1/projects/' + project + '/batches', { token, body: batch });
+const ok = (response, status = 200) => { assert.equal(response.status, status, response.text.slice(0, 400)); return response.body; };
+const refused = (response, status, code) => { assert.equal(response.status, status, response.text.slice(0, 400)); assert.equal(response.body.error, code); return response.body; };
+const count = async (table, where = '', params = []) => (await pg.query('SELECT count(*)::int AS n FROM ' + pg.schema + '.' + table + ' ' + where, params)).rows[0].n;
+
+function issue(project, label) {
+  const dir = join(pg.scratch, 'credentials');
+  mkdirSync(dir, { recursive: true });
+  const out = join(dir, project + '-' + randomBytes(4).toString('hex') + '.json');
+  const run = pg.cli(['credential', 'issue', '--project', project, '--label', label, '--out', out]);
+  assert.equal(run.status, 0, run.stdout.slice(0, 300) + run.stderr.slice(0, 300));
+  const info = json(run.stdout);
+  const file = json(readFileSync(out, 'utf8'));
+  return { token: file.credential, keyId: info.key_id, out, stdout: run.stdout, stderr: run.stderr, file };
+}
+
+test('setup: migrate, issue credentials for two projects and start the service', { skip }, async () => {
+  const migrated = pg.migrate();
+  assert.equal(migrated.status, 0, migrated.stderr.slice(0, 500));
+  creds.a = issue('proj-a', 'first');
+  creds.b = issue('proj-b', 'second');
+  service = await pg.serve();
+  const health = await http('GET', '/v1/health');
+  assert.equal(health.status, 200);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Credentials (criterion 6)
+
+test('credential issue writes an exclusive 0600 file outside repositories and never prints the token', { skip }, () => {
+  const { token, out, stdout, stderr, file } = creds.a;
+  assert.match(token, /^kordrun-ak1\.[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(Object.keys(file).sort(), ['credential', 'kind', 'project', 'schema_version']);
+  assert.equal(file.kind, 'kordrun-audit-credential');
+  assert.equal(file.project, 'proj-a');
+  assert.ok(!(stdout + stderr).includes(token) && !(stdout + stderr).includes(token.split('.')[2]), 'the token is never printed');
+  if (process.platform !== 'win32') assert.equal(statSync(out).mode & 0o077, 0, 'mode 0600');
+  const again = pg.cli(['credential', 'issue', '--project', 'proj-a', '--label', 'x', '--out', out]);
+  assert.notEqual(again.status, 0, 'an existing --out file is never overwritten');
+  assert.equal(readFileSync(out, 'utf8'), JSON.stringify(file) + '\n');
+});
+
+test('credential issue refuses a relative path and a path inside a Git repository', { skip }, () => {
+  assert.equal(pg.cli(['credential', 'issue', '--project', 'proj-a', '--label', 'x', '--out', 'relative.json']).status, 2);
+  const inside = join(process.cwd(), 'kordrun-credential-refused.json');
+  const run = pg.cli(['credential', 'issue', '--project', 'proj-a', '--label', 'x', '--out', inside]);
+  assert.notEqual(run.status, 0);
+  assert.equal(existsSync(inside), false);
+});
+
+test('only a hash of the secret is stored, and the app role cannot mint or alter credentials', { skip }, async () => {
+  const secret = creds.a.token.split('.')[2];
+  const rows = (await pg.query('SELECT * FROM ' + pg.schema + '.api_credentials')).rows;
+  assert.ok(rows.length >= 2);
+  assert.ok(!JSON.stringify(rows).includes(secret), 'the secret is not in the table');
+  assert.ok(rows.some(row => row.secret_sha256 === sha256Raw(secret)));
+  for (const sql of ['INSERT INTO ' + pg.schema + '.api_credential_revocations (credential_id, reason) SELECT id, \'x\' FROM ' + pg.schema + '.api_credentials LIMIT 1', 'UPDATE ' + pg.schema + '.api_credentials SET label = \'x\'']) {
+    await assert.rejects(pg.query(sql, [], 'app'), error => error.code === '42501');
+  }
+});
+
+test('credential list shows key IDs and labels, and revoke makes the credential fail with 401 credential-revoked', { skip }, async () => {
+  const third = issue('proj-a', 'to-revoke');
+  const route = '/v1/projects/proj-a/tasks?slug=nothing';
+  assert.equal((await http('GET', route, { token: third.token })).status, 200);
+  const listed = json(pg.cli(['credential', 'list', '--project', 'proj-a']).stdout);
+  assert.ok(listed.credentials.some(item => item.key_id === third.keyId && item.label === 'to-revoke' && item.revoked === false));
+  assert.ok(!JSON.stringify(listed).includes(third.token.split('.')[2]));
+  const revoked = pg.cli(['credential', 'revoke', '--key-id', third.keyId, '--reason', 'test']);
+  assert.equal(revoked.status, 0, revoked.stderr.slice(0, 300));
+  refused(await http('GET', route, { token: third.token }), 401, 'credential-revoked');
+  assert.equal(json(pg.cli(['credential', 'revoke', '--key-id', third.keyId, '--reason', 'again']).stdout).already_revoked, true);
+  assert.equal(pg.cli(['credential', 'revoke', '--key-id', '0'.repeat(16), '--reason', 'none']).status, 1);
+  assert.equal((await http('GET', route, { token: creds.a.token })).status, 200, 'other credentials are unaffected');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Authentication and project boundaries (criterion 10)
+
+test('requests without a valid credential get 401 on every route and health stays open', { skip }, async () => {
+  const wrongSecret = creds.a.token.replace(/\.[^.]+$/, '.' + 'A'.repeat(43));
+  const unknownKey = 'kordrun-ak1.' + '0'.repeat(16) + '.' + 'A'.repeat(43);
+  const id = randomUUID();
+  const routes = [['GET', '/v1/projects/proj-a/tasks'], ['POST', '/v1/projects/proj-a/tasks'], ['POST', '/v1/projects/proj-a/batches'], ['GET', '/v1/projects/proj-a/tasks/' + id],
+    ['GET', '/v1/projects/proj-a/tasks/' + id + '/records'], ['GET', '/v1/projects/proj-a/tasks/' + id + '/documents'], ['GET', '/v1/projects/proj-a/tasks/' + id + '/documents/task.json'],
+    ['GET', '/v1/projects/proj-a/tasks/' + id + '/report'], ['GET', '/v1/projects/proj-a/tasks/' + id + '/export']];
+  for (const [method, path] of routes) {
+    for (const token of [null, 'garbage', wrongSecret, unknownKey]) {
+      const response = await http(method, path, { token, body: method === 'POST' ? {} : undefined });
+      assert.equal(response.status, 401, method + ' ' + path + ' ' + token?.slice(0, 12));
+      assert.equal(response.body.error, 'unauthenticated');
+      assert.ok(!response.text.includes(creds.a.token));
+    }
+  }
+  const header = await http('GET', '/v1/projects/proj-a/tasks', { headers: { authorization: 'Basic ' + creds.a.token } });
+  assert.equal(header.status, 401);
+});
+
+test('a credential works only for its own project: 403 project-mismatch on every route, 404 for another project\'s task', { skip }, async () => {
+  const task = taskOf('boundary-task');
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('prompts/001.md', 'x\n'), record(1)])));
+  const id = task.audit_id;
+  const routes = [['GET', '/v1/projects/proj-b/tasks'], ['POST', '/v1/projects/proj-b/tasks'], ['POST', '/v1/projects/proj-b/batches'], ['GET', '/v1/projects/proj-b/tasks/' + id],
+    ['GET', '/v1/projects/proj-b/tasks/' + id + '/records'], ['GET', '/v1/projects/proj-b/tasks/' + id + '/documents'], ['GET', '/v1/projects/proj-b/tasks/' + id + '/documents/prompts/001.md'],
+    ['GET', '/v1/projects/proj-b/tasks/' + id + '/report'], ['GET', '/v1/projects/proj-b/tasks/' + id + '/export']];
+  for (const [method, path] of routes) {
+    refused(await http(method, path, { token: creds.a.token, body: method === 'POST' ? taskOf('x') : undefined }), 403, 'project-mismatch');
+  }
+  const own = ['', '/records', '/documents', '/documents/prompts/001.md', '/report', '/export'];
+  for (const suffix of own) {
+    const response = await http('GET', '/v1/projects/proj-b/tasks/' + id + suffix, { token: creds.b.token });
+    assert.equal(response.status, 404, 'proj-b sees no task of proj-a' + suffix);
+    assert.equal(response.body?.error, 'not-found');
+  }
+  assert.deepEqual(ok(await http('GET', '/v1/projects/proj-b/tasks', { token: creds.b.token })).tasks.length, 0);
+  // A batch for proj-b naming proj-a's audit ID does not touch proj-a's task.
+  const hijack = await post('proj-b', creds.b.token, batchOf(task, [doc('prompts/002.md', 'hijack\n')]));
+  assert.ok([404, 409].includes(hijack.status), 'status ' + hijack.status);
+  const documents = ok(await http('GET', '/v1/projects/proj-a/tasks/' + id + '/documents', { token: creds.a.token }));
+  assert.ok(!JSON.stringify(documents).includes('prompts/002.md'));
+});
+
+test('unknown routes and wrong methods are refused', { skip }, async () => {
+  assert.equal((await http('GET', '/v1/nothing', { token: creds.a.token })).status, 404);
+  assert.equal((await http('GET', '/v1/projects/proj-a/search?q=x', { token: creds.a.token })).status, 404, 'there is no search route');
+  assert.equal((await http('DELETE', '/v1/projects/proj-a/tasks', { token: creds.a.token })).status, 405);
+  assert.equal((await http('PUT', '/v1/projects/proj-a/batches', { token: creds.a.token })).status, 405);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Registration
+
+test('startup registration is idempotent, detects slug and audit-id conflicts and validates the body', { skip }, async () => {
+  const task = taskOf('register-me');
+  const body = { ...task, machine_id: MACHINE };
+  const created = ok(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body }), 201);
+  assert.equal(created.status, 'created');
+  assert.equal(created.task.audit_id, task.audit_id);
+  assert.equal(ok(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body })).status, 'existing');
+  refused(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: { ...taskOf('register-me'), machine_id: MACHINE } }), 409, 'slug-conflict');
+  const found = ok(await http('GET', '/v1/projects/proj-a/tasks?slug=register-me', { token: creds.a.token }));
+  assert.equal(found.tasks.length, 1);
+  assert.equal(found.tasks[0].audit_id, task.audit_id);
+  assert.equal(ok(await http('GET', '/v1/projects/proj-b/tasks?slug=register-me', { token: creds.b.token })).tasks.length, 0, 'slugs are per project');
+  // The same slug is free in another project.
+  ok(await http('POST', '/v1/projects/proj-b/tasks', { token: creds.b.token, body: { ...taskOf('register-me'), machine_id: MACHINE } }), 201);
+  for (const bad of [{ ...body, audit_id: 'x' }, { ...body, workflow: 'other' }, { ...body, slug: 'Bad Slug' }, { ...body, extra: 1 }, []]) {
+    const response = await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: bad });
+    assert.ok([400, 422].includes(response.status), JSON.stringify(response.body));
+    assert.equal(response.body.error, 'invalid-request');
+  }
+  assert.equal((await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, raw: '{not json', headers: { 'content-type': 'application/json' } })).status, 400);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Batches (criteria 7 to 9)
+
+test('a batch stores documents, records and requests and reports revisions; the task is registered implicitly', { skip }, async () => {
+  const task = taskOf('ingest-basic');
+  const requests = [{ source_key: hex64(), session_id: 's1', event_time: '2026-01-02T03:04:05Z', agent_type: 'kordrun:planner', observed_model: 'm1', input_tokens: 10, output_tokens: 20, raw: { a: 1 } },
+    { source_key: hex64(), session_id: 's1', event_time: '2026-01-02T03:04:06Z' }];
+  const batch = batchOf(task, [doc('prompts/001.md', 'hello\r\nworld\n'), record(2, { type: 'dispatch' }), record(1)], requests);
+  const response = ok(await post('proj-a', creds.a.token, batch));
+  assert.equal(response.status, 'accepted');
+  assert.match(response.batch_id, /./);
+  const prompt = response.documents.find(item => item.path === 'prompts/001.md');
+  assert.deepEqual([prompt.revision, prompt.new, prompt.sha256], [1, true, sha256Raw('hello\r\nworld\n')]);
+  assert.deepEqual(response.records.map(item => item.sequence).sort(), [1, 2]);
+  assert.deepEqual([response.requests.inserted, response.requests.existing], [2, 0]);
+  const stored = (await pg.query('SELECT input_tokens, output_tokens, observed_model, observed_effort, cache_read_tokens FROM ' + pg.schema + '.requests WHERE source_key = $1', [requests[0].source_key])).rows[0];
+  assert.deepEqual([Number(stored.input_tokens), Number(stored.output_tokens), stored.observed_model], [10, 20, 'm1']);
+  assert.equal(stored.observed_effort, null);
+  assert.equal(stored.cache_read_tokens, null, 'unknown token fields are NULL, not zero');
+  const unknown = (await pg.query('SELECT input_tokens FROM ' + pg.schema + '.requests WHERE source_key = $1', [requests[1].source_key])).rows[0];
+  assert.equal(unknown.input_tokens, null);
+  // The exact raw bytes come back with their hashes.
+  const raw = await http('GET', '/v1/projects/proj-a/tasks/' + task.audit_id + '/documents/prompts/001.md', { token: creds.a.token });
+  assert.equal(raw.status, 200);
+  assert.equal(raw.text, 'hello\r\nworld\n');
+  assert.equal(raw.headers.get('x-kordrun-sha256'), sha256Raw('hello\r\nworld\n'));
+  assert.equal(raw.headers.get('x-kordrun-sha256-utf8-lf'), sha256Utf8Lf('hello\r\nworld\n'));
+  assert.equal(raw.headers.get('x-kordrun-revision'), '1');
+});
+
+test('replay: the same key and body returns replayed with no new rows; the same key with another body is 409 idempotency-conflict', { skip }, async () => {
+  const task = taskOf('ingest-replay');
+  const batch = batchOf(task, [doc('prompts/001.md', 'x\n'), record(1)], [{ source_key: hex64() }]);
+  const first = ok(await post('proj-a', creds.a.token, batch));
+  const before = [await count('documents'), await count('document_revisions'), await count('records'), await count('requests'), await count('ingestion_batches')];
+  const again = ok(await post('proj-a', creds.a.token, batch));
+  assert.equal(again.status, 'replayed');
+  assert.equal(again.batch_id, first.batch_id);
+  assert.deepEqual(again.documents, first.documents);
+  assert.deepEqual([await count('documents'), await count('document_revisions'), await count('records'), await count('requests'), await count('ingestion_batches')], before, 'no new rows');
+  refused(await post('proj-a', creds.a.token, { ...batch, documents: [doc('prompts/001.md', 'different\n'), record(1)] }), 409, 'idempotency-conflict');
+  // The same key in another project is a different batch.
+  const other = await post('proj-b', creds.b.token, { ...batch, task: taskOf('ingest-replay') });
+  assert.equal(other.status, 200);
+  assert.equal(other.body.status, 'accepted');
+});
+
+test('documents gain revisions only on changed content: A to B to A makes three revisions and earlier ones stay retrievable', { skip }, async () => {
+  const task = taskOf('ingest-revisions');
+  const send = async text => ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/x.md', text)]))).documents[0];
+  const first = await send('A\n');
+  assert.deepEqual([first.revision, first.new], [1, true]);
+  const second = await send('B\n');
+  assert.deepEqual([second.revision, second.new], [2, true]);
+  const same = await send('B\n');
+  assert.deepEqual([same.revision, same.new], [2, false], 'unchanged content adds no revision');
+  const third = await send('A\n');
+  assert.deepEqual([third.revision, third.new], [3, true], 'A, B, A is three revisions');
+  const get = async revision => (await http('GET', '/v1/projects/proj-a/tasks/' + task.audit_id + '/documents/notes/x.md' + (revision ? '?revision=' + revision : ''), { token: creds.a.token })).text;
+  assert.deepEqual([await get(1), await get(2), await get(3), await get()], ['A\n', 'B\n', 'A\n', 'A\n']);
+  assert.equal((await http('GET', '/v1/projects/proj-a/tasks/' + task.audit_id + '/documents/notes/x.md?revision=9', { token: creds.a.token })).status, 404);
+  assert.equal(await count('document_revisions', 'WHERE true') > 0, true);
+  const listed = ok(await http('GET', '/v1/projects/proj-a/tasks/' + task.audit_id + '/documents', { token: creds.a.token }));
+  const entry = (Array.isArray(listed) ? listed : listed.documents).find(item => item.path === 'notes/x.md');
+  assert.ok(entry, 'the document is listed');
+  assert.equal(JSON.stringify(entry).match(/"revision"/g)?.length >= 3 || entry.latest_revision === 3 || entry.revisions?.length === 3, true, 'its revisions are listed');
+});
+
+test('records are immutable per sequence: the same content is accepted, different content is 409 record-immutable', { skip }, async () => {
+  const task = taskOf('ingest-immutable');
+  ok(await post('proj-a', creds.a.token, batchOf(task, [record(1, { type: 'route' })])));
+  ok(await post('proj-a', creds.a.token, batchOf(task, [record(1, { type: 'route' })])));
+  refused(await post('proj-a', creds.a.token, batchOf(task, [record(1, { type: 'checkpoint' })])), 409, 'record-immutable');
+  const records = ok(await http('GET', '/v1/projects/proj-a/tasks/' + task.audit_id + '/records', { token: creds.a.token })).records;
+  assert.equal(records.length, 1);
+  assert.equal(records[0].event.type, 'route');
+});
+
+test('validation refuses hash mismatches, unsafe paths, bad records, missing evidence and oversize documents, all or nothing', { skip }, async () => {
+  const task = taskOf('ingest-validation');
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('prompts/001.md', 'ok\n')])));
+  const snapshot = async () => [await count('documents'), await count('document_revisions'), await count('records'), await count('requests'), await count('ingestion_batches')];
+  const before = await snapshot();
+  const good = doc('prompts/002.md', 'would be stored\n');
+  const evidence = { path: 'prompts/001.md', algorithm: 'sha256-utf8-lf-v1', sha256: sha256Utf8Lf('ok\n') };
+  const cases = [
+    [[good, doc('a.md', 'x', { sha256: '0'.repeat(64) })], 422, 'hash-mismatch'],
+    [[good, doc('a.md', 'x', { sha256_utf8_lf: '0'.repeat(64) })], 422, 'hash-mismatch'],
+    [[good, doc('../escape.md', 'x')], 400, 'invalid-batch'],
+    [[good, doc('a\\b.md', 'x')], 400, 'invalid-batch'],
+    [[good, doc('CON.md', 'x')], 400, 'invalid-batch'],
+    [[good, doc('x.lock', 'x')], 400, 'invalid-batch'],
+    [[good, doc('x.tmp', 'x')], 400, 'invalid-batch'],
+    [[good, doc('records/000001.json', '{bad')], 422, 'invalid-record'],
+    [[good, record(1, { type: 'route' }, { path: 'prompts/009.md', algorithm: 'sha256-utf8-lf-v1', sha256: 'a'.repeat(64) })], 422, 'evidence-missing'],
+    [[good, record(1, { type: 'route' }, { ...evidence, sha256: 'b'.repeat(64) })], 422, 'evidence-missing'],
+    [[good, doc('big.bin', Buffer.alloc(2 * 1024 * 1024 + 1, 97))], 413, 'too-large'],
+  ];
+  for (const [documents, status, code] of cases) refused(await post('proj-a', creds.a.token, batchOf(task, documents)), status, code);
+  assert.deepEqual(await snapshot(), before, 'a refused batch stores nothing');
+  assert.equal((await http('GET', '/v1/projects/proj-a/tasks/' + task.audit_id + '/documents/prompts/002.md', { token: creds.a.token })).status, 404);
+  // Evidence that matches a stored document, or a document of the same batch, is accepted.
+  ok(await post('proj-a', creds.a.token, batchOf(task, [record(1, { type: 'route' }, evidence)])));
+  const inBatch = doc('evidence/001.json', '{"ok":true}\n');
+  ok(await post('proj-a', creds.a.token, batchOf(task, [inBatch, record(2, { type: 'verify' }, { path: 'evidence/001.json', algorithm: 'sha256-utf8-lf-v1', sha256: inBatch.sha256_utf8_lf })])));
+  for (const raw of ['{not json', '[]', '"x"']) assert.equal((await http('POST', '/v1/projects/proj-a/batches', { token: creds.a.token, raw, headers: { 'content-type': 'application/json' } })).status, 400);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Retrieval (criterion 11) and stored values (criterion 12)
+
+test('retrieval: resume index, records paging, documents, report and a deterministic export, with no secrets', { skip }, async () => {
+  const task = taskOf('retrieve-all');
+  const documents = [doc('task.json', JSON.stringify({ id: task.slug }) + '\n'), doc('prompts/001.md', 'prompt\n'), doc('status.md', 'view\n'), record(1), record(2, { type: 'dispatch', dispatch_id: 'D001' }), record(3, { type: 'result', dispatch_id: 'D001' })];
+  const sent = ok(await post('proj-a', creds.a.token, batchOf(task, documents, [{ source_key: hex64(), session_id: 's', observed_model: 'm' }])));
+  assert.equal(sent.records.length, 3);
+  const base = '/v1/projects/proj-a/tasks/' + task.audit_id;
+  const index = ok(await http('GET', base, { token: creds.a.token }));
+  assert.equal(index.task.audit_id, task.audit_id);
+  assert.equal(index.record_count, 3);
+  assert.equal(index.max_sequence, 3);
+  const entry = index.documents.find(item => item.path === 'prompts/001.md');
+  assert.deepEqual([entry.latest_revision, entry.sha256, entry.sha256_utf8_lf], [1, sha256Raw('prompt\n'), sha256Utf8Lf('prompt\n')]);
+  assert.ok(index.documents.some(item => item.path === 'records/000003.json'));
+  const page = ok(await http('GET', base + '/records?after=1&limit=1', { token: creds.a.token })).records;
+  assert.deepEqual(page.map(item => item.sequence), [2]);
+  assert.deepEqual(ok(await http('GET', base + '/records', { token: creds.a.token })).records.map(item => item.sequence), [1, 2, 3]);
+  assert.equal((await http('GET', base + '/records?limit=1001', { token: creds.a.token })).status, 400);
+  assert.equal((await http('GET', base + '/records?after=abc', { token: creds.a.token })).status, 400);
+  const report = await http('GET', base + '/report', { token: creds.a.token });
+  assert.equal(report.status, 200);
+  const exportOne = await http('GET', base + '/export', { token: creds.a.token });
+  const exportTwo = await http('GET', base + '/export', { token: creds.a.token });
+  assert.equal(exportOne.status, 200);
+  assert.match(exportOne.headers.get('content-type'), /ndjson/);
+  assert.equal(exportOne.text, exportTwo.text, 'the export is deterministic');
+  const lines = exportOne.text.trim().split('\n').map(json);
+  assert.ok(lines.length >= 4);
+  for (const secret of [creds.a.token, creds.a.token.split('.')[2], pg.database.host, pg.database.migrator_password_file, pg.database.app_password_file]) {
+    assert.ok(!exportOne.text.includes(secret) && !report.text.includes(secret), 'no secret or setting in the export or report');
+  }
+  assert.equal((await http('GET', base + '/documents/..%2Ftask.json', { token: creds.a.token })).status, 404);
+  assert.equal((await http('GET', base + '/documents/records/999999.json', { token: creds.a.token })).status, 404);
+  assert.equal((await http('GET', '/v1/projects/proj-a/tasks/not-a-uuid', { token: creds.a.token })).status >= 400, true);
+});
+
+test('recorded, event and ingested times are separate columns on records and requests', { skip }, async () => {
+  const columns = async table => (await pg.query('SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2', [pg.schema, table])).rows.map(row => row.column_name);
+  const records = await columns('records'), requests = await columns('requests');
+  for (const name of ['recorded_at', 'event_time', 'ingested_at']) assert.ok(records.includes(name), 'records.' + name);
+  for (const name of ['recorded_at', 'event_time', 'ingested_at']) assert.ok(requests.includes(name), 'requests.' + name);
+});
+
+test('request rows are deduplicated by source key across batches', { skip }, async () => {
+  const task = taskOf('ingest-requests');
+  const key = hex64();
+  const first = ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/a.md', '1')], [{ source_key: key }])));
+  assert.deepEqual([first.requests.inserted, first.requests.existing], [1, 0]);
+  const second = ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/a.md', '1')], [{ source_key: key }, { source_key: hex64() }])));
+  assert.deepEqual([second.requests.inserted, second.requests.existing], [1, 1]);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Logs (criterion 13), startup refusals (criterion 5), pg isolation (criterion 14)
+
+test('service logs hold route templates only: no token, secret, host, database name, user, body, path value or query string', { skip }, async () => {
+  await http('GET', '/v1/projects/proj-a/tasks?slug=query-string-marker', { token: creds.a.token });
+  await post('proj-a', creds.a.token, batchOf(taskOf('log-body-marker'), [doc('notes/log-body-marker.md', 'log-body-marker\n')]));
+  const logs = service.logs();
+  const text = logs.stdout + logs.stderr;
+  assert.ok(text.includes('{p}'), 'route templates are logged');
+  const forbidden = [creds.a.token, creds.a.token.split('.')[2], creds.b.token.split('.')[2], 'query-string-marker', 'log-body-marker', 'Bearer', pg.database.host, pg.database.name, pg.database.migrator_user, pg.database.app_user,
+    pg.database.migrator_password_file, pg.database.app_password_file, readFileSync(pg.database.app_password_file, 'utf8').trim()].filter(value => value && String(value).length > 3);
+  for (const value of forbidden) assert.ok(!text.includes(value), 'the service output printed a forbidden value');
+  for (const line of logs.stderr.split('\n').filter(Boolean)) json(line);
+});
+
+test('startup refuses a non-loopback bind without TLS, and schema drift, with exit 3 and no settings in the output', { skip }, async () => {
+  const bind = pg.cli(['serve', '--listen-host', '0.0.0.0', '--listen-port', '1']);
+  assert.equal(bind.status, 3, bind.stdout.slice(0, 300));
+  assert.equal(json(bind.stdout).error, 'tls-required');
+  const original = (await pg.query('SELECT checksum FROM ' + pg.schema + '.schema_migrations WHERE version = 1')).rows[0].checksum;
+  try {
+    await pg.query('UPDATE ' + pg.schema + '.schema_migrations SET checksum = $1 WHERE version = 1', ['0'.repeat(64)]);
+    const drift = pg.cli(['serve', '--listen-host', '127.0.0.1', '--listen-port', '1']);
+    assert.equal(drift.status, 3, drift.stdout.slice(0, 300));
+    for (const value of [pg.database.host, pg.database.name, pg.database.app_user, pg.database.app_password_file]) assert.ok(!(drift.stdout + drift.stderr).includes(value));
+  } finally { await pg.query('UPDATE ' + pg.schema + '.schema_migrations SET checksum = $1 WHERE version = 1', [original]); }
+});
+
+test('pg environment isolation: garbage PG* variables and a PGPASSFILE do not influence the connection, and a wrong password fails without falling back', { skip }, async () => {
+  const garbage = { PGHOST: 'garbage.invalid', PGPORT: '1', PGUSER: 'nobody', PGDATABASE: 'nothing', PGSSLMODE: 'require', PGOPTIONS: '-c bogus=1', PGPASSWORD: 'wrong', PGCONNECT_TIMEOUT: '1', pgservice: 'x' };
+  const fine = pg.cli(['migrate', '--status'], { env: garbage });
+  assert.equal(fine.status, 0, fine.stdout.slice(0, 300) + fine.stderr.slice(0, 300));
+  // A wrong migrator password file, while PGPASSFILE holds the correct password in pgpass format.
+  const dir = join(pg.scratch, 'isolation');
+  mkdirSync(dir, { recursive: true });
+  const wrong = join(dir, 'wrong.pw');
+  writeFileSync(wrong, 'definitely-wrong\n', { mode: 0o600 });
+  if (process.platform !== 'win32') chmodSync(wrong, 0o600);
+  const correct = readFileSync(pg.database.migrator_password_file, 'utf8').replace(/\r?\n$/, '');
+  const passfile = join(dir, 'pgpass');
+  writeFileSync(passfile, [pg.database.host, pg.database.port, '*', pg.database.migrator_user, correct].join(':') + '\n', { mode: 0o600 });
+  const central = join(dir, 'audit-central.json');
+  writeFileSync(central, JSON.stringify({ schema_version: 1, database: { ...pg.database, migrator_password_file: wrong } }));
+  const refused = pg.cli(['migrate', '--status'], { env: { KORDRUN_AUDIT_CENTRAL_FILE: central, PGPASSFILE: passfile, PGPASSWORD: correct } });
+  assert.notEqual(refused.status, 0, 'the wrong password must not fall back to PGPASSFILE or PGPASSWORD');
+  assert.equal(json(refused.stdout).error, 'db-auth-failed');
+  for (const value of [correct, 'definitely-wrong', pg.database.host]) assert.ok(!(refused.stdout + refused.stderr).includes(value));
+});
+
+test('both TLS modes work against a TLS cluster (cluster mode only)', { skip: skip || (pg.mode === 'supplied' && 'supplied servers decide their own TLS') }, async t => {
+  const tls = await setupPostgres({ tls: true });
+  if (tls.skip) { t.skip(tls.skip); return; }
+  try {
+    const status = tls.cli(['migrate', '--status']);
+    assert.equal(status.status, 0, status.stdout.slice(0, 300) + status.stderr.slice(0, 300));
+    const encrypted = json(status.stdout).role_checks.find(item => item.id === 'connection-encrypted');
+    assert.equal(encrypted.status, 'pass', 'verify-full over TLS is encrypted');
+    // sslmode require (no verification) also connects.
+    const central = join(tls.scratch, 'require.json');
+    writeFileSync(central, JSON.stringify({ schema_version: 1, database: { ...tls.database, sslmode: 'require', ca_file: undefined } }));
+    assert.equal(tls.cli(['migrate', '--status'], { env: { KORDRUN_AUDIT_CENTRAL_FILE: central } }).status, 0);
+    // verify-full without the CA is refused (the throwaway certificate is not publicly trusted).
+    const noCa = join(tls.scratch, 'noca.json');
+    writeFileSync(noCa, JSON.stringify({ schema_version: 1, database: { ...tls.database, ca_file: undefined } }));
+    assert.notEqual(tls.cli(['migrate', '--status'], { env: { KORDRUN_AUDIT_CENTRAL_FILE: noCa } }).status, 0);
+  } finally { await tls.teardown(); }
+});

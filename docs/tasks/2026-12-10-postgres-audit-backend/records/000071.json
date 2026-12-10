@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence": 71,
+  "recorded_at": "2026-12-10T12:15:25.221Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Run npm run check on WSL Linux.",
+    "open_items": [
+      "Linux npm run check at S2",
+      "Windows npm run check at S2",
+      "Final review gate",
+      "Delivery and CI"
+    ],
+    "summary": "R1-R4 fixed (D026, D027). The D026 result file holds only the worker's later one-line note; its full report is saved as agents/026-tests-r1r2-report.md. Non-audit content frozen at S2: fingerprint 7b002927eaf49353c622eb1534afcb65ca27a9f49406a66579374c3a4ec09b62 (evidence/006). Full checks next: Linux (WSL, mise Node 22 with its own npm, real PostgreSQL, require mode), then Windows."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B043",
+    "index": 1,
+    "count": 2,
+    "sha256": "0bff82bec2a3794c29c3088686e051451f3398eeb1a66fd5cb2468b360e99bf5"
+  }
+}

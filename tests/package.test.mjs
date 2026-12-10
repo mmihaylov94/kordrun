@@ -37,6 +37,11 @@ test('private archive installs offline without activating hooks or including aud
   for (const required of ['tools/cli/permission-profile.v1.json', 'tools/cli/permissions-settings.mjs', 'tools/cli/permissions.mjs', 'tests/permission-profile.test.mjs', 'tests/permissions-settings.test.mjs', 'tests/kordrun-permissions.test.mjs']) assert.ok(files.includes(required), required);
   for (const required of ['tools/workflow/config-loader.mjs', 'tools/workflow/config-json.mjs', 'tools/workflow/config-schema.mjs', 'tools/workflow/config-defaults.v1.json',
     'tests/config-fixtures.mjs', 'tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs']) assert.ok(files.includes(required), required);
+  // Central audit backend: the private service package and its dependency never ship in the root tarball; the dependency-free
+  // runtime modules do.
+  for (const required of ['tools/workflow/audit-hash.mjs', 'tools/workflow/audit-central-config.mjs', 'tools/workflow/task-files.mjs', 'tools/workflow/audit-sync.mjs',
+    'tests/pg-harness.mjs', 'tests/audit-service-unit.test.mjs', 'tests/audit-invariants.test.mjs']) assert.ok(files.includes(required), required);
+  assert.deepEqual(files.filter(name => name === 'service' || name.startsWith('service/')), [], 'the root tarball has no service/ path');
   for (const name of files) {
     assert.ok(!/(^|\/)(?:node_modules|dist|\.git|\.dayflow|\.kordrun)(?:\/|$)/.test(name), name);
     assert.ok(!name.startsWith('docs/tasks/'), name);
@@ -95,7 +100,10 @@ test('private archive installs offline without activating hooks or including aud
   // validates a fixture configuration in a temporary git repository (isolated git configuration).
   for (const name of ['config-loader.mjs', 'config-json.mjs', 'config-schema.mjs', 'config-defaults.v1.json']) assert.ok(existsSync(join(installed, 'tools/workflow', name)), name);
   assert.ok(existsSync(join(installed, 'docs/workflow-config/project-config.v1.schema.json')));
-  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) assert.equal(pkg[field], undefined, field);
+  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'workspaces']) assert.equal(pkg[field], undefined, field);
+  for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'postpack']) assert.equal(pkg.scripts?.[hook], undefined, hook);
+  assert.equal(existsSync(join(installed, 'service')), false, 'the installed package has no service/');
+  assert.equal(existsSync(join(installed, 'node_modules')), false, 'the installed package has no node_modules');
   const gitConfig = join(temp, 'empty.gitconfig');
   writeFileSync(gitConfig, '');
   const gitEnv = { ...env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
@@ -128,6 +136,26 @@ test('private archive installs offline without activating hooks or including aud
   assert.deepEqual(invalid.messages.length, 1);
   assert.match(invalid.messages[0], /^kordrun\.config\.json:\/repository\/hostt: unknown key 'hostt'/);
   assert.equal(existsSync(join(install, 'kordrun.config.json')), false);
+});
+
+test('the private service package pins pg exactly, has a lockfile and no lifecycle scripts, and the root package stays dependency-free', () => {
+  const service = JSON.parse(readFileSync(join(root, 'service', 'package.json'), 'utf8'));
+  assert.equal(service.private, true);
+  assert.equal(service.scripts, undefined, 'no scripts block, so no lifecycle scripts');
+  assert.equal(service.workspaces, undefined);
+  assert.deepEqual(Object.keys(service.dependencies ?? {}), ['pg']);
+  assert.match(service.dependencies.pg, /^\d+\.\d+\.\d+$/, 'pg is pinned without range characters');
+  for (const field of ['devDependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies']) assert.equal(service[field], undefined, field);
+  const lock = JSON.parse(readFileSync(join(root, 'service', 'package-lock.json'), 'utf8'));
+  assert.equal(lock.lockfileVersion, 3);
+  assert.equal(lock.packages['node_modules/pg'].version, service.dependencies.pg);
+  assert.match(lock.packages['node_modules/pg'].integrity, /^sha(?:256|512)-/);
+  const rootPackage = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  assert.equal(rootPackage.private, true);
+  assert.equal(rootPackage.workspaces, undefined);
+  assert.equal(rootPackage.dependencies, undefined);
+  assert.ok(!rootPackage.files.some(entry => /^service(?:\/|$)/.test(entry)), 'the files allowlist has no service entry');
+  for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'postpack']) assert.equal(rootPackage.scripts[hook], undefined, hook);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

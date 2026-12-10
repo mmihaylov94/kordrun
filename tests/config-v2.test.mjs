@@ -114,8 +114,8 @@ test('AC1 the version 1 schema file is byte-identical to the committed one', () 
   assert.equal(lfHash(readFileSync(join(REPO, 'docs/workflow-config/project-config.v1.schema.json'))), V1_SCHEMA_LF_SHA256);
 });
 
-test('AC1/AC2 the supported versions are 1 and 2 and the version 2 schema is a separate file declaring const 2', () => {
-  assert.deepEqual([...SUPPORTED_SCHEMA_VERSIONS], [1, 2]);
+test('AC1/AC2 the supported versions are 1, 2 and 3 and the version 2 schema is a separate file declaring const 2', () => {
+  assert.deepEqual([...SUPPORTED_SCHEMA_VERSIONS], [1, 2, 3]);
   const schema = JSON.parse(readFileSync(join(REPO, 'docs/workflow-config/project-config.v2.schema.json'), 'utf8'));
   assert.equal(schema.properties.schema_version.const, 2);
   const v1 = JSON.parse(readFileSync(join(REPO, 'docs/workflow-config/project-config.v1.schema.json'), 'utf8'));
@@ -140,10 +140,10 @@ test('AC1 version 2 fields are unknown keys and errors in a version 1 file', () 
   }
 });
 
-test('AC2 version 3 and version 0 stay unsupported and the message lists 1, 2', () => {
-  for (const literal of [3, 0, -1]) {
+test('AC2 version 4 and version 0 stay unsupported and the message lists 1, 2, 3', () => {
+  for (const literal of [4, 0, -1]) {
     const result = run(v2(c => { c.schema_version = literal; }));
-    expectDiagnostic(result, { code: 'version.unsupported', pointer: '/schema_version', contains: ['supported: 1, 2', 'no migration'] });
+    expectDiagnostic(result, { code: 'version.unsupported', pointer: '/schema_version', contains: ['supported: 1, 2, 3', 'no migration'] });
     assert.equal(result.diagnostics.length, 1);
   }
 });

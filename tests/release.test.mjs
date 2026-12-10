@@ -69,6 +69,23 @@ test('the tarball ships the CLI, the collector, the prebuilt plugin and the mani
   assert.ok(!names.some(name => name.startsWith('scripts/acceptance/')), 'the opt-in acceptance script is not packaged');
 });
 
+test('the release tarball, with its embedded plugin and collector files, has no service/ path, no node_modules and no pg import', async () => {
+  const entries = await tarballEntries('base');
+  const names = [...entries.keys()];
+  assert.deepEqual(names.filter(name => /(^|\/)service\//.test(name) && !/^(?:tests|docs|plugin|claude-plugin)\//.test(name)), [], 'no service/ package path');
+  assert.deepEqual(names.filter(name => /^service\//.test(name) || /(^|\/)node_modules(\/|$)/.test(name)), []);
+  // The patterns are assembled so that this file, which ships in the tarball, does not match itself.
+  const quoted = "['\"]" + 'pg' + "['\"]";
+  const imports = [new RegExp('\\bfrom\\s*' + quoted), new RegExp('\\bimport\\s*\\(\\s*' + quoted), new RegExp('\\brequire\\s*\\(\\s*' + quoted)];
+  const offenders = [];
+  for (const [name, bytes] of entries) {
+    if (!/\.(?:mjs|js|cjs)$/.test(name)) continue;
+    const text = bytes.toString('utf8');
+    if (imports.some(pattern => pattern.test(text))) offenders.push(name);
+  }
+  assert.deepEqual(offenders, [], 'a shipped file imports pg');
+});
+
 test('every text file in the tarball is stored LF-only without a BOM (AC-02 normalization)', async () => {
   const entries = await tarballEntries('base');
   for (const [name, bytes] of entries) {

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 60,
+  "recorded_at": "2026-12-10T12:04:13.961Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D023",
+    "outcome": "completed",
+    "result_path": "agents/023-docs-apply-result.md",
+    "runtime_id": "ac5e5a9c70b91846d"
+  },
+  "evidence": {
+    "path": "agents/023-docs-apply-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "7a086321f54794983f8a9f1a65aa3e123608b817e8d38c38b47c428db481886c"
+  },
+  "batch": {
+    "id": "B038",
+    "index": 1,
+    "count": 3,
+    "sha256": "41bb6dca95a85b4234b349b433cf5ad8abc41266120df97d8f0d5a563d6d140a"
+  }
+}

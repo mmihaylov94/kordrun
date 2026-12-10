@@ -125,6 +125,17 @@ function printText(result, out, err) {
       (capture.unknown_events ?? 'unavailable') + ' unattributed events retained');
     out('  central sync: ' + capture.central_sync);
   }
+  const sync = result.details?.audit_sync;
+  if (sync) {
+    // Shown only when a central settings file or a sync store exists (lifecycle auditSyncSection); counts and codes only.
+    out('  audit sync: ' + (sync.state === 'settings-invalid' ? 'central settings invalid' : sync.layout ? 'store present' : 'no store yet') +
+      ', service ' + (sync.service_configured ? 'configured' : sync.service_configured === false ? 'not configured' : 'unknown'));
+    if (sync.layout) {
+      out('    pending: ' + sync.pending_tasks + ' of ' + sync.tasks + ' tasks, ' + sync.pending_documents + ' documents, ' + sync.pending_requests + ' requests, ' +
+        sync.outbox_batches + ' outbox batches; blocked ' + sync.blocked + ', rejected ' + sync.rejected);
+      out('    last upload: ' + (sync.last_success_at ?? 'never') + (sync.last_error ? '; last error: ' + sync.last_error : ''));
+    }
+  }
   if (result.recovered) out(`  recovered: ${result.recovered.action} -> ${result.recovered.outcome}`);
   if (result.command === 'project' && Array.isArray(result.details?.projects)) {
     if (!result.details.projects.length) out('  No registered repositories.');

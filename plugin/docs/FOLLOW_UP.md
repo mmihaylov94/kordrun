@@ -95,3 +95,12 @@ commit/push recorded branch, update existing PR description around final behavio
 for the actual published head, report pending manual gates. No automatic merge. The explicit invocation
 authorizes this delivery unless narrowed by the user. Do not make a new PR for an already open one.
 Do not generate endless closure commits to record their own future CI: final PR checks remain remote.
+
+<!-- kordrun:central-audit -->
+## Central audit storage (opted-in projects)
+
+For an opted-in task (resume output `audit.storage` "central"), follow-up files go under `audit_dir/follow-ups/Fnnn/`
+(the absolute `audit.audit_dir` from the resume output), never in the checkout. Records sync automatically; run
+`runtime sync <task-dir>` before the final reply when the service is reachable, and `runtime sync status` to report anything
+still pending.
+<!-- /kordrun:central-audit -->

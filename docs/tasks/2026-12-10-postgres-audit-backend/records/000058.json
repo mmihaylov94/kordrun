@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence": 58,
+  "recorded_at": "2026-12-10T12:01:32.588Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Resume W-docs in APPLY mode.",
+    "open_items": [
+      "Docs application (W-docs)",
+      "Targeted re-review",
+      "S2 freeze, Windows and Linux full checks",
+      "Delivery and CI"
+    ],
+    "summary": "Repair round 1 is complete: the workers' partial work was verified, and the coordinator completed the small test edits (decisions/005). Scoped Windows runs and the four real-PostgreSQL files on WSL Linux pass (evidence/005). Next: docs application, then re-review, the S2 freeze and the full checks."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B037",
+    "index": 1,
+    "count": 2,
+    "sha256": "94fcc2fe9421bc15729108ddce1f9f87170ab9bbaec756a0db1370ff5f928a6f"
+  }
+}

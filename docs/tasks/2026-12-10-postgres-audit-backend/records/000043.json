@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence": 43,
+  "recorded_at": "2026-12-10T10:56:50.512Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "verify",
+    "next_action": "Dispatch the reviewer and the docs drafter.",
+    "open_items": [
+      "npm run check WSL (real PostgreSQL) and Windows at S1",
+      "Independent review",
+      "Docs draft and application",
+      "Delivery and CI"
+    ],
+    "summary": "Writers joined; non-audit writes frozen at S1 (fingerprint 0b521d1d…, evidence/003). Coordinator runs npm run check on WSL with real PostgreSQL, then Windows; independent review and docs draft in parallel."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B029",
+    "index": 1,
+    "count": 3,
+    "sha256": "0af5caa53d86749ea03e9c6d98bcde3d7b04556d9a558a6d3d3fcf79b4cf98ac"
+  }
+}

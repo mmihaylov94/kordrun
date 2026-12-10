@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "sequence": 59,
+  "recorded_at": "2026-12-10T12:01:32.589Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D023",
+    "worker_id": "W-docs",
+    "mode": "resume",
+    "role": "kordrun:docs-updater",
+    "runtime_id": "ac5e5a9c70b91846d",
+    "profile": null,
+    "phase": "verify",
+    "group": "G7",
+    "dependencies": [
+      "D018",
+      "D021"
+    ],
+    "ownership": [
+      "docs/AUDIT_BACKEND.md",
+      "docs/WORKFLOW_PLATFORM_ROADMAP.md",
+      "README.md",
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/USER_WORKFLOWS.md",
+      "docs/AGENT_AUDIT.md",
+      "docs/WORKFLOW_CONFIG_CONTRACT.md",
+      "docs/CONFIG_LOADER.md",
+      "docs/CI.md"
+    ],
+    "snapshot": null,
+    "prompt_path": "agents/023-docs-apply-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/023-docs-apply-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "c174086ed91aa123b735f3e3a779683b50669a86f1f2a7834e45d272806ab875"
+  },
+  "batch": {
+    "id": "B037",
+    "index": 2,
+    "count": 2,
+    "sha256": "94fcc2fe9421bc15729108ddce1f9f87170ab9bbaec756a0db1370ff5f928a6f"
+  }
+}

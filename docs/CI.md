@@ -26,6 +26,17 @@ and `Workflow tooling checks (Windows)`.
   passing tests, validation and packaging ran where they were assigned, and together the shards
   covered the `npm test` list exactly once. This job keeps the required Windows context name; the
   shard jobs are not required contexts.
+- **Real-PostgreSQL files.** Four test files need a PostgreSQL server and the private service package:
+  `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-e2e-feature.test.mjs` and
+  `tests/audit-e2e-bug.test.mjs` (`SERVICE_FILES` in `scripts/test-shards.mjs`). `KORDRUN_TEST_PG: require` is set in
+  both required jobs, so a missing server or service dependency fails them instead of skipping. The Linux job runs
+  `npm ci --ignore-scripts --prefix service`, finds the newest `/usr/lib/postgresql/*/bin` with `initdb` and exports it as
+  `KORDRUN_TEST_PG_BIN`. Windows shards 2, 3 and 4 run the same `npm ci` and take the binaries from the runner image's
+  `PGBIN` (the step fails unless `initdb.exe` exists there; the image provides it, not verified here). Shard 1 holds none of
+  these files and skips both steps; `scripts/test-shards.mjs check` fails when a service file is assigned to shard 1. The
+  harness starts a throwaway cluster per run (cluster mode). The Linux job's timeout is 40 minutes; the Windows shard
+  timeout stays 15 minutes. Shard weights for the new files are estimates until the first hosted run. Hosted results are
+  reported in the pull request; Windows real-PostgreSQL results exist only from the hosted shards.
 
 `npm run test:shards` (`node scripts/test-shards.mjs check`) fails when a test file in
 `package.json` is missing from the assignment, assigned twice, or assigned but no longer listed.
