@@ -1,0 +1,77 @@
+{
+  "schema_version": 3,
+  "project": {
+    "id": "kordrun",
+    "name": "Kordrun"
+  },
+  "repository": {
+    "host": "github",
+    "slug": "mmihaylov94/kordrun",
+    "default_branch": "main",
+    "remote": "origin"
+  },
+  "tasks": {
+    "root": "docs/tasks",
+    "scratch_dir": ".kordrun"
+  },
+  "commands": {
+    "workflow-checks": {
+      "platforms": {
+        "linux": {
+          "argv": [
+            "npm",
+            "run",
+            "check"
+          ]
+        },
+        "windows": {
+          "argv": [
+            "npm.cmd",
+            "run",
+            "check"
+          ]
+        }
+      }
+    }
+  },
+  "verification": {
+    "rules": [
+      {
+        "id": "workflow",
+        "applies_when": "Workflow implementation, service code or test changes",
+        "commands": [
+          "workflow-checks"
+        ]
+      },
+      {
+        "id": "prose",
+        "applies_when": "Prose-only changes",
+        "commands": []
+      }
+    ]
+  },
+  "ci": {
+    "required_checks": [
+      "Workflow tooling checks (Linux)",
+      "Workflow tooling checks (Windows)"
+    ]
+  },
+  "docs": [
+    {
+      "path": "AGENTS.md",
+      "when": "always"
+    },
+    {
+      "path": "CLAUDE.md",
+      "when": "always"
+    },
+    {
+      "path": "README.md",
+      "when": "always"
+    }
+  ],
+  "audit": {
+    "storage": "central",
+    "summary": false
+  }
+}
