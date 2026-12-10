@@ -73,5 +73,13 @@
   "audit": {
     "storage": "central",
     "summary": false
+  },
+  "agents": {
+    "profiles": {
+      "test-writer": {
+        "effort": "high",
+        "$comment": "Matches the checked-in test-writer template that the Kordrun CI validator checks."
+      }
+    }
   }
 }
