@@ -206,8 +206,24 @@ invalid input, exit 3 a precondition (`config-changed-unresolved`: run `resume` 
 
 - `skills.eligible`: only root `.claude/skills/<dir>/SKILL.md` files that are tracked in HEAD, unmodified,
   whose frontmatter `name` equals `<dir>`, that have a `description`, and whose `disable-model-invocation`
-  is absent or literally `false`. Each entry is `{name, path, purpose, user_invocable, sha256}`; `purpose`
+  is absent or `false`. Each entry is `{name, path, purpose, user_invocable, sha256}`; `purpose`
   is the description, at most 200 characters. `user-invocable: false` stays eligible (metadata only).
+  Frontmatter keys are read in YAML's plain, single-quoted and double-quoted forms, with optional spaces
+  or tabs before the colon. The invocation setting is read strictly and fails closed: it counts only when
+  exactly one frontmatter line mentions `disable-model-invocation`, and that line is a column-0 key line
+  (`disable-model-invocation`, `'disable-model-invocation'` or `"disable-model-invocation"`, optional
+  spaces before `:`, then a space or tab) with the plain value `true`/`True`/`TRUE` (manual-only) or
+  `false`/`False`/`FALSE`, optionally followed by a ` #` comment. Anything else is undetermined and
+  excluded as `manual-only-unparsed`: a quoted or other value, an empty value, a value on the next line,
+  a continuation line or block scalar, `key:value` without a space, an indented or repeated key, any other
+  line naming the setting (in any letter case), and, at the start of any frontmatter line, a complex (`?`),
+  flow (`{`, `[`), tagged, anchored, aliased or merge (`<<`, `'<<'`, `"<<"`) key or a double-quoted key with
+  an escape. A `description` must be on its key line or in a `>`/`|` block (a plain description continued
+  on indented lines below an empty key line is not read), and a description that YAML reads as null (empty,
+  `~`, `null`/`Null`/`NULL`, a `#` comment) or that starts with `[`, `{`, `!`, `&` or `*` counts as missing;
+  a quoted description must be one balanced `'...'` or `"..."` value, optionally followed by a ` #` comment,
+  and is unquoted and trimmed (blank, unbalanced or followed by other text counts as missing). Otherwise
+  the skill is excluded as `description-missing`.
 - `skills.excluded`: `{name, path, reason}` with reason `manual-only`, `manual-only-unparsed`,
   `frontmatter-unparsed`, `name-mismatch`, `name-invalid` (a directory name outside the lowercase
   `a-z0-9-` id pattern; it is neither read nor passed to git), `description-missing`, `untracked` or
@@ -215,7 +231,8 @@ invalid input, exit 3 a precondition (`config-changed-unresolved`: run `resume` 
   skill is never selected; only the user invokes it.
 - `recorded`: per worker, the recorded `agent` and `skills` with the anchor dispatch they come from
   (`agent_from`, `skills_from`) and an advisory `drift` list (a skill or definition changed, missing,
-  untracked, modified, manual-only or renamed since it was recorded).
+  untracked, modified, manual-only, manual-only-unparsed, description-missing or renamed since it was
+  recorded).
 - `agents`: null unless `--role` is given (below).
 
 **Skills.** Code decides eligibility; the coordinator decides which eligible skills fit each work item,
@@ -231,8 +248,11 @@ omits them means the built-in agent and no skills. A follow-up reuses recorded s
 **Specialist agents** (configured version 2 tasks that declare `agents.specialists`). For a slot run
 `runtime routing <task-dir> --role <role> --tags <tags>`, choosing the work item's tags from `vocabulary`
 (the tags declared by specialists for that role). A candidate declares the role, shares at least one tag and has a definition
-`.claude/agents/<name>.md` at the repository root that is tracked, unmodified and whose frontmatter `name`
-matches. Candidates are ranked by tag overlap, then declaration order; each `decision` (`dispatch` or
+`.claude/agents/<name>.md` at the repository root that is tracked, unmodified, whose frontmatter `name`
+matches and whose `description` is present and not blank, by the same rule as for skills (on its key line
+or in a `>`/`|` block; not null, `~`, a comment, or a flow, tag, anchor or alias form). Otherwise it is
+excluded as `description-missing`, and `dispatch-profile --agent` blocks it with
+`agent.definition-description-missing`. Candidates are ranked by tag overlap, then declaration order; each `decision` (`dispatch` or
 `blocked`) is the dispatch-profile evaluation of the logical role's profile against the specialist's
 definition, so its `maxTurns` must be present and within the role's cap. `selected` is the first `dispatch`
 candidate, otherwise the built-in `kordrun:<role>` with `fallback_reason` (`unconfigured`,

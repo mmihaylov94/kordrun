@@ -601,7 +601,17 @@ in nested directories are not considered.
 **How skills are selected.** A root skill is eligible when it is committed (tracked in HEAD) and
 unmodified, its frontmatter `name` equals its folder name, it has a `description`, and
 `disable-model-invocation` is absent or `false`. A skill with `disable-model-invocation: true` is
-manual-only: it is listed as excluded and never selected, so only you can invoke it. `user-invocable:
+manual-only: it is listed as excluded and never selected, so only you can invoke it. The key may be
+written plain, `'quoted'` or `"quoted"`, with optional spaces before the colon, and the value `true`,
+`True` or `TRUE` (or the same forms of `false`), optionally followed by a ` #` comment. Kordrun fails
+closed: if it cannot determine the setting (for example a quoted value such as `"true"`, a value on the
+next line, the key written twice or indented, or the setting named on another frontmatter line), the
+skill is excluded as `manual-only-unparsed`. Write `disable-model-invocation: true` on one line at the
+start of a frontmatter line to make a skill manual-only. Write the `description` on its key line or as
+a `>`/`|` block; a plain description continued on indented lines below `description:` is not read, and a
+description that YAML reads as null (`~`, `null`, a `# TODO` comment, nothing) or that starts with `[`,
+`{`, `!`, `&` or `*` counts as missing, so the skill (or specialist agent) is excluded as
+`description-missing`. Quote such text to keep it. `user-invocable:
 false` only hides a skill from the slash menu and does not exclude it. Code decides eligibility; the
 coordinator chooses which eligible skills fit each work item from their descriptions and the project's
 AGENTS.md/CLAUDE.md. A translation task might get a `translate` skill, a copywriting task a
@@ -614,8 +624,8 @@ the brief. That the brief carries nothing more than the path and purpose is prot
 enforced.
 
 **How to declare specialists** (configured projects, `schema_version: 2`). Commit the agent definition
-`.claude/agents/<name>.md` (frontmatter `name: <name>` and a `maxTurns` no higher than the role's
-`max_turns`) and declare it in `kordrun.config.json`:
+`.claude/agents/<name>.md` (frontmatter `name: <name>`, a non-empty `description` written as for skills
+above, and a `maxTurns` no higher than the role's `max_turns`) and declare it in `kordrun.config.json`:
 
 ```json
 "agents": {
@@ -630,8 +640,8 @@ work the agent fits; the coordinator tags each work item from the declared tags,
 the most matching tags (then declaration order) is selected. The loader refuses a duplicate entry, a name
 starting with `kordrun`, more than 8 tags, and one entry that mixes writing roles with independent review
 roles (`code-reviewer`, `plan-critic`). The logical role's profile (model and effort) is sent as for the
-built-in agent. A specialist whose definition is missing, uncommitted, modified, misnamed, or has a
-missing or higher `maxTurns` is not used, and the built-in `kordrun:<role>` agent fills the slot with a
+built-in agent. A specialist whose definition is missing, uncommitted, modified, misnamed, has no
+(or a blank) `description`, or has a missing or higher `maxTurns` is not used, and the built-in `kordrun:<role>` agent fills the slot with a
 recorded reason. Unconfigured projects always use the built-in agents. To move an existing worker to another agent, or back
 to the built-in, run dispatch-profile with `--agent <name>` or `--agent kordrun:<role>`; it returns
 `replacement-required` with a generated reason. A specialist fills an existing

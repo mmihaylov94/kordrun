@@ -1,0 +1,432 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-10T05:37:50.829Z",
+  "is_provisional": true,
+  "scope": {
+    "task_path": "docs/tasks/2026-12-09-project-skills-agents-testing",
+    "task_paths": [
+      "docs/tasks/2026-12-09-project-skills-agents-testing"
+    ],
+    "mode": "local_capture",
+    "follow_up": {
+      "id": "F001",
+      "measurement": "observed_time_window_not_exact_round_attribution",
+      "start_inclusive": "2026-12-10T04:08:55.790Z",
+      "end_exclusive": "2026-12-10T05:37:50.826Z",
+      "closed": false,
+      "recorded_elapsed_ms": 5335036,
+      "missing_timestamp_events_excluded": 0,
+      "session_ids": [
+        "a661f7a8-79b6-4e18-824c-66e9cbe5adb0"
+      ]
+    }
+  },
+  "coverage": {
+    "bound_sessions": 1,
+    "event_records": 131,
+    "unbound_event_records_excluded": 0,
+    "identical_event_records_discarded": 0,
+    "preserved_sessions": 0
+  },
+  "summary": {
+    "agent_rows": 2,
+    "unidentified_lifecycle_rows": 0,
+    "coordinator_rows": 1,
+    "other_rows": 0,
+    "api_request_count": 119,
+    "tokens": {
+      "input_tokens": 264,
+      "output_tokens": 106137,
+      "cache_read_tokens": 23681062,
+      "cache_creation_tokens": 1465889
+    },
+    "token_field_coverage": {
+      "input_tokens": 119,
+      "output_tokens": 119,
+      "cache_read_tokens": 119,
+      "cache_creation_tokens": 119
+    },
+    "total_tokens": 25253352,
+    "observed_event_span_ms": 5322861,
+    "api_duration_ms": 1161894,
+    "duplicate_requests_discarded": 0,
+    "conflicting_request_duplicates": 0,
+    "requests_without_identity": 0
+  },
+  "notes": [
+    "Provisional snapshot: late, dropped or disabled telemetry may be missing; a stop hook does not prove complete capture.",
+    "Tokens are sums of observed API requests, including cache tokens. Agent-result final-request token counts are not used.",
+    "Request effort is separate from stop-hook effort settings. Configured/requested profiles are not proof of runtime selection.",
+    "Agent active time, observed event span and API-request time are different measures. Parallel durations are not task wall time.",
+    "Stopped means a lifecycle/result event was observed, not that review or task acceptance passed.",
+    "Follow-up F001: observed requests in the recorded window for explicitly bound parent sessions. This is not exact per-round attribution or active work time.",
+    "Entry requests, boundary-crossing calls, clock differences and delayed/missing telemetry limit this window. Late observations use their event timestamp; missing timestamps are excluded. Cumulative task totals remain authoritative observed totals."
+  ],
+  "agents": [
+    {
+      "task_path": "docs/tasks/2026-12-09-project-skills-agents-testing",
+      "session_id": "a661f7a8-79b6-4e18-824c-66e9cbe5adb0",
+      "agent_id": "af529122aee931ddc",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:implementer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "high"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [
+        "high"
+      ],
+      "status": "stopped",
+      "activations": 3,
+      "completed_activations": 3,
+      "first_observed_at": "2026-12-10T04:09:02.525Z",
+      "last_observed_at": "2026-12-10T05:23:53.854Z",
+      "observed_span_ms": 4491329,
+      "active_duration_ms": 2642350,
+      "observed_closed_interval_ms": 2642350,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 62,
+      "api_duration_ms": 547146,
+      "tokens": {
+        "input_tokens": 128,
+        "output_tokens": 50638,
+        "cache_read_tokens": 10496243,
+        "cache_creation_tokens": 613078
+      },
+      "token_field_coverage": {
+        "input_tokens": 62,
+        "output_tokens": 62,
+        "cache_read_tokens": 62,
+        "cache_creation_tokens": 62
+      },
+      "total_tokens": 11160087,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-10T05:37:50.829Z",
+      "source_report_id": "ef421361-56d8-4ec7-94ef-de39c3fd9151"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-09-project-skills-agents-testing",
+      "session_id": "a661f7a8-79b6-4e18-824c-66e9cbe5adb0",
+      "agent_id": "afbffd5bad6775934",
+      "scope": "agent",
+      "query_source": "agent:custom",
+      "agent_types": [
+        "kordrun:code-reviewer"
+      ],
+      "configured_models": [
+        "opus"
+      ],
+      "configured_efforts": [
+        "xhigh"
+      ],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "xhigh"
+      ],
+      "stop_hook_effort_settings": [
+        "xhigh"
+      ],
+      "status": "stopped",
+      "activations": 3,
+      "completed_activations": 3,
+      "first_observed_at": "2026-12-10T04:35:08.163Z",
+      "last_observed_at": "2026-12-10T05:37:26.832Z",
+      "observed_span_ms": 3738669,
+      "active_duration_ms": 302572,
+      "observed_closed_interval_ms": 302572,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 17,
+      "api_duration_ms": 299582,
+      "tokens": {
+        "input_tokens": 40,
+        "output_tokens": 25935,
+        "cache_read_tokens": 3488495,
+        "cache_creation_tokens": 798384
+      },
+      "token_field_coverage": {
+        "input_tokens": 17,
+        "output_tokens": 17,
+        "cache_read_tokens": 17,
+        "cache_creation_tokens": 17
+      },
+      "total_tokens": 4312854,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "agent",
+      "source_generated_at": "2026-12-10T05:37:50.829Z",
+      "source_report_id": "ef421361-56d8-4ec7-94ef-de39c3fd9151"
+    },
+    {
+      "task_path": "docs/tasks/2026-12-09-project-skills-agents-testing",
+      "session_id": "a661f7a8-79b6-4e18-824c-66e9cbe5adb0",
+      "agent_id": null,
+      "scope": "coordinator",
+      "query_source": "sdk",
+      "agent_types": [],
+      "configured_models": [],
+      "configured_efforts": [],
+      "requested_models": [],
+      "requested_efforts": [],
+      "observed_models": [
+        "claude-opus-5-5"
+      ],
+      "observed_request_efforts": [
+        "high"
+      ],
+      "stop_hook_effort_settings": [],
+      "status": "request_observations",
+      "activations": 0,
+      "completed_activations": 0,
+      "first_observed_at": "2026-12-10T04:09:02.019Z",
+      "last_observed_at": "2026-12-10T05:37:44.880Z",
+      "observed_span_ms": 5322861,
+      "active_duration_ms": null,
+      "observed_closed_interval_ms": null,
+      "reported_completed_calls": 0,
+      "reported_run_duration_ms": null,
+      "reported_tool_count": null,
+      "api_request_count": 40,
+      "api_duration_ms": 315166,
+      "tokens": {
+        "input_tokens": 96,
+        "output_tokens": 29564,
+        "cache_read_tokens": 9696324,
+        "cache_creation_tokens": 54427
+      },
+      "token_field_coverage": {
+        "input_tokens": 40,
+        "output_tokens": 40,
+        "cache_read_tokens": 40,
+        "cache_creation_tokens": 40
+      },
+      "total_tokens": 9780411,
+      "duplicate_requests_discarded": 0,
+      "conflicting_request_duplicates": 0,
+      "requests_without_identity": 0,
+      "coverage": "observed_requests_only",
+      "warnings": [],
+      "observation_kind": "coordinator",
+      "source_generated_at": "2026-12-10T05:37:50.829Z",
+      "source_report_id": "ef421361-56d8-4ec7-94ef-de39c3fd9151"
+    }
+  ],
+  "report_id": "ef421361-56d8-4ec7-94ef-de39c3fd9151",
+  "provenance": {
+    "sessions": [
+      {
+        "session_id": "a661f7a8-79b6-4e18-824c-66e9cbe5adb0",
+        "source_generated_at": "2026-12-10T05:37:50.829Z",
+        "source_report_id": "ef421361-56d8-4ec7-94ef-de39c3fd9151",
+        "source_event_ids": [
+          "0384832a-0607-4d83-b5b5-e020f1b13326",
+          "0496f64c-0673-42f5-a90e-e5c12467083d",
+          "04d32221-a5cc-41f4-834a-48a0490975b9",
+          "051653b5-4d3c-4eab-9d77-2728469e77a4",
+          "05751442-530b-4320-ab67-f3152a7ac033",
+          "05b5b7ac-f908-41c9-8589-81d971f343be",
+          "0c688f0e-c7c8-4897-82da-a5bf8ee822d4",
+          "13d52c69-7105-49bf-a4ba-85b3f6c2ae97",
+          "153e9ae0-22a9-4d68-96a0-34b92a9c5091",
+          "15ac8a55-bdfd-4ce7-add8-fcd4a0600531",
+          "1625335b-dd6e-42f7-a88c-f2a83f6ba56b",
+          "1a55557b-8032-4ded-be76-08c46b8f3a45",
+          "1a82a109-b15f-4efc-95d3-71259394e421",
+          "1bbf2333-c87f-4da6-b23e-5f79745d0c99",
+          "22c09359-a7e2-44cd-99dc-d8cd945ccd3f",
+          "22ce2dc3-c7ec-49aa-96b3-e386b4c9f7ba",
+          "26854631-a4c8-4c57-9d41-942d86ce6d87",
+          "26db46c2-1d82-414f-9107-9336a7869740",
+          "271a7e94-10fd-4061-ae3f-77d3ecbc148a",
+          "276384e1-2016-4005-ba7e-bb6a2f805b8c",
+          "28318017-2439-4c84-a2e0-26f8548a4090",
+          "2839871b-ec36-4253-9444-95b54adda150",
+          "284187d1-243d-4938-b5f5-36bc832c396f",
+          "2ad64840-0db3-4a26-a2a5-d144a4ed29c0",
+          "2b18aed4-4b81-4423-9f00-c266ff64a5c8",
+          "2bdf002e-4d8b-49f8-a3b5-2a9af3c5bb19",
+          "2e98a749-c3ad-417c-aa50-4432fa6d2761",
+          "2f503589-4f4c-4d9e-af6d-eb1ff480fbe4",
+          "33366e83-b142-4b89-8671-9e233493a14a",
+          "33d04400-1a19-4e5b-a92d-6e5cc187eca4",
+          "34bdf420-3529-4500-8111-fcd37f18c7d2",
+          "38af78ae-a7ab-4598-a271-a7fdf5fe6e2f",
+          "39a7a047-c2e9-430e-84f8-b65e03ea69a8",
+          "3d95f22b-bbe0-4aa6-921c-1e497a25128a",
+          "412d4da6-ae93-4e4c-9e51-740a2c85dc07",
+          "426ca924-d3b8-4313-85ba-db3faf4eab1a",
+          "43e7d143-7731-471b-bab0-56f7f8475e5f",
+          "4a8dcc82-de45-4e88-a829-5d8e6b4f070e",
+          "4daff62c-be00-4a45-8d78-6d1d3216ada3",
+          "51faef95-08ba-4999-b22d-5818edf04739",
+          "528d653b-7ff0-4f68-af72-03ff82150971",
+          "549c1926-adae-479b-97c8-93bf0118f457",
+          "59ca8cf3-dea6-4584-97d8-ed115622161a",
+          "5a490c4a-572a-49f2-8b70-41255ab52f1e",
+          "5aaf8b24-1bd2-4d94-81fb-53938b84a2be",
+          "5acbd886-373e-438e-9689-3d819d845bb0",
+          "5b432ae0-3363-4a37-b030-e4961e77b78b",
+          "5d627f3b-dcc4-43ae-8aa8-ea3e3889ace5",
+          "65327192-95af-48c8-aa19-1df5aa3bef70",
+          "65a617ac-1b6b-44ca-9381-02253d4bb57a",
+          "6797f86d-2ed0-4d19-b646-1211f91483e2",
+          "684411ed-355c-4eb5-a6dc-78f20bf9f40e",
+          "6a76ed30-ac26-4da8-b3c2-077ad8818617",
+          "6c25c297-dddd-47b3-987e-fa2a0b55480b",
+          "6cf2aa53-b8d2-49df-81be-b2f2d43bc0ca",
+          "6d4f26c1-01ed-43ae-b8d4-378e850bfff9",
+          "72768dff-4082-4839-b3bb-ff301c4c09c2",
+          "733ce285-b62a-40cb-aa05-06c393353616",
+          "75e40205-925c-4317-85b5-e29d318c2ad2",
+          "7714de00-119d-4e2b-badd-938debca3f89",
+          "79af71ec-126f-4110-b204-4b46e918916a",
+          "7bb3248f-a492-4596-b26d-90ab8e0745bd",
+          "80dde559-874d-4a67-8c95-92dfaecb3d61",
+          "816806e3-252d-4560-ab41-e25c71fd776e",
+          "8170c2c9-3dc2-44f1-b4d9-d698e58aa82f",
+          "83f232cc-0f03-4d23-a233-0109db99a7b1",
+          "844d984b-cfb0-45d7-8d99-57c51a867792",
+          "8995fdb8-c918-47c7-a105-89d1c67e88ad",
+          "8b4c7e7e-3551-4d6d-bacb-ab8bd74ac5c5",
+          "8cc1fb48-0554-42b8-939a-814787e29fe8",
+          "8e8dc792-84a4-460f-8160-ca2c0dcfcbde",
+          "90a645c8-2d61-4920-8398-e42b12000d27",
+          "9113a1d3-f2ea-4a52-a467-0ef464136220",
+          "9167551b-f144-4e06-a8b3-02ec376d598e",
+          "93add4ae-420a-447a-b236-2ecc8705e57e",
+          "94e25f5f-6a87-4f61-9259-5952c38a2f18",
+          "9ca0b117-5e87-4051-ae09-4c435528e758",
+          "9d93a037-1f4b-47ce-b2d3-fcc87b25612e",
+          "9df75325-1521-405b-949f-16c4a3729921",
+          "a14bd36c-0c5a-4cca-beb5-f7bfd3b4cbae",
+          "a19a4a33-bb51-4dc9-b833-b8b0a9c28eb4",
+          "a43a193f-8b5e-4f66-b24a-c76d1b9b69d6",
+          "a64f223a-2647-4b96-8613-c57e1dea1e23",
+          "a673e3fe-f18e-4bb9-a0ee-d0ffea447df0",
+          "a76834f0-a31c-4f94-beba-91e1ce945ff4",
+          "a937c862-af9a-4ee3-8c07-361865aeab85",
+          "adc54764-e14a-4777-8262-217a651c59f1",
+          "ae7fdd19-76c8-4058-811c-f4b592e370bc",
+          "b03c9066-4332-40e7-b1f8-8536a5b2c6da",
+          "b047982b-feff-4e76-ba9d-5dd33b39a18a",
+          "b08f9ac1-94db-4f5d-9db9-58f41ea6af36",
+          "b397f94a-a6e7-44f2-a24c-54772ca57c99",
+          "b4e4ec83-1b9b-45ec-b40f-bf751b3c85d0",
+          "b5fc8202-f854-4bc6-96b0-bc67b5a3e44e",
+          "bd6072b0-9c0e-43ab-8c60-4376a0432b9b",
+          "bdd32906-0038-4f01-ad66-5601c26f63b9",
+          "beb404df-a71f-495e-90eb-eab2d2f5038b",
+          "bf746774-c325-4d57-baba-2a9b1b886e51",
+          "c0a63680-7d09-4ed8-929e-98afbb72b8fc",
+          "c3d0ac6a-9c48-495f-9310-67f4a5ad0b9e",
+          "c57c1305-0d92-46ec-88b2-7afae9e84575",
+          "c76edf2b-75e2-4f2b-be52-e6072f27366a",
+          "c8d736ed-f637-49b3-9fdc-44636b6fe5e9",
+          "cf94b16d-0501-47ed-958e-78fdfb8efb38",
+          "d1b29b47-5a6d-45a9-867e-609b7140bb5c",
+          "d2380a59-f785-48b7-8d50-516addd17f47",
+          "d33ef3be-4862-46f1-936e-6fc7e6d68f11",
+          "d48ef9c0-0518-4c73-97e7-42f9e7744193",
+          "d5bbfacc-6ddc-4275-9084-3e1c967c53f0",
+          "d6bd3f1c-0ae4-4116-8c47-97fa5387501a",
+          "d9db4743-1888-468d-98c1-6b86a1cb7d55",
+          "da2e9a87-c085-41fc-bbf8-f04df7ff4458",
+          "da352e9e-ca24-4895-88e5-229bfb5b6aef",
+          "db684c7f-bd0c-4a80-9f33-3117ed33294d",
+          "db9e641f-470e-4325-bbcc-a3a028519df3",
+          "dd62f0ca-c5b0-4bdf-b43d-41a8f9fdb2c5",
+          "dec7e5c6-f32d-4607-af16-27fda9e98ab3",
+          "df01d536-bb3a-439d-8229-c5aaa065e7db",
+          "e19da1eb-61ef-46d7-b905-83046369d1b9",
+          "e33f49ca-9590-41a3-ba7a-6fc4e2fab034",
+          "e39ce793-b1dc-44b9-a11d-7284525c4dfb",
+          "e4a0b156-883f-45e6-acdc-ebef1c29ff15",
+          "e5d630e2-61ba-4ea4-a7ef-4e2fe25335a4",
+          "ea4fb51d-4ae2-4307-8ce7-906b0cb1b804",
+          "ed1af1ca-a96b-4840-b107-ad4f5ab58294",
+          "eda0cccb-ea90-4629-9a78-dc12325619e0",
+          "ee6dfbb1-982d-433f-a15d-56f1114aa756",
+          "ee866eb9-cf9a-4002-9be9-a3401ba61377",
+          "f2ff16c1-ca0e-4950-9bb7-03a36a6c68f0",
+          "f3698422-3a08-43bd-89d0-5b826e343803",
+          "ff59ad38-6d05-4fea-b5e8-2604f280270f"
+        ],
+        "first_observed_at": "2026-12-10T04:09:02.019Z",
+        "last_observed_at": "2026-12-10T05:37:44.880Z"
+      }
+    ],
+    "preserved_session_ids": []
+  },
+  "progress": {
+    "source": "recorded progress-state records only; not a live classification",
+    "transitions": [
+      {
+        "sequence": 64,
+        "recorded_at": "2026-12-10T04:04:54.719Z",
+        "state": "idle",
+        "previous_state": null,
+        "reason_code": "no-pending-work",
+        "detected_at": "2026-12-10T04:04:54.688Z",
+        "detected_after_fact": false,
+        "interval": null,
+        "supersedes": null,
+        "collector": "available"
+      }
+    ],
+    "last_measures": {
+      "sequence": 64,
+      "detected_at": "2026-12-10T04:04:54.688Z",
+      "elapsed_ms": 37065723,
+      "wait_ms": 1031194,
+      "declared_work_ms": 12611986,
+      "observed_activity_ms": 850112,
+      "unobserved_ms": 22572431
+    },
+    "thresholds": {
+      "quiet_minutes": 10,
+      "long_running_minutes": 15,
+      "agent_long_running_minutes": 60,
+      "stall_multiple": 3,
+      "probable_stall_minutes": 45,
+      "usage_limit_grace_minutes": 15,
+      "ci_long_running_minutes": 30
+    },
+    "thresholds_source": {
+      "quiet_minutes": "default",
+      "long_running_minutes": "default",
+      "agent_long_running_minutes": "default",
+      "stall_multiple": "default",
+      "probable_stall_minutes": "default",
+      "usage_limit_grace_minutes": "default",
+      "ci_long_running_minutes": "default"
+    }
+  }
+}

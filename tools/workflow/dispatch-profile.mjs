@@ -188,9 +188,11 @@ const blockedBy = (evaluation, diagnostic) => ({ ...evaluation, decision: 'block
   fresh_agent_parameters: null, fresh_profile_evidence: null, reason: null, profile_change: null, diagnostics: [diagnostic, ...evaluation.diagnostics] });
 /** A project agent's evaluation is blocked when its definition check is not ok (plan revision 2, section 3.3). */
 function definitionBlocked(evaluation, name, definition) {
-  return blockedBy(evaluation, { code: 'agent.definition-' + definition.status, severity: 'error', field: 'agent',
-    message: 'project agent ' + name + ' definition ' + definition.definition + ' is ' + definition.status + '; commit an unmodified definition whose frontmatter name is ' + name +
-      ', or dispatch the built-in agent and record the reason.' });
+  const message = definition.status === 'description-missing'
+    ? 'project agent ' + name + ' definition ' + definition.definition + ' is description-missing: its frontmatter description is missing or blank; commit a definition with a non-empty description, or dispatch the built-in agent and record the reason.'
+    : 'project agent ' + name + ' definition ' + definition.definition + ' is ' + definition.status + '; commit an unmodified definition whose frontmatter name is ' + name +
+      ' and that has a description, or dispatch the built-in agent and record the reason.';
+  return blockedBy(evaluation, { code: 'agent.definition-' + definition.status, severity: 'error', field: 'agent', message });
 }
 /**
  * The worker's anchor agent is no longer declared for the role (review m3): neither a resume nor a replacement with it is recordable,

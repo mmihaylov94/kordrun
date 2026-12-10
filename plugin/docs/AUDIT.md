@@ -202,12 +202,16 @@ Recorder rules apply to new events only, never on replay:
 - A new or replacement dispatch with a `project` agent requires a configured task, the agent declared in
   `agents.specialists` for the bare role in the latest resolution, `tags` that are a subset of its declared
   tags with at least one overlap, and the definition currently tracked, unmodified, with a matching
-  frontmatter `name` and an equal `definition_sha256`. The profile evidence is recomputed against that
+  frontmatter `name`, a description that is present and not blank (otherwise it is refused as
+  `description-missing`) and an equal `definition_sha256`. The profile evidence is recomputed against that
   definition (the dispatch's effective agent, inherited on a replacement; the anchor's recorded definition on a resume) instead of the built-in definition.
 - `builtin` requires `name` equal to `role`.
 - Each skill must currently be eligible (root `.claude/skills/<name>/SKILL.md`, tracked, unmodified, name
   and description present, not manual-only) with an equal `sha256`, and its `path` must occur in the
-  dispatch prompt file. That "only the path and purpose" reach the worker is protocol and is not otherwise
+  dispatch prompt file. The invocation setting is read strictly and fails closed (WORKFLOW.md, Project
+  skills and specialist agents): a manual-only skill is refused in every key form (plain, quoted, or with
+  spaces before the colon), and a skill whose setting cannot be determined is refused as
+  `manual-only-unparsed` ("its invocation setting cannot be determined"). That "only the path and purpose" reach the worker is protocol and is not otherwise
   enforced.
 - A replacement may change agent or skills; when dispatch-profile decided `replacement-required`, the
   generated reason is still required verbatim.

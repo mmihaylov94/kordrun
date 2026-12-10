@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "sequence": 64,
+  "recorded_at": "2026-12-10T04:04:54.719Z",
+  "event": {
+    "type": "progress-state",
+    "state": "idle",
+    "previous_state": null,
+    "phase": "delivery",
+    "reason_code": "no-pending-work",
+    "reason": "No pending work: no dispatch is awaiting its result, a final outcome is recorded for the current scope and no CI or user wait opened after the outcome is open.",
+    "recovery_action": null,
+    "last_progress": {
+      "sequence": null,
+      "at": "2026-12-10T04:04:48.472Z",
+      "source": "collector",
+      "timestamp_source": "event"
+    },
+    "interval": null,
+    "detected_at": "2026-12-10T04:04:54.688Z",
+    "detected_after_fact": false,
+    "supersedes": null,
+    "thresholds": {
+      "quiet_minutes": 10,
+      "long_running_minutes": 15,
+      "agent_long_running_minutes": 60,
+      "stall_multiple": 3,
+      "probable_stall_minutes": 45,
+      "usage_limit_grace_minutes": 15,
+      "ci_long_running_minutes": 30
+    },
+    "thresholds_source": {
+      "quiet_minutes": "default",
+      "long_running_minutes": "default",
+      "agent_long_running_minutes": "default",
+      "stall_multiple": "default",
+      "probable_stall_minutes": "default",
+      "usage_limit_grace_minutes": "default",
+      "ci_long_running_minutes": "default"
+    },
+    "collector": "available",
+    "measures": {
+      "elapsed_ms": 37065723,
+      "wait_ms": 1031194,
+      "declared_work_ms": 12611986,
+      "observed_activity_ms": 850112,
+      "unobserved_ms": 22572431
+    }
+  },
+  "evidence": null
+}

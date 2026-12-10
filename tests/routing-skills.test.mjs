@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as frontmatter from '../tools/workflow/frontmatter.mjs';
 import { parseFrontmatter, maxTurnsOf, scalarText } from '../tools/workflow/frontmatter.mjs';
 import { installedProfiles } from '../tools/workflow/project-context.mjs';
 import { REPO } from './config-fixtures.mjs';
@@ -333,4 +334,117 @@ test('AC1/AC2 a glob-like skill directory name is excluded from routing and refu
   h.reject(attempt('trans*'), /a skill name matches/);
   h.reject(attempt('t?anslate'), /a skill name matches/);
   assert.equal(h.dispatchEvents().length, 0, 'nothing was recorded');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Follow-up F001 (F1): the invocation setting in YAML's other key forms, and fail-closed reading
+
+const front = lines => ['---', 'name: demo', 'description: Does demo.', ...lines, '---', '', 'Body.', ''].join('\n');
+
+test('F001 F1 parseFrontmatter reads quoted keys and keys with spaces or tabs before the colon', () => {
+  const parsed = parseFrontmatter(front(['"quoted": one', "'single': two", 'spaced : three', 'tabbed\t: four', '"name": later']));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.values.quoted, 'one');
+  assert.equal(parsed.values.single, 'two');
+  assert.equal(parsed.values.spaced, 'three');
+  assert.equal(parsed.values.tabbed, 'four');
+  assert.equal(parsed.values.name, 'demo', 'the first occurrence of a key still wins, in any key form');
+});
+
+test('F001 F1 modelInvocation: one column-0 key line with a plain boolean decides; no mention is absent; everything else is undetermined', () => {
+  const { modelInvocation } = frontmatter;
+  assert.equal(typeof modelInvocation, 'function', 'frontmatter.mjs exports modelInvocation');
+  const cases = {
+    absent: [[], ['user-invocable: false']],
+    true: [['disable-model-invocation: true'], ['disable-model-invocation: True'], ['disable-model-invocation: TRUE'], ['"disable-model-invocation": true'],
+      ["'disable-model-invocation': true"], ['disable-model-invocation : true'], ['disable-model-invocation\t:\ttrue'], ['disable-model-invocation: true # manual only'],
+      ['disable-model-invocation: true  ']],
+    false: [['disable-model-invocation: false'], ['disable-model-invocation: False'], ['disable-model-invocation: FALSE'], ['"disable-model-invocation": false'],
+      ['disable-model-invocation : false # model may invoke']],
+    undetermined: [
+      ['disable-model-invocation: "true"'], ["disable-model-invocation: 'false'"], ['disable-model-invocation: yes'], ['disable-model-invocation: tRue'],
+      ['disable-model-invocation:'], ['disable-model-invocation: null'], ['disable-model-invocation: ~'], ['disable-model-invocation:', '  true'],
+      ['disable-model-invocation: >', '  true'], ['disable-model-invocation:true'], ['disable-model-invocation: true#x'], ['  disable-model-invocation: true'],
+      ['disable-model-invocation: false', 'disable-model-invocation: true'], ['disable-model-invocation: false', '  true'],
+      ['? disable-model-invocation', ': true'], ['{disable-model-invocation: true}'], ['"disable-model\\u002dinvocation": true'], ['"disable-model-invocation\\t": true'],
+      ['Disable-Model-Invocation: true'], ['notes: see disable-model-invocation below', 'disable-model-invocation: false'], ['x-disable-model-invocation: true'],
+      // F001 repair 1 (M2): a merge key can set the flag without spelling it.
+      ['<<: {"disable-model\\u002dinvocation": true}'], ['defaults: &d {"disable-model\\u002dinvocation": true}', '<<: *d'],
+      ["'<<': *d"], ['"<<" : *d']
+    ]
+  };
+  for (const [expected, list] of Object.entries(cases)) {
+    for (const lines of list) assert.equal(modelInvocation(front(lines)), expected, JSON.stringify(lines));
+  }
+  assert.equal(modelInvocation(front([]).replace('Body.', 'Body mentions disable-model-invocation: true.')), 'absent', 'only frontmatter lines count');
+  assert.equal(modelInvocation('---\r\nname: demo\r\n"disable-model-invocation" : true\r\n---\r\n'), 'true', 'CRLF');
+  for (const broken of ['', 'name: demo\n', '---\nname: demo\ndisable-model-invocation: false\n']) assert.equal(modelInvocation(broken), 'undetermined', JSON.stringify(broken));
+});
+
+test('F001 F1 quoted-key and spaced-key manual-only skills are excluded, further undetermined forms are manual-only-unparsed, ordinary and explicit false stay eligible', t => {
+  const skills = {
+    ...STANDARD_SKILLS,
+    'quoted-key': skillText('quoted-key', { lines: ['"disable-model-invocation": true'] }),
+    'single-quoted-key': skillText('single-quoted-key', { lines: ["'disable-model-invocation': true"] }),
+    'spaced-key': skillText('spaced-key', { lines: ['disable-model-invocation : true'] }),
+    'capital-true': skillText('capital-true', { lines: ['disable-model-invocation: True'] }),
+    'next-line': skillText('next-line', { lines: ['disable-model-invocation:', '  true'] }),
+    'no-space': skillText('no-space', { lines: ['disable-model-invocation:true'] }),
+    'repeated': skillText('repeated', { lines: ['disable-model-invocation: false', 'disable-model-invocation: true'] }),
+    'complex-key': skillText('complex-key', { lines: ['? disable-model-invocation', ': true'] }),
+    'escaped-key': skillText('escaped-key', { lines: ['"disable-model\\u002dinvocation": true'] }),
+    'explicit-false': skillText('explicit-false', { lines: ['disable-model-invocation: false'] }),
+    'capital-false': skillText('capital-false', { lines: ['disable-model-invocation: False'] }),
+    'quoted-key-false': skillText('quoted-key-false', { lines: ['"disable-model-invocation": false'] }),
+    ordinary: skillText('ordinary')
+  };
+  const h = routingHarness(t, { skills });
+  const { out } = h.routing();
+  const eligible = byName(out.skills.eligible), excluded = byPath(out.skills.excluded);
+  const reasonOf = name => excluded[skillPath(name)]?.reason;
+  for (const name of ['quoted-key', 'single-quoted-key', 'spaced-key', 'capital-true']) {
+    assert.equal(reasonOf(name), 'manual-only', name);
+    assert.ok(!eligible[name], name + ' is not eligible');
+  }
+  for (const name of ['next-line', 'no-space', 'repeated', 'complex-key', 'escaped-key']) assert.equal(reasonOf(name), 'manual-only-unparsed', name);
+  for (const name of ['explicit-false', 'capital-false', 'quoted-key-false', 'ordinary', 'translate', 'copywriting']) {
+    assert.ok(eligible[name], name + ' stays eligible');
+    assert.equal(eligible[name].sha256, lfSha(skills[name]));
+  }
+  assert.equal(reasonOf('release-notes'), 'manual-only', 'the plain form is unchanged');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Follow-up F001 repair 1 (M1): one description rule for agents and skills; forms YAML reads as null count as missing
+
+test('F001 M1 descriptionOf: empty, ~, null/Null/NULL, a comment, and flow, tag, anchor or alias forms are missing; quoted values are unquoted and trimmed', () => {
+  const { descriptionOf } = frontmatter;
+  assert.equal(typeof descriptionOf, 'function', 'frontmatter.mjs exports descriptionOf');
+  for (const raw of [null, undefined, '', '~', 'null', 'Null', 'NULL', '# TODO', '#', 'null # placeholder', '~ # placeholder', '[Compose, UI]', '{a: b}', '!!str Compose',
+    '&anchor text', '*alias', '""', "'   '", '"" # TODO', "'' # x", '"   " # x', '"abc', '"Compose" UI']) {
+    assert.equal(descriptionOf(raw), null, JSON.stringify(raw));
+  }
+  assert.equal(descriptionOf('Does demo.'), 'Does demo.');
+  assert.equal(descriptionOf('Does demo # with a note'), 'Does demo # with a note', 'a present description keeps its raw text (the purpose is unchanged)');
+  assert.equal(descriptionOf('"null"'), 'null', 'a quoted null is text');
+  assert.equal(descriptionOf('"Compose UI" # note'), 'Compose UI', 'a comment after a quoted description is dropped');
+  assert.equal(descriptionOf("'It''s quoted' # note"), "It's quoted");
+  assert.equal(descriptionOf("'# not a comment'"), '# not a comment');
+  assert.equal(descriptionOf('nullable values'), 'nullable values');
+  assert.equal(descriptionOf('A folded description.'), 'A folded description.');
+});
+
+test('F001 M1 a skill whose description YAML reads as null, or is a flow or tag form, is excluded as description-missing; a quoted "null" stays eligible', t => {
+  const forms = { 'tilde-description': '~', 'null-description': 'null', 'upper-null': 'NULL', 'todo-description': '# TODO', 'flow-description': '[Translate, copy]',
+    'tag-description': '!!str Translate' };
+  const skills = { ...STANDARD_SKILLS, ...Object.fromEntries(Object.entries(forms).map(([name, raw]) => [name, skillText(name, { description: raw })])),
+    'quoted-null': skillText('quoted-null', { description: '"null"' }) };
+  const h = routingHarness(t, { skills });
+  const { out } = h.routing();
+  const eligible = byName(out.skills.eligible), excluded = byPath(out.skills.excluded);
+  for (const name of Object.keys(forms)) assert.equal(excluded[skillPath(name)]?.reason, 'description-missing', name);
+  assert.equal(eligible['quoted-null']?.purpose, 'null');
+  assert.deepEqual(out.skills.eligible.map(item => item.name), ['copywriting', 'quoted-null', 'translate']);
+  assert.equal(eligible.translate.purpose, TRANSLATE_DESCRIPTION);
+  assert.equal(eligible.copywriting.purpose, COPYWRITING_PURPOSE);
 });

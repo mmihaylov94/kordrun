@@ -932,6 +932,9 @@ function enforceRouting(task, records, event, repository) {
     const outside = agent.tags.filter(tag => !declared.tags.includes(tag));
     if (outside.length) throw new Error('project agent ' + agent.name + ' tags must be among its declared tags (' + declared.tags.join(', ') + '); not declared: ' + outside.join(', ') + '.');
     const now = repository.agent(agent.name);
+    if (now.status === 'description-missing') {
+      throw new Error('project agent ' + agent.name + ' definition ' + agent.definition + ' is description-missing: its frontmatter description is missing or blank; commit a non-empty description and rerun dispatch-profile.');
+    }
     if (now.status !== 'ok') throw new Error('project agent ' + agent.name + ' definition ' + agent.definition + ' is ' + now.status + '; commit an unmodified definition and rerun dispatch-profile.');
     if (now.definition_sha256 !== agent.definition_sha256) {
       throw new Error('project agent ' + agent.name + ' definition hash differs from the current ' + agent.definition + ' (' + now.definition_sha256 + '); rerun routing and record the current hash.');
@@ -943,6 +946,9 @@ function enforceRouting(task, records, event, repository) {
     for (const skill of skills) {
       const now = repository.skill(skill.name);
       if (now.status === 'manual-only') throw new Error('skill ' + skill.name + ' is manual-only (disable-model-invocation: true).');
+      if (now.status === 'manual-only-unparsed') {
+        throw new Error('skill ' + skill.name + ' is not eligible (manual-only-unparsed): its invocation setting cannot be determined; write disable-model-invocation: true or false on one plain frontmatter line, or select another skill.');
+      }
       if (now.status !== 'eligible') throw new Error('skill ' + skill.name + ' is not eligible (' + now.status + '); select only skills listed as eligible by runtime routing.');
       if (now.sha256 !== skill.sha256) throw new Error('skill ' + skill.name + ' changed: its sha256 differs from the current ' + skill.path + ' (' + now.sha256 + '); rerun routing.');
       if (prompt === null || !prompt.includes(skill.path)) throw new Error('skill ' + skill.name + ': its path ' + skill.path + ' must occur in the dispatch prompt ' + event.prompt_path + '.');

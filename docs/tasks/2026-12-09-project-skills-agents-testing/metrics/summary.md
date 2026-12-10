@@ -1,10 +1,10 @@
 # Agent execution and token snapshot
 
-Generated: 2026-12-09T22:35:45.831Z. Report: d915c9e7-42fd-4415-9f31-e1fbc4498304. **Provisional.**
+Generated: 2026-12-10T05:37:55.354Z. Report: 67739cd4-cf96-4bb9-b6fd-154ab69bfd41. **Provisional.**
 
-Observed API requests: 823. Total tokens with all fields present: 132797545.
+Observed API requests: 1011. Total tokens with all fields present: 168870836.
 
-Observed event span: 17338158 ms. API-request time: 7243878 ms. These are not summed agent/task wall time.
+Observed event span: 42799905 ms. API-request time: 8941006 ms. These are not summed agent/task wall time.
 
 | Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -13,10 +13,10 @@ Observed event span: 17338158 ms. API-request time: 7243878 ms. These are not su
 | docs/tasks/2026-12-09-project-skills-agents-testing / kordrun:docs-updater | claude-sonnet-5-5 | medium | 82867 | 17 | 34 | 10811 | 612832 | 55567 | stopped | agent:custom |
 | docs/tasks/2026-12-09-project-skills-agents-testing / kordrun:planner | claude-opus-5-5 | high | unavailable | 38 | 80 | 46303 | 3222751 | 306208 | stopped | agent:custom |
 | docs/tasks/2026-12-09-project-skills-agents-testing / kordrun:test-writer | claude-sonnet-5-5 | high | unavailable | 214 | 2565 | 246477 | 34349192 | 1113601 | stopped | agent:custom |
-| docs/tasks/2026-12-09-project-skills-agents-testing / kordrun:implementer | claude-opus-5-5 | high | 3971774 | 196 | 3283 | 159587 | 33469364 | 1044204 | stopped | agent:custom |
-| docs/tasks/2026-12-09-project-skills-agents-testing / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 63 | 128 | 43309 | 8284714 | 402628 | stopped | agent:custom |
+| docs/tasks/2026-12-09-project-skills-agents-testing / kordrun:implementer | claude-opus-5-5 | high | 6614124 | 258 | 3411 | 210225 | 43965607 | 1657282 | stopped | agent:custom |
+| docs/tasks/2026-12-09-project-skills-agents-testing / kordrun:code-reviewer | claude-opus-5-5 | xhigh | unavailable | 80 | 168 | 69244 | 11773209 | 1201012 | stopped | agent:custom |
 | docs/tasks/2026-12-09-project-skills-agents-testing / compaction | claude-opus-5-5 | high | unavailable | 1 | 2273 | 7438 | 365455 | 1131 | request_observations | compact |
-| docs/tasks/2026-12-09-project-skills-agents-testing / coordinator | claude-opus-5-5 | high | unavailable | 159 | 386 | 157272 | 31904921 | 420362 | request_observations | sdk |
+| docs/tasks/2026-12-09-project-skills-agents-testing / coordinator | claude-opus-5-5 | high | unavailable | 268 | 630 | 233773 | 52134491 | 714397 | request_observations | sdk |
 | docs/tasks/2026-12-09-project-skills-agents-testing / unattributed | claude-haiku-5-5 | medium | unavailable | 2 | 3645 | 44 | 0 | 0 | request_observations | generate_session_title |
 
 ## Unidentified lifecycle observations
@@ -28,6 +28,16 @@ Observed event span: 17338158 ms. API-request time: 7243878 ms. These are not su
 | docs/tasks/2026-12-09-project-skills-agents-testing | a661f7a8-79b6-4e18-824c-66e9cbe5adb0 | a9efb37d4b8d3aabf | 2026-12-09T18:23:08.278Z | unavailable |
 | docs/tasks/2026-12-09-project-skills-agents-testing | a661f7a8-79b6-4e18-824c-66e9cbe5adb0 | ab84ca5c82d3e7a35 | 2026-12-09T19:12:31.484Z | unavailable |
 | docs/tasks/2026-12-09-project-skills-agents-testing | a661f7a8-79b6-4e18-824c-66e9cbe5adb0 | acc71e7d41dfeb26d | 2026-12-09T22:25:34.918Z | unavailable |
+
+## Progress measures
+
+From recorded progress-state records only; this is not a live classification. Times are recording and evaluation times, not measured work time.
+
+| Record | Evaluated at | State | Previous | Reason | After the fact | Supersedes | Collector |
+| ---: | --- | --- | --- | --- | --- | ---: | --- |
+| 64 | 2026-12-10T04:04:54.688Z | idle | none | no-pending-work | no | — | available |
+
+Measures of record 64 (evaluated 2026-12-10T04:04:54.688Z): elapsed 37065723 ms = wait 1031194 + declared work 12611986 + observed activity 850112 + unobserved 22572431 ms.
 
 Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.
 

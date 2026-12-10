@@ -408,3 +408,67 @@ test('AC5 an anchored specialist that is no longer declared is blocked with agen
   assert.equal(builtin.out.reason, 'agent changed since D001: android-ui→kordrun:implementer; a resume cannot change the agent');
   assert.equal(builtin.out.agent, undefined);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Follow-up F001 (F2): a specialist definition needs a non-empty description
+
+/** An agent definition with `name` and `maxTurns` whose description line is `descriptionLines` (none when empty). */
+const describedAgent = (name, descriptionLines) => ['---', 'name: ' + name, ...descriptionLines, 'tools: Read, Glob, Grep, Edit, Write, Bash', 'model: sonnet', 'effort: high',
+  'maxTurns: 60', '---', '', 'Fixture body.', ''].join('\n');
+const NO_DESCRIPTION = {
+  'no-description': [],
+  'empty-description': ['description:'],
+  'quoted-empty': ['description: ""'],
+  'blank-quoted': ["description: '   '"],
+  'empty-block': ['description: >'],
+  // F001 repair 1 (M1): forms YAML reads as null, and flow or tag forms (fail closed).
+  'tilde-description': ['description: ~'],
+  'null-description': ['description: null'],
+  'todo-description': ['description: # TODO'],
+  'flow-description': ['description: [Compose, UI]'],
+  'tag-description': ['description: !!str Compose UI'],
+  // F001 repair 2: an empty quoted description followed by a comment.
+  'quoted-todo': ['description: "" # TODO']
+};
+function descriptionHarness(t) {
+  const agents = { 'android-ui': agentText('android-ui'), ...Object.fromEntries(Object.entries(NO_DESCRIPTION).map(([name, lines]) => [name, describedAgent(name, lines)])) };
+  const specialists = Object.keys(agents).map(agent => ({ agent, roles: ['implementer'], tags: agent === 'android-ui' ? ['compose'] : ['compose', 'docs'] }));
+  return routingHarness(t, { config: specialistsConfig({ specialists }), agents });
+}
+
+test('F001 F2 a specialist whose description is missing or blank is excluded as description-missing; the valid one is still selected', t => {
+  const h = descriptionHarness(t);
+  // The description-less agents share more tags than android-ui, so a ranking that ignored the description would pick one of them.
+  const agents = h.routing({ role: 'implementer', tags: ['compose', 'docs'] }).out.agents;
+  assert.deepEqual(names(agents.candidates), ['android-ui']);
+  assert.deepEqual(agents.selected, { source: 'project', name: 'android-ui' });
+  const excluded = Object.fromEntries(agents.excluded.map(item => [item.agent, item.reason]));
+  for (const name of Object.keys(NO_DESCRIPTION)) assert.equal(excluded[name], 'description-missing', name);
+  // With only description-less agents matching, the dispatch falls back to the built-in agent.
+  const only = h.routing({ role: 'implementer', tags: ['docs'] }).out.agents;
+  assert.deepEqual(only.candidates, []);
+  assert.deepEqual(only.selected, { source: 'builtin', name: 'kordrun:implementer' });
+  assert.equal(only.fallback_reason, 'no-eligible-specialist');
+});
+
+test('F001 F2 dispatch-profile --agent blocks a description-less specialist with agent.definition-description-missing and the recorder refuses it; a valid one dispatches and records', t => {
+  const h = descriptionHarness(t);
+  for (const name of Object.keys(NO_DESCRIPTION)) {
+    const result = h.dp('implementer', 'W-' + name, { agent: name });
+    assert.equal(result.status, 1, `${name}: ${result.raw}`);
+    assert.equal(result.out.decision, 'blocked');
+    const diagnostic = result.out.diagnostics.find(item => item.code === 'agent.definition-description-missing');
+    assert.ok(diagnostic, `${name}: ${diagnosticCodes(result)}`);
+    assert.match(diagnostic.message, /description/);
+    assert.equal(result.out.profile_evidence, null);
+  }
+  // The recorder refuses the agent even with evidence computed as for a valid definition: the built-in answer plus the agent field.
+  const builtin = h.dp('implementer', 'W-forged').out;
+  const forged = h.eventFor(builtin, 'D001', 'W-forged', 'implementer', { agent: h.agentField('no-description', ['compose']) });
+  h.reject(forged, /project agent no-description definition \.claude\/agents\/no-description\.md is description-missing/);
+  assert.deepEqual(h.dispatchEvents(), []);
+  // Control: the valid specialist dispatches and records as before.
+  const { event } = h.dispatch('D001', 'W-impl', 'implementer', { agentName: 'android-ui', agent: h.agentField('android-ui', ['compose']) });
+  assert.equal(event.agent.name, 'android-ui');
+  assert.deepEqual(h.dispatchEvents().map(item => item.agent?.name), ['android-ui']);
+});

@@ -64,5 +64,44 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-09T22:38:36.164Z | progress | — | delivery / wait ci start ad1e32d4f9c17a13dcfbee2fc5162a7325560597 [records/000057.json](../records/000057.json) |
 | 2026-12-09T22:47:21.216Z | progress | — | delivery / wait ci end ad1e32d4f9c17a13dcfbee2fc5162a7325560597 · batch B010 1/2 [records/000058.json](../records/000058.json) |
 | 2026-12-09T22:47:21.216Z | checkpoint | — | audit-closure · batch B010 2/2 [records/000059.json](../records/000059.json) |
+| 2026-12-09T22:47:38.308Z | progress | — | delivery / wait ci start c437e9e7b14fcc9a9103c911215351e9bc9fb9ea [records/000060.json](../records/000060.json) |
+| 2026-12-09T22:56:04.450Z | progress | — | delivery / wait ci end c437e9e7b14fcc9a9103c911215351e9bc9fb9ea · batch B011 1/3 [records/000061.json](../records/000061.json) |
+| 2026-12-09T22:56:04.450Z | delivery | — | published · batch B011 2/3 [records/000062.json](../records/000062.json) · [evidence/010-publication-closure.md](../evidence/010-publication-closure.md) |
+| 2026-12-09T22:56:04.452Z | delivery | — | ready · batch B011 3/3 [records/000063.json](../records/000063.json) · [evidence/009-delivery-ready.md](../evidence/009-delivery-ready.md) |
+| 2026-12-10T04:04:54.719Z | progress-state | — | idle / no-pending-work [records/000064.json](../records/000064.json) |
+| 2026-12-10T04:08:55.790Z | follow-up | — | F001 / start / continued · batch B012 1/4 [records/000065.json](../records/000065.json) · [follow-ups/F001/prompt.md](../follow-ups/F001/prompt.md) |
+| 2026-12-10T04:08:55.792Z | route | — | F001 / lightweight / default · batch B012 2/4 [records/000066.json](../records/000066.json) · [follow-ups/F001/prompt.md](../follow-ups/F001/prompt.md) |
+| 2026-12-10T04:08:55.793Z | checkpoint | — | F001 fix · batch B012 3/4 [records/000067.json](../records/000067.json) |
+| 2026-12-10T04:08:55.793Z | dispatch | D023 / W-impl-runtime | resume / kordrun:implementer / runtime af529122aee931ddc · batch B012 4/4 [records/000068.json](../records/000068.json) · [follow-ups/F001/agents/023-impl-f001-prompt.md](../follow-ups/F001/agents/023-impl-f001-prompt.md) |
+| 2026-12-10T04:24:19.941Z | result | D023 | completed · batch B013 1/3 [records/000069.json](../records/000069.json) · [follow-ups/F001/agents/023-impl-f001-result.md](../follow-ups/F001/agents/023-impl-f001-result.md) |
+| 2026-12-10T04:24:19.943Z | checkpoint | — | F001 verify · batch B013 2/3 [records/000070.json](../records/000070.json) |
+| 2026-12-10T04:24:19.944Z | progress | — | F001 verify / wait command start f1-s4-focused (expected 15 min) · batch B013 3/3 [records/000071.json](../records/000071.json) |
+| 2026-12-10T04:35:01.262Z | progress | — | F001 verify / wait command end f1-s4-focused · batch B014 1/3 [records/000072.json](../records/000072.json) |
+| 2026-12-10T04:35:01.262Z | progress | — | F001 review · batch B014 2/3 [records/000073.json](../records/000073.json) |
+| 2026-12-10T04:35:01.263Z | dispatch | D024 / W-reviewer | resume / kordrun:code-reviewer / runtime afbffd5bad6775934 · batch B014 3/3 [records/000074.json](../records/000074.json) · [follow-ups/F001/agents/024-reviewer-f001-prompt.md](../follow-ups/F001/agents/024-reviewer-f001-prompt.md) |
+| 2026-12-10T04:38:57.697Z | result | D024 | completed · batch B015 1/4 [records/000075.json](../records/000075.json) · [follow-ups/F001/agents/024-reviewer-f001-result.md](../follow-ups/F001/agents/024-reviewer-f001-result.md) |
+| 2026-12-10T04:38:57.698Z | progress | — | F001 repair-1 · batch B015 2/4 [records/000076.json](../records/000076.json) |
+| 2026-12-10T04:38:57.698Z | checkpoint | — | F001 repair-1 · batch B015 3/4 [records/000077.json](../records/000077.json) |
+| 2026-12-10T04:38:57.699Z | dispatch | D025 / W-impl-runtime | resume / kordrun:implementer / runtime af529122aee931ddc · batch B015 4/4 [records/000078.json](../records/000078.json) · [follow-ups/F001/agents/025-impl-f001-repair1-prompt.md](../follow-ups/F001/agents/025-impl-f001-repair1-prompt.md) |
+| 2026-12-10T04:57:39.878Z | result | D025 | completed · batch B016 1/3 [records/000079.json](../records/000079.json) · [follow-ups/F001/agents/025-impl-f001-repair1-result.md](../follow-ups/F001/agents/025-impl-f001-repair1-result.md) |
+| 2026-12-10T04:57:39.881Z | checkpoint | — | F001 verify-2 · batch B016 2/3 [records/000080.json](../records/000080.json) |
+| 2026-12-10T04:57:39.882Z | progress | — | F001 verify-2 / wait command start f1-s5-focused (expected 15 min) · batch B016 3/3 [records/000081.json](../records/000081.json) |
+| 2026-12-10T05:11:09.538Z | progress | — | F001 verify-2 / wait command end f1-s5-focused · batch B017 1/3 [records/000082.json](../records/000082.json) |
+| 2026-12-10T05:11:09.538Z | progress | — | F001 review-2 · batch B017 2/3 [records/000083.json](../records/000083.json) |
+| 2026-12-10T05:11:09.539Z | dispatch | D026 / W-reviewer | resume / kordrun:code-reviewer / runtime afbffd5bad6775934 · batch B017 3/3 [records/000084.json](../records/000084.json) · [follow-ups/F001/agents/026-reviewer-f001-recheck-prompt.md](../follow-ups/F001/agents/026-reviewer-f001-recheck-prompt.md) |
+| 2026-12-10T05:12:59.578Z | result | D026 | completed · batch B018 1/4 [records/000085.json](../records/000085.json) · [follow-ups/F001/agents/026-reviewer-f001-recheck-result.md](../follow-ups/F001/agents/026-reviewer-f001-recheck-result.md) |
+| 2026-12-10T05:12:59.581Z | progress | — | F001 repair-2 · batch B018 2/4 [records/000086.json](../records/000086.json) |
+| 2026-12-10T05:12:59.581Z | checkpoint | — | F001 repair-2 · batch B018 3/4 [records/000087.json](../records/000087.json) |
+| 2026-12-10T05:12:59.581Z | dispatch | D027 / W-impl-runtime | resume / kordrun:implementer / runtime af529122aee931ddc · batch B018 4/4 [records/000088.json](../records/000088.json) · [follow-ups/F001/agents/027-impl-f001-repair2-prompt.md](../follow-ups/F001/agents/027-impl-f001-repair2-prompt.md) |
+| 2026-12-10T05:24:13.463Z | result | D027 | completed · batch B019 1/3 [records/000089.json](../records/000089.json) · [follow-ups/F001/agents/027-impl-f001-repair2-result.md](../follow-ups/F001/agents/027-impl-f001-repair2-result.md) |
+| 2026-12-10T05:24:13.466Z | checkpoint | — | F001 verify-3 · batch B019 2/3 [records/000090.json](../records/000090.json) |
+| 2026-12-10T05:24:13.467Z | progress | — | F001 verify-3 / wait command start f1-s6-focused (expected 15 min) · batch B019 3/3 [records/000091.json](../records/000091.json) |
+| 2026-12-10T05:36:41.806Z | progress | — | F001 verify-3 / wait command end f1-s6-focused · batch B020 1/3 [records/000092.json](../records/000092.json) |
+| 2026-12-10T05:36:41.807Z | progress | — | F001 review-3 · batch B020 2/3 [records/000093.json](../records/000093.json) |
+| 2026-12-10T05:36:41.807Z | dispatch | D028 / W-reviewer | resume / kordrun:code-reviewer / runtime afbffd5bad6775934 · batch B020 3/3 [records/000094.json](../records/000094.json) · [follow-ups/F001/agents/028-reviewer-f001-closure-prompt.md](../follow-ups/F001/agents/028-reviewer-f001-closure-prompt.md) |
+| 2026-12-10T05:37:39.589Z | result | D028 | completed · batch B021 1/2 [records/000095.json](../records/000095.json) · [follow-ups/F001/agents/028-reviewer-f001-closure-result.md](../follow-ups/F001/agents/028-reviewer-f001-closure-result.md) |
+| 2026-12-10T05:37:39.594Z | progress | — | F001 delivery · batch B021 2/2 [records/000096.json](../records/000096.json) |
+| 2026-12-10T05:38:41.268Z | outcome | — | F001 / completed [records/000097.json](../records/000097.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
+| 2026-12-10T05:38:41.810Z | follow-up | — | F001 / finish / completed [records/000098.json](../records/000098.json) · [follow-ups/F001/outcomes/001.md](../follow-ups/F001/outcomes/001.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

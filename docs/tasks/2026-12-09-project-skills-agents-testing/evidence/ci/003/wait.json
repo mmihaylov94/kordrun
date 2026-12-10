@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "kind": "kordrun-ci-wait",
+  "pr": "17",
+  "intended_head": "c437e9e7b14fcc9a9103c911215351e9bc9fb9ea",
+  "started_at": "2026-12-09T22:47:44.441Z",
+  "finished_at": "2026-12-09T22:55:07.139Z",
+  "polls": [
+    {
+      "at": "2026-12-09T22:47:44.441Z",
+      "poll_dir": "evidence/ci/003/poll-001",
+      "ci_state": "pending",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:48:48.940Z",
+      "same_as": "evidence/ci/003/poll-001",
+      "ci_state": "pending",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:49:51.254Z",
+      "same_as": "evidence/ci/003/poll-001",
+      "ci_state": "pending",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:50:53.792Z",
+      "same_as": "evidence/ci/003/poll-001",
+      "ci_state": "pending",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:51:56.170Z",
+      "same_as": "evidence/ci/003/poll-001",
+      "ci_state": "pending",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:52:58.425Z",
+      "poll_dir": "evidence/ci/003/poll-002",
+      "ci_state": "pending",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:54:00.996Z",
+      "poll_dir": "evidence/ci/003/poll-003",
+      "ci_state": "pending",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:55:03.627Z",
+      "poll_dir": "evidence/ci/003/poll-004",
+      "ci_state": "success",
+      "decision": "pending"
+    },
+    {
+      "at": "2026-12-09T22:55:06.841Z",
+      "poll_dir": "evidence/ci/003/poll-005",
+      "ci_state": "success",
+      "decision": "ready"
+    }
+  ],
+  "outcome": "ci-terminal",
+  "final_bundle": "evidence/ci/003/poll-005/bundle.json",
+  "final_readiness": "evidence/ci/003/poll-005/readiness.json",
+  "ready_observed_at": "2026-12-09T22:55:06.841Z"
+}

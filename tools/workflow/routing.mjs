@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { parseFrontmatter, scalarText, maxTurnsOf } from './frontmatter.mjs';
+import { parseFrontmatter, scalarText, maxTurnsOf, modelInvocation, descriptionOf } from './frontmatter.mjs';
 import { evaluateProfile, PROFILE_ROLES } from './dispatch-profile.mjs';
 
 export const SKILLS_DIRECTORY = '.claude/skills';
@@ -64,7 +64,7 @@ export function purposeOf(description) {
 
 /**
  * Live check of one project agent definition `.claude/agents/<name>.md`.
- * Returns { status: 'ok'|'missing'|'untracked'|'modified'|'name-mismatch'|'frontmatter-unparsed', definition, definition_sha256,
+ * Returns { status: 'ok'|'missing'|'untracked'|'modified'|'name-mismatch'|'description-missing'|'frontmatter-unparsed', definition, definition_sha256,
  * model, effort, max_turns, max_turns_raw }. The hash is of the working file (equal to HEAD when status is ok) and null when the
  * file is missing or unreadable; model, effort and maxTurns are the raw frontmatter values (literal, like installedProfiles).
  */
@@ -80,7 +80,8 @@ export function inspectAgentDefinition(root, name, git) {
   const turns = maxTurnsOf(values);
   Object.assign(result, { definition_sha256: read?.sha256 ?? null, model: values?.model ?? null, effort: values?.effort ?? null, ...turns });
   result.status = !tracked ? 'untracked' : modified ? 'modified' : !parsed.ok ? 'frontmatter-unparsed'
-    : scalarText(values.name) !== name ? 'name-mismatch' : 'ok';
+    : scalarText(values.name) !== name ? 'name-mismatch'
+      : descriptionOf(values.description) === null ? 'description-missing' : 'ok';
   return result;
 }
 
@@ -105,14 +106,15 @@ export function inspectSkill(root, name, git) {
   const read = readText(join(root, SKILLS_DIRECTORY, name, 'SKILL.md'));
   const parsed = read ? parseFrontmatter(read.text) : { ok: false };
   const values = parsed.ok ? parsed.values : {};
-  const description = scalarText(values.description ?? null);
+  const description = descriptionOf(values.description);
   const invocable = values['user-invocable'];
   Object.assign(result, { purpose: description === null ? null : purposeOf(description), user_invocable: invocable === 'true' ? true : invocable === 'false' ? false : null,
     sha256: read?.sha256 ?? null });
-  const manual = Object.hasOwn(values, 'disable-model-invocation') ? values['disable-model-invocation'] : 'false';
+  // The invocation setting is read strictly from the text and fails closed (frontmatter.mjs modelInvocation): undetermined is excluded.
+  const invocation = read ? modelInvocation(read.text) : 'undetermined';
   result.status = !tracked ? 'untracked' : modified ? 'modified' : !parsed.ok ? 'frontmatter-unparsed'
     : scalarText(values.name ?? null) !== name ? 'name-mismatch'
-      : manual === 'true' ? 'manual-only' : manual !== 'false' ? 'manual-only-unparsed'
+      : invocation === 'true' ? 'manual-only' : invocation === 'undetermined' ? 'manual-only-unparsed'
         : description === null || result.purpose === '' ? 'description-missing' : 'eligible';
   return result;
 }
@@ -186,14 +188,14 @@ function driftOf(agent, skills, deps) {
   const drift = [];
   if (agent?.source === 'project' && typeof deps.inspectAgent === 'function') {
     const now = deps.inspectAgent(agent.name);
-    const reason = ['missing', 'untracked', 'modified', 'name-mismatch'].includes(now.status) ? now.status
+    const reason = ['missing', 'untracked', 'modified', 'name-mismatch', 'description-missing'].includes(now.status) ? now.status
       : now.status !== 'ok' || now.definition_sha256 !== agent.definition_sha256 ? 'changed' : null;
     if (reason) drift.push({ kind: 'agent', name: agent.name, reason });
   }
   for (const skill of Array.isArray(skills) ? skills : []) {
     if (typeof deps.inspectSkill !== 'function') break;
     const now = deps.inspectSkill(skill.name);
-    const reason = ['missing', 'untracked', 'modified', 'manual-only', 'name-mismatch'].includes(now.status) ? now.status
+    const reason = ['missing', 'untracked', 'modified', 'manual-only', 'manual-only-unparsed', 'name-mismatch'].includes(now.status) ? now.status
       : now.status !== 'eligible' || now.sha256 !== skill.sha256 ? 'changed' : null;
     if (reason) drift.push({ kind: 'skill', name: skill.name, reason });
   }

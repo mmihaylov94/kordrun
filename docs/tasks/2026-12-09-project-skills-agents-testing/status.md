@@ -1,25 +1,23 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-09T22:47:21.216Z.
+Recorded through: 2026-12-10T05:38:41.810Z.
 
-Stage: Delivery observed: published
+Stage: F001 verify-3
 
-Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
+Next: Run the S5 focused set on S6 and the reproduction; then resume W-reviewer for closure.
 
 Route: task full (escalation; triggers: risk-audit, risk-config-contract, scope-breadth; reason: The request changes audit record contents, adds a project-level agent eligibility declaration, and spans three deliverables needing more than one implementer slice plus a test-writer slice.), record 3: [decisions/001-route-escalation.md](decisions/001-route-escalation.md); escalated from lightweight (default, record 1).
+Route: F001 lightweight (default), record 66: [follow-ups/F001/prompt.md](follow-ups/F001/prompt.md).
 
-Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
+Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
-Evidence: [evidence/007-publication.md](evidence/007-publication.md)
-
-PR: https://github.com/mmihaylov94/kordrun/pull/17
-Observed head: ad1e32d4f9c17a13dcfbee2fc5162a7325560597
+D027 completed: quoted blank description with comment counts as missing; RED then GREEN. Writes frozen; S6 manifest follow-ups/F001/evidence/006-content-manifest.json (673ff38d; 4 files changed since S5).
 
 Recorded open items:
-- Audit closure commit and its own checks
-- Mark PR #17 ready after the closure head passes
-- Owner review and merge decision (no automatic merge)
+- S6 focused suites
+- Targeted closure review
+- Push to PR #17 and both required checks
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |
@@ -31,11 +29,23 @@ Recorded open items:
 | W-reviewer | kordrun:code-reviewer | afbffd5bad6775934 | completed |
 | W-docs | kordrun:docs-updater | a5dc64ecb946e3ec6 | completed |
 
+## Follow-ups
+
+| Round | Context | Recorded start | Recorded finish | Outcome |
+| --- | --- | --- | --- | --- |
+| F001 | continued | 2026-12-10T04:08:55.790Z | 2026-12-10T05:38:41.810Z | completed |
+
+Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
+
 ## Progress (recorded)
 
 Recorded state, not live; run `runtime progress <task>`.
 
-Last recorded state: none.
+Last recorded state: idle (no-pending-work), evaluated at 2026-12-10T04:04:54.688Z in record 64. Collector: available.
+
+Last progress: 2026-12-10T04:04:48.472Z (collector, event time).
+
+Recorded measures: elapsed 37065723 ms = wait 1031194 + declared work 12611986 + observed activity 850112 + unobserved 22572431 ms.
 
 Open declared waits: none.
 

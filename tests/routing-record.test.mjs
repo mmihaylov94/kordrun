@@ -444,3 +444,28 @@ test('AC17 a specialist declared in exactly one role gets that role\'s recorded 
     assert.deepEqual([event.configured_model, event.configured_effort], [null, null], type + ' keeps null (the report notes the hook-time values)');
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Follow-up F001 (F1): the recorder refuses manual-only skills in every key form, and undetermined ones
+
+test('F001 F1 the recorder refuses quoted-key, spaced-key and undetermined manual-only skills (audit untouched) and accepts an ordinary skill and explicit false', t => {
+  const skills = {
+    'quoted-key': skillText('quoted-key', { lines: ['"disable-model-invocation": true'] }),
+    'spaced-key': skillText('spaced-key', { lines: ['disable-model-invocation : true'] }),
+    'next-line': skillText('next-line', { lines: ['disable-model-invocation:', '  true'] }),
+    'explicit-false': skillText('explicit-false', { lines: ['disable-model-invocation: false'] }),
+    ordinary: skillText('ordinary')
+  };
+  const h = routingHarness(t, { skills });
+  const out = h.dp('implementer', 'W-impl').out;
+  const sketch = name => ({ name, path: skillPath(name), purpose: 'Does ' + name + '.', sha256: lfSha(skills[name]) });
+  const attempt = names => h.eventFor(out, 'D001', 'W-impl', 'implementer', { skills: names.map(sketch) });
+  h.reject(attempt(['quoted-key']), /skill quoted-key is manual-only \(disable-model-invocation: true\)/);
+  h.reject(attempt(['spaced-key']), /skill spaced-key is manual-only \(disable-model-invocation: true\)/);
+  // One manual-only skill refuses the whole dispatch.
+  h.reject(attempt(['ordinary', 'spaced-key']), /skill spaced-key is manual-only/);
+  h.reject(attempt(['next-line']), /skill next-line is not eligible \(manual-only-unparsed\): its invocation setting cannot be determined/);
+  assert.deepEqual(h.dispatchEvents(), []);
+  h.dispatch('D001', 'W-impl', 'implementer', { out, skills: [sketch('ordinary'), sketch('explicit-false')] });
+  assert.deepEqual(h.dispatchEvents()[0].skills.map(skill => skill.name), ['ordinary', 'explicit-false']);
+});
