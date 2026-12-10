@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 107,
+  "recorded_at": "2026-12-10T14:38:01.747Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D033",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/033-tests-integrate-result.md",
+    "runtime_id": "a76a8f0178b46b03e"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/033-tests-integrate-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "b801e51043a9e297370eae45dd006a20b1caaa3df26548235cc0336bcc0ebe68"
+  },
+  "batch": {
+    "id": "B062",
+    "index": 1,
+    "count": 3,
+    "sha256": "89a1898246805a07aae8aa3d47f26c01a777d762c0e8a1ae44660f83ede251d7"
+  }
+}

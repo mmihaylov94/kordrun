@@ -239,6 +239,17 @@ export function validateBatch(body) {
     batchUuid: body.batch_uuid ?? null, task, documents, records, requests };
 }
 
+export const REQUEST_KEYS_PAGE = 10000;
+/** Parse ?after=<64 hex>&limit=<1..10000> for the request-keys route (limit defaults to 10000); 400 invalid-request otherwise. */
+export function requestKeysPage(params) {
+  const after = params.get('after'), limit = params.get('limit');
+  if (after !== null && !HEX64.test(after)) throw new HttpError(400, 'invalid-request', 'after must be 64 lowercase hex characters.');
+  if (limit !== null && (!/^[0-9]{1,5}$/.test(limit) || Number(limit) < 1 || Number(limit) > REQUEST_KEYS_PAGE)) {
+    throw new HttpError(400, 'invalid-request', 'limit must be 1 to ' + REQUEST_KEYS_PAGE + '.');
+  }
+  return { after, limit: limit === null ? REQUEST_KEYS_PAGE : Number(limit) };
+}
+
 /** Parse ?after=&limit= for the records route. */
 export function recordsPage(params) {
   const after = params.get('after'), limit = params.get('limit');

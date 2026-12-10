@@ -1,44 +1,51 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-10T13:46:48.590Z.
+Recorded through: 2026-12-10T20:39:21.893Z.
 
-Stage: Delivery observed: published
+Stage: deliver
 
-Next: See the linked PR for current-head CI and readiness; this saved observation does not certify later changes.
+Next: Commit, push and wait for CI.
 
 Route: task full (escalation; triggers: risk-audit, risk-security, risk-public-interface, risk-config-contract, scope-breadth; reason: The request changes audit storage, adds authenticated service credentials and project boundaries, new public interfaces and an opt-in configuration, across several implementer slices.), record 2: [decisions/001-route-escalation.md](decisions/001-route-escalation.md); escalated from lightweight (default, record 1).
+Route: F001 full (escalation; triggers: risk-audit, risk-public-interface, scope-breadth; reason: The fixes change audit evidence identity, journaling and verification, add a service route, and span service, runtime and real-PostgreSQL tests in parallel slices.), record 98: [follow-ups/F001/decisions/002-route-escalation.md](follow-ups/F001/decisions/002-route-escalation.md); escalated from lightweight (default, record 97).
 
-Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
+Final outcome (F001, reported completed): [follow-ups/F001/outcomes/001.md](follow-ups/F001/outcomes/001.md). This is not a delivery or acceptance gate.
 
-Evidence: [evidence/015-publication.md](evidence/015-publication.md)
-
-PR: https://github.com/mmihaylov94/kordrun/pull/19
-Observed head: 41692610d3dcfb89a5f3a842ed2bc389b1864b9f
+Closing review closed the finding set (agents/043; decisions/005). Final content 7265a936 (evidence/007); route passed (evidence/006). Audit-only commit with records 91-95 and the readiness evidence made.
 
 Recorded open items:
-- Hosted checks on the audit closure head, then ci wait --once and marking PR #19 ready
-- Owner review of PR #19 (never merged automatically)
-- Pilot: apply migrations to kordrun, issue credentials, start the service, opt in Dayflow and a second project (roadmap step 10)
-- Live acceptance of slash commands and permission prompts with central storage; WSL2-to-Windows service networking
-- Historical import, reconciliation and backup (step 13)
-- Preserve the post-closure-head CI evidence and records in a later task
+- Delivery commit
+- Push to PR #19 and hosted CI on the final head
+- PR description with the CI run link
 
 | Worker | Role | Runtime ID | Reported state |
 | --- | --- | --- | --- |
 | W-planner | kordrun:planner | a0b72f7cb8cd70937 | completed |
 | W-critic | kordrun:plan-critic | a93669e5b5507b19b | completed |
 | W-impl-service | kordrun:implementer | a07a86b91d4e7ae25 | completed |
-| W-impl-runtime | kordrun:implementer | a11c4649bd42adf78 | partial |
+| W-impl-runtime | kordrun:implementer | a11c4649bd42adf78 | completed |
 | W-tests | kordrun:test-writer | a76a8f0178b46b03e | completed |
 | W-reviewer | kordrun:code-reviewer | a9dcbcfba87b8efe9 | completed |
 | W-docs | kordrun:docs-updater | ac5e5a9c70b91846d | completed |
+
+## Follow-ups
+
+| Round | Context | Recorded start | Recorded finish | Outcome |
+| --- | --- | --- | --- | --- |
+| F001 | continued | 2026-12-10T14:16:01.089Z | 2026-12-10T20:39:21.893Z | completed |
+
+Round boundaries are recording times, not agent active time. Prompt/results remain in the common ledger.
 
 ## Progress (recorded)
 
 Recorded state, not live; run `runtime progress <task>`.
 
-Last recorded state: none.
+Last recorded state: idle (no-pending-work), evaluated at 2026-12-10T14:12:41.486Z in record 95. Collector: available.
+
+Last progress: 2026-12-10T14:12:37.608Z (collector, event time).
+
+Recorded measures: elapsed 18183695 ms = wait 3352404 + declared work 11086033 + observed activity 1143526 + unobserved 2601732 ms.
 
 Open declared waits: none.
 

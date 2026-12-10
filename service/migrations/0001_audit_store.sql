@@ -78,9 +78,10 @@ CREATE TABLE {{schema}}.tasks (
   origin_machine_id uuid NULL CONSTRAINT tasks_origin_machine_fk REFERENCES {{schema}}.machines (id),
   task_json jsonb NULL,
   batch_id uuid NULL CONSTRAINT tasks_batch_fk REFERENCES {{schema}}.ingestion_batches (id) DEFERRABLE INITIALLY DEFERRED,
-  ingested_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT tasks_project_slug_unique UNIQUE (project_id, slug)
+  ingested_at timestamptz NOT NULL DEFAULT now()
 );
+-- Slugs are not unique: a slug may be reused by tasks started on different dates. The audit ID is the identity.
+CREATE INDEX tasks_project_slug_idx ON {{schema}}.tasks (project_id, slug);
 ALTER TABLE {{schema}}.ingestion_batches ADD CONSTRAINT ingestion_batches_task_fk FOREIGN KEY (task_id) REFERENCES {{schema}}.tasks (id) DEFERRABLE INITIALLY DEFERRED;
 
 CREATE TABLE {{schema}}.follow_ups (

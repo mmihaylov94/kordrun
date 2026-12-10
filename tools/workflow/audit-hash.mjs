@@ -31,6 +31,37 @@ export const pathOK = value => typeof value === 'string' && value.length > 0 && 
   !/[\\:\0]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..' &&
     !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonEmptyText = value => typeof value === 'string' && value.length > 0;
+
+/** Canonical JSON: object keys sorted, undefined as null. Used for the observation fallback of requestSourceKey. */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (isPlainObject(value)) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+  return JSON.stringify(value ?? null);
+}
+
+/**
+ * The request identity of a telemetry event, the same rules as the audit report: 'request:<request_id>' when request_id is a
+ * non-empty string, else 'client:<client_request_id>' when that is, else null (a distinct observation).
+ */
+export function requestIdentity(event) {
+  if (!isPlainObject(event)) return null;
+  if (nonEmptyText(event.request_id)) return 'request:' + event.request_id;
+  if (nonEmptyText(event.client_request_id)) return 'client:' + event.client_request_id;
+  return null;
+}
+
+/**
+ * The source key of a telemetry request row, shared by the sync client and the audit service:
+ * sha256Raw(UTF-8 "kordrun-request-v1\n" + requestIdentity(event)) when the event has an identity, else the sha256 of the
+ * whole canonical event (a distinct observation).
+ */
+export function requestSourceKey(event) {
+  const identity = requestIdentity(event);
+  return identity === null ? sha256Raw(canonicalJson(event)) : sha256Raw('kordrun-request-v1\n' + identity);
+}
+
 /**
  * Lock, takeover, break and temporary files written transiently by the recorder and runtime. They are never uploaded:
  * `*.lock`, `*.lock.break`, `*.takeover`, `*.tmp` and the runtime's atomic-write temporaries `<name>.tmp-<pid>-<suffix>`.

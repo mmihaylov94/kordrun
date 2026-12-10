@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 126,
+  "recorded_at": "2026-12-10T15:25:31.573Z",
+  "event": {
+    "type": "progress",
+    "phase": "verify",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "command",
+      "action": "end",
+      "ref": "f001-route-2",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "Route at b7fa1f09 passed on Linux and Windows; superseded by repair round 2."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B068",
+    "index": 2,
+    "count": 5,
+    "sha256": "ce71b7d6f3da9e98dcd5e54216910d6ef29fd0af40c306a9ce94928a81c17430"
+  }
+}

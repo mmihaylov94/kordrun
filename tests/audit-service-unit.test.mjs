@@ -194,8 +194,8 @@ test('mapDbError output holds only code, sqlstate and constraint: no message, de
 
 test('HttpError and CommandError carry their status or exit code and code', async () => {
   const { HttpError, CommandError } = await load('errors.mjs');
-  const http = new HttpError(409, 'slug-conflict', 'conflict', { a: 1 });
-  assert.deepEqual([http.status, http.code, http.details], [409, 'slug-conflict', { a: 1 }]);
+  const http = new HttpError(409, 'audit-id-conflict', 'conflict', { a: 1 });
+  assert.deepEqual([http.status, http.code, http.details], [409, 'audit-id-conflict', { a: 1 }]);
   assert.ok(http instanceof Error);
   const command = new CommandError(3, 'schema-drift', 'drift');
   assert.deepEqual([command.exitCode, command.code], [3, 'schema-drift']);
@@ -485,3 +485,30 @@ for (const [name, fail] of [['write', 'writeSync'], ['fsync', 'fsyncSync']]) {
     assert.deepEqual(w.revocations[0], [caught.details.key_id, 'out-write-failed']);
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F1: request identity (follow-up F001)
+
+test('requestSourceKey: request_id first, then client_request_id, then the full canonical event', async () => {
+  const { createHash } = await import('node:crypto');
+  const sha = text => createHash('sha256').update(text, 'utf8').digest('hex');
+  const byRequest = sha('kordrun-request-v1\nrequest:req-1');
+  const byClient = sha('kordrun-request-v1\nclient:cli-1');
+  assert.equal(hash.requestSourceKey({ request_id: 'req-1' }), byRequest);
+  assert.equal(hash.requestSourceKey({ request_id: 'req-1', client_request_id: 'cli-1' }), byRequest, 'request_id wins over client_request_id');
+  assert.equal(hash.requestSourceKey({ client_request_id: 'cli-1' }), byClient);
+  assert.equal(hash.requestSourceKey({ request_id: '', client_request_id: 'cli-1' }), byClient, 'an empty request_id is no identity');
+  assert.equal(hash.requestSourceKey({ request_id: 7, client_request_id: 'cli-1' }), byClient, 'a non-text request_id is no identity');
+  // The same request seen twice, with other collector event IDs, receive times, tokens or sessions, is one key.
+  const first = { request_id: 'req-1', event_id: 'e1', received_at: '2026-01-02T03:04:05Z', input_tokens: 1, session_id: 's1' };
+  const second = { request_id: 'req-1', event_id: 'e2', received_at: '2026-01-03T03:04:05Z', input_tokens: 99, session_id: 's2' };
+  assert.equal(hash.requestSourceKey(first), hash.requestSourceKey(second));
+  assert.notEqual(hash.requestSourceKey({ request_id: 'req-2' }), byRequest);
+  assert.notEqual(hash.requestSourceKey({ client_request_id: 'req-1' }), byRequest, 'the two namespaces do not collide');
+  // Without an identity the whole event is the observation: different events are different keys, key order does not matter.
+  const loose = { kind: 'api_request', session_id: 's1', timestamp: '2026-01-02T03:04:05Z', event_id: 'e1' };
+  assert.equal(hash.requestSourceKey(loose), hash.sha256Raw(hash.canonicalJson(loose)));
+  assert.equal(hash.requestSourceKey(loose), hash.requestSourceKey({ event_id: 'e1', timestamp: '2026-01-02T03:04:05Z', session_id: 's1', kind: 'api_request' }));
+  assert.notEqual(hash.requestSourceKey(loose), hash.requestSourceKey({ ...loose, event_id: 'e2' }));
+  assert.match(hash.requestSourceKey({}), /^[0-9a-f]{64}$/);
+});

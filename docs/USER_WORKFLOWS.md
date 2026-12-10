@@ -995,8 +995,10 @@ create task files in the checkout. The legacy `start-task` CLI refuses an opted-
 - Runtime commands sync automatically (bounded, an `audit_sync` field or one stderr line) and never fail because the
   service is down. `runtime sync <task-dir>` or `runtime sync --all` uploads now.
 - `runtime sync status` shows pending documents and requests, outbox batches, blocked files and rejections without
-  contacting the service. `runtime sync verify <task-dir>` compares hashes with the service (exit 1 when incomplete or
-  when a file is blocked).
+  contacting the service. `runtime sync verify <task-dir>` compares document hashes and observed request keys with the
+  service (exit 1 when incomplete, or when anything is pending, rejected or blocked). Its `capture_coverage` note states
+  that it does not prove Claude emitted, or the collector received, every event. Every file revision is journaled
+  locally before upload, so revisions saved during an outage upload in order.
 - `runtime report` writes into the store. `runtime summary <task-dir> [--write]` renders the one optional repository file,
   `<tasks.root>/<task-id>.md`; stage no other `<tasks.root>` path and make no audit-only commits.
 - `kordrun status` prints an `audit sync:` line only when a central settings file or a store layout exists.

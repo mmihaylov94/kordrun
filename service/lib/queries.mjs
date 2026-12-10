@@ -28,7 +28,7 @@ export async function listTasks(pool, schema, { projectId, slug = null }) {
   const q = quoteIdent(schema);
   return read(pool, async client => {
     const rows = (await client.query(`SELECT id, slug, workflow, branch, tasks_root, created_at FROM ${q}.tasks
-        WHERE project_id = $1 AND ($2::text IS NULL OR slug = $2) ORDER BY slug COLLATE "C" LIMIT 1000`, [projectId, slug])).rows;
+        WHERE project_id = $1 AND ($2::text IS NULL OR slug = $2) ORDER BY slug COLLATE "C", created_at, id LIMIT 1000`, [projectId, slug])).rows;
     return { tasks: rows.map(taskView) };
   });
 }
@@ -58,6 +58,22 @@ export async function taskRecords(pool, schema, { projectId, auditId, after, lim
     return { records: rows.map(row => ({ sequence: row.sequence, event_type: row.event_type, event: row.event, recorded_at: row.recorded_at,
       event_time: row.event_time, evidence: row.evidence ? { path: row.evidence_path, revision: row.evidence_revision, sha256: row.evidence.sha256 } : null })),
     next_after: rows.length === limit ? rows.at(-1).sequence : null };
+  });
+}
+
+/**
+ * GET …/tasks/{audit_id}/request-keys: the task's stored request source keys in byte order, paged by key.
+ * Returns {source_keys, next_after} (next_after is the last key when the page is full, otherwise null).
+ */
+export async function taskRequestKeys(pool, schema, { projectId, auditId, after = null, limit }) {
+  const q = quoteIdent(schema);
+  return read(pool, async client => {
+    const task = await taskFor(client, q, projectId, auditId);
+    const rows = (await client.query(`SELECT source_key FROM ${q}.requests WHERE task_id = $1 AND project_id = $2
+        AND ($3::text IS NULL OR source_key COLLATE "C" > $3::text COLLATE "C") ORDER BY source_key COLLATE "C" LIMIT $4`,
+    [task.id, projectId, after, limit])).rows;
+    const keys = rows.map(row => row.source_key);
+    return { source_keys: keys, next_after: keys.length === limit ? keys.at(-1) : null };
   });
 }
 

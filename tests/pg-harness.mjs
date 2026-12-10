@@ -354,6 +354,9 @@ export function writeRuntimeCentralFile(dir, { syncDir, credentialDir, serviceUr
 // ---------------------------------------------------------------------------------------------------------------------
 // Shared helpers of the end-to-end files: a central project (repository, runtime client settings, credential) and an async runtime.
 
+/** Environment that makes a runtime child believe it is `days` days in the past (negative) or future (see tests/fake-clock.mjs). */
+export const clockOffset = days => ({ NODE_OPTIONS: '--import ' + pathToFileURL(join(REPO_ROOT, 'tests', 'fake-clock.mjs')).href, KORDRUN_TEST_CLOCK_OFFSET_DAYS: String(days) });
+
 const RUNTIME_FILE = join(REPO_ROOT, 'tools', 'workflow', 'plugin-runtime.mjs');
 
 /** Runs the runtime CLI as a child process without blocking this process (the service answers from other children). */
@@ -395,8 +398,8 @@ export async function centralProject(t, ctx, service, fixtures, { projectId, nam
   const w = {
     p, dir, syncDir, centralFile, setUrl, token: credential, projectId, projectDir: join(syncDir, 'projects', projectId),
     rt: (args, options = {}) => runtimeAsync(p, args, { ...options, env: { ...env, ...(options.env ?? {}) } }),
-    async start(slug, extra = []) {
-      const run = await w.rt(['start', slug, '--prompt-file', p.prompt, ...extra]);
+    async start(slug, extra = [], options = {}) {
+      const run = await w.rt(['start', slug, '--prompt-file', p.prompt, ...extra], options);
       if (run.status !== 0) throw new Error('start failed: ' + run.out.slice(0, 500));
       const started = JSON.parse(run.stdout);
       w.taskPath = started.taskPath;

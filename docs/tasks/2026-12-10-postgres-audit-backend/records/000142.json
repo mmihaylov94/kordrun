@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 142,
+  "recorded_at": "2026-12-10T20:39:21.891Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "deliver",
+    "next_action": "Commit, push and wait for CI.",
+    "open_items": [
+      "Delivery commit",
+      "Push to PR #19 and hosted CI on the final head",
+      "PR description with the CI run link"
+    ],
+    "summary": "Closing review closed the finding set (agents/043; decisions/005). Final content 7265a936 (evidence/007); route passed (evidence/006). Audit-only commit with records 91-95 and the readiness evidence made."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B072",
+    "index": 3,
+    "count": 5,
+    "sha256": "236ec47aace3e9c7638eace34064a76f07f35277677c4cdde563fed01b82e91b"
+  }
+}

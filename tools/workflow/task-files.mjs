@@ -172,8 +172,13 @@ export function taskFileExists(root, taskPath, rel) {
  * are bound to auditRoot (writes fsync when durable); `lock(taskPath)` names the task write lock: <lockDir>/<name>.lock for a
  * central tree (labelled `<audit-store>/locks/<name>.lock`), otherwise today's location in the Git directory.
  */
-export function taskFiles({ repoRoot, auditRoot = repoRoot, central = false, lockDir = null, durable = false, project = null, store = null } = {}) {
+export function taskFiles({ repoRoot, auditRoot = repoRoot, central = false, lockDir = null, durable = false, project = null, store = null, onWrite = null } = {}) {
   const root = auditRoot;
+  // Central trees (F001 F2): onWrite(taskPath, rel) journals the revision after the write; failures never fail the write.
+  const observed = (taskPath, rel, result) => {
+    if (typeof onWrite === 'function') { try { onWrite(taskPath, rel); } catch { /* the sync scan journals the current bytes */ } }
+    return result;
+  };
   return Object.freeze({
     repoRoot, auditRoot, central, lockDir, durable, project, store,
     path: (taskPath, rel = '') => {
@@ -183,10 +188,10 @@ export function taskFiles({ repoRoot, auditRoot = repoRoot, central = false, loc
       return safe(root, relative);
     },
     read: (taskPath, rel, options) => readTaskFile(root, taskPath, rel, options),
-    write: (taskPath, rel, data, options) => writeTaskFile(root, taskPath, rel, data, { durable, ...options }),
-    create: (taskPath, rel, data) => createTaskFile(root, taskPath, rel, data, { durable }),
+    write: (taskPath, rel, data, options) => observed(taskPath, rel, writeTaskFile(root, taskPath, rel, data, { durable, ...options })),
+    create: (taskPath, rel, data) => observed(taskPath, rel, createTaskFile(root, taskPath, rel, data, { durable })),
     remove: (taskPath, rel) => removeTaskFile(root, taskPath, rel),
-    move: (taskPath, from, to) => moveTaskFile(root, taskPath, from, to, { durable }),
+    move: (taskPath, from, to) => observed(taskPath, to, moveTaskFile(root, taskPath, from, to, { durable })),
     mkdir: (taskPath, rel, options) => makeTaskDir(root, taskPath, rel, { durable, ...options }),
     list: (taskPath, rel) => listTaskDir(root, taskPath, rel),
     exists: (taskPath, rel) => taskFileExists(root, taskPath, rel),

@@ -45,10 +45,22 @@ const durableRoots = new Set();
 function registerTaskRoot(canonicalRoot) {
   if (!durableRoots.has(canonicalRoot) && auditTreeProject(canonicalRoot)) durableRoots.add(canonicalRoot);
 }
-function isDurable(path) {
-  if (!durableRoots.size) return false;
-  for (const root of durableRoots) if (path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)) return true;
-  return false;
+function durableRoot(path) {
+  if (!durableRoots.size) return null;
+  for (const root of durableRoots) if (path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)) return root;
+  return null;
+}
+const isDurable = path => durableRoot(path) !== null;
+// Central trees only (F001 F2): the offline audit sync journals every revision the recorder writes. The observer is set by
+// audit-sync.mjs; it is never called for repository roots, and its failures never fail the write (the sync scan catches up).
+let writeObserver = null;
+/** Set the central-tree write observer: fn(treeRoot, absolutePath) after a durable file lands at its final name. */
+export function setTaskWriteObserver(fn) { writeObserver = typeof fn === 'function' ? fn : null; }
+function observeWrite(path) {
+  if (!writeObserver) return;
+  const root = durableRoot(path);
+  if (root === null) return;
+  try { writeObserver(root, path); } catch { /* best effort; the sync scan journals the current bytes */ }
 }
 /** fsync a directory so a new or renamed entry survives a crash; skipped on Windows, where directories cannot be fsynced. */
 function syncDirectory(path) {
@@ -62,6 +74,7 @@ function writeNewFile(path, data, encoding = 'utf8') {
   const fd = openSync(path, 'wx');
   try { writeSync(fd, typeof data === 'string' ? Buffer.from(data, encoding ?? 'utf8') : data); fsyncSync(fd); } finally { closeSync(fd); }
   syncDirectory(dirname(path));
+  observeWrite(path);
 }
 /** mkdir; inside a central tree the new entry is flushed in its parent directory. */
 function makeDir(path) {
@@ -71,7 +84,7 @@ function makeDir(path) {
 /** rename; inside a central tree the parent directory is flushed afterwards. */
 function renameDurable(from, to) {
   renameSync(from, to);
-  if (isDurable(to)) syncDirectory(dirname(to));
+  if (isDurable(to)) { syncDirectory(dirname(to)); observeWrite(to); }
 }
 function keys(value, allowed, required = []) {
   if (!object(value) || Object.keys(value).some(key => !allowed.includes(key)) || required.some(key => !Object.hasOwn(value, key))) {

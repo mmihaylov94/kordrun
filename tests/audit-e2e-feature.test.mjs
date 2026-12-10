@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as fixtures from './runtime-fixtures.mjs';
-import { centralProject, setupPostgres } from './pg-harness.mjs';
+import { centralProject, clockOffset, setupPostgres } from './pg-harness.mjs';
 
 const pg = await setupPostgres();
 const skip = pg.skip ? pg.skip : false;
@@ -138,6 +138,32 @@ test('A to B to A produces three revisions and every one is retrievable', { skip
   assert.equal((await w.api('/tasks/' + auditId + '/documents/notes/aba.md?revision=4')).status, 404);
 });
 
+test('F2: revisions A, B and C written during an outage reach PostgreSQL in order after the service and the client restart', { skip, timeout: 300000 }, async () => {
+  const auditId = w.auditId();
+  await service.stop();
+  const texts = ['revision A\n', 'revision B\n', 'revision C\n'];
+  for (const text of texts) {
+    w.put('notes/outage-abc.md', text);
+    const offline = await w.rt(['sync', w.taskPath]);
+    assert.notEqual(offline.status, 0, 'the sync cannot reach the service: ' + offline.out.slice(0, 200));
+  }
+  assert.equal((await w.rt(['resume', w.taskPath])).status, 0, 'resume works offline');
+  service = await pg.serve();
+  w.setUrl(service.url);
+  other.setUrl(service.url);
+  assert.equal((await syncNow()).status, 0);
+  assert.equal((await syncNow()).status, 0);
+  const revisions = (await pg.query('SELECT r.revision, r.sha256_raw FROM ' + S() + '.document_revisions r JOIN ' + S() + '.documents d ON d.id = r.document_id WHERE d.task_id = $1 AND d.path = $2 ORDER BY r.revision', [auditId, 'notes/outage-abc.md'])).rows;
+  assert.deepEqual(revisions.map(row => [Number(row.revision), row.sha256_raw]), texts.map((text, index) => [index + 1, sha(Buffer.from(text))]), 'A, B and C in order');
+  for (const [index, text] of texts.entries()) {
+    const fetched = await w.api('/tasks/' + auditId + '/documents/notes/outage-abc.md?revision=' + (index + 1));
+    assert.equal(fetched.text, text);
+    assert.equal(fetched.headers.get('x-kordrun-sha256'), sha(Buffer.from(text)));
+  }
+  assert.equal((await w.api('/tasks/' + auditId + '/documents/notes/outage-abc.md?revision=4')).status, 404);
+  assert.equal(json((await w.rt(['sync', 'verify', w.taskPath])).stdout).status, 'complete');
+});
+
 test('telemetry: requests are uploaded once, with model and effort kept in separate columns and unknown tokens NULL', { skip, timeout: 240000 }, async () => {
   const day = new Date().toISOString().slice(0, 10);
   mkdirSync(join(w.projectDir, 'capture'), { recursive: true });
@@ -156,6 +182,31 @@ test('telemetry: requests are uploaded once, with model and effort kept in separ
   for (const column of ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'observed_model', 'observed_effort']) assert.equal(unknown[column], null, column + ' is NULL when unknown');
   assert.equal((await syncNow()).status, 0);
   assert.equal(await count('SELECT count(*)::int AS n FROM ' + S() + '.requests') - before, 2, 'a second sync sends no request again');
+});
+
+test('F3: verify covers requests: incomplete while a request is missing from the service, complete after the sync', { skip, timeout: 240000 }, async () => {
+  const auditId = w.auditId();
+  const day = new Date().toISOString().slice(0, 10);
+  appendFileSync(join(w.projectDir, 'capture', day + '.jsonl'), JSON.stringify({ kind: 'api_request', session_id: SESSION, timestamp: '2026-01-02T03:04:07Z', request_id: 'e2e-verify-1', input_tokens: 3 }) + '\n');
+  const before = await w.rt(['sync', 'verify', w.taskPath]);
+  assert.equal(before.status, 1, before.out.slice(0, 400));
+  const missing = json(before.stdout);
+  assert.equal(missing.status, 'incomplete');
+  const countOf = value => { assert.equal(typeof value, 'number', 'requests counts are numbers'); return value; };
+  assert.equal(countOf(missing.requests.missing), 1);
+  assert.ok(missing.capture_coverage, 'the capture coverage note is present');
+  assert.equal((await syncNow()).status, 0);
+  const done = await w.rt(['sync', 'verify', w.taskPath]);
+  assert.equal(done.status, 0, done.out.slice(0, 400));
+  const complete = json(done.stdout);
+  assert.equal(complete.status, 'complete');
+  assert.equal(countOf(complete.requests.missing), 0);
+  assert.equal(countOf(complete.requests.stored), countOf(complete.requests.local));
+  const key = createHash('sha256').update('kordrun-request-v1\nrequest:e2e-verify-1', 'utf8').digest('hex');
+  const keys = await w.api('/tasks/' + auditId + '/request-keys');
+  assert.equal(keys.status, 200);
+  assert.ok(keys.body.source_keys.includes(key), 'the service lists the request key');
+  assert.equal(await count('SELECT count(*)::int AS n FROM ' + S() + '.requests WHERE source_key = $1', [key]), 1);
 });
 
 test('/kordrun:follow-up, the test, commit and ci skills: follow-up rounds, outcomes, report, summary and delivery context', { skip, timeout: 360000 }, async () => {
@@ -179,13 +230,13 @@ test('/kordrun:follow-up, the test, commit and ci skills: follow-up rounds, outc
   assert.ok(existsSync(join(w.p.root, ...json(summary.stdout).path.split('/'))));
   const delivery = await w.rt(['delivery-context', w.taskPath]);
   assert.ok([0, 1, 3].includes(delivery.status), delivery.out.slice(0, 300));
-  assert.equal((await syncNow()).status, 0);
+  { const run = await syncNow(); assert.equal(run.status, 0, run.out.slice(0, 800)); }
   const sync = json((await w.rt(['sync', 'status'])).stdout).tasks.find(task => task.task === w.taskPath);
   assert.deepEqual([sync.pending_documents, sync.pending_requests, sync.outbox_batches], [[], 0, 0]);
 });
 
 test('complete retrieval: every local document and record is in the store, byte for byte, with no duplicates', { skip, timeout: 300000 }, async () => {
-  assert.equal((await syncNow()).status, 0);
+  { const run = await syncNow(); assert.equal(run.status, 0, run.out.slice(0, 800)); }
   const auditId = w.auditId();
   const local = walk(w.tree).filter(path => !isTransient(path));
   const index = (await w.api('/tasks/' + auditId)).body;
@@ -238,4 +289,30 @@ test('other projects stay invisible: project Z\'s credential cannot read project
   assert.equal(foreign.status, 404);
   const mismatch = await w.api('/tasks/' + auditId, { token: other.token, project: 'rt-demo' });
   assert.equal(mismatch.status, 403);
+});
+
+test('F4: two tasks with the same slug on different dates both start and sync through the runtime and are retrievable by audit ID', { skip, timeout: 300000 }, async t => {
+  const same = await centralProject(owner, pg, service, fixtures, { projectId: 'rt-slug', name: 'Slug project' });
+  const first = await same.start('e2e-same-slug', ['--workflow', 'feature'], { env: clockOffset(-2) });
+  const firstPath = same.taskPath, firstId = same.taskId;
+  assert.equal((await same.rt(['sync', firstPath])).status, 0);
+  const firstAudit = same.auditId();
+  const second = await same.start('e2e-same-slug', ['--workflow', 'feature']);
+  const secondId = same.taskId;
+  assert.notEqual(secondId, firstId, 'the dates differ, so the task IDs differ: ' + firstId + ' ' + secondId);
+  assert.ok(firstId.endsWith('-e2e-same-slug') && secondId.endsWith('-e2e-same-slug'));
+  assert.equal((await same.rt(['sync', same.taskPath])).status, 0);
+  const secondAudit = same.auditId();
+  assert.notEqual(firstAudit, secondAudit);
+  for (const [audit, id] of [[firstAudit, firstId], [secondAudit, secondId]]) {
+    const task = await same.api('/tasks/' + audit);
+    assert.equal(task.status, 200, id);
+    const documents = await same.api('/tasks/' + audit + '/documents');
+    assert.ok(documents.body.documents.some(doc => doc.path.endsWith('task.json')), id + ' has its task.json');
+  }
+  const lookup = await same.api('/tasks?slug=e2e-same-slug');
+  assert.equal(lookup.status, 200);
+  assert.deepEqual(lookup.body.tasks.map(task => task.audit_id), [firstAudit, secondAudit], 'a slug lookup returns both, oldest first');
+  assert.equal(json((await same.rt(['sync', 'verify', same.taskPath])).stdout).status, 'complete');
+  assert.ok(first.audit && second.audit);
 });

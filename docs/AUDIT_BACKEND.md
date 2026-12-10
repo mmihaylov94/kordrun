@@ -49,6 +49,9 @@ central settings live in a separate file (below).
 - Triggers make every data table append-only (UPDATE, DELETE and TRUNCATE raise `P0001`), **for the migrator too**.
   `schema_migrations`, which only the migrator writes, has no such trigger.
   Corrections are new rows or revisions.
+- Migration `0001` was edited in place before release (it dropped the unique slug per project and the slug-conflict
+  rule). A throwaway database or schema migrated with the earlier template must be recreated; `migrate` reports
+  `migration-changed` for it. The pilot database was never migrated.
 - The migration lock key is derived from the schema name, so migrations into different schemas do not block each other.
 - `migrate --status` is read-only and prints `role_checks`, each `pass` or `fail` with a label only:
   `server-version`, `connection-encrypted`, `migrator-create-database`, `app-role-exists`, `app-not-superuser`,
@@ -158,8 +161,9 @@ document; stderr carries JSON-line logs. `--schema <name>` is accepted by every 
   `kordrun-audit-credential`), under the password-file rules. Put or copy the issued file there with mode 0600.
 - `serve [--listen-host <h>] [--listen-port <n>]` runs in the foreground as the app role and prints one `listening` line.
   Routes: `GET /v1/health` and, under `/v1/projects/{project}/`, `tasks` (GET, POST), `batches` (POST),
-  `tasks/{audit_id}` (resume index), `.../records`, `.../documents`, `.../documents/{path}`, `.../report` and
-  `.../export`. A credential works for its own project only (403 for another project, 404 for another project's task).
+  `tasks/{audit_id}` (resume index), `.../records`, `.../documents`, `.../documents/{path}`, `.../report`,
+  `.../export` and `.../request-keys` (the task's stored request keys in byte order, paged with
+  `?after=<key>&limit=<1..10000>`, answering `source_keys` and `next_after`). A credential works for its own project only (403 for another project, 404 for another project's task).
 - **Bind and TLS policy:** a loopback listen address may run without TLS. A non-loopback address requires both
   `tls_cert_file` and `tls_key_file` (`tls-required`); one without the other is `tls-incomplete`. Clients use
   `service_url` and, for a private CA, `ca_file`. WSL2 networking (guidance, **untested**): a service bound to a loopback
@@ -187,21 +191,60 @@ explicit `runtime sync` allows about 5 s and 120 s. The legacy `start-task` CLI 
 - `runtime sync <task-dir>` uploads one task now; `runtime sync --all` all tasks of the project.
 - `runtime sync status` (no network) lists, per task, pending documents and requests, outbox batches, blocked files, the
   last success, the last error code and any rejection.
-- `runtime sync verify <task-dir>` compares local document hashes with the service's index. Exit 0 complete, 1 missing,
-  mismatched or blocked content, 3 service unavailable.
+- `runtime sync verify <task-dir>` compares local document hashes with the service's index, and the request keys this
+  machine observed for the task with the keys the service stores (`GET .../request-keys`). Exit 0 complete; 1 incomplete
+  (a document missing or different, a request key missing, or anything pending, rejected or blocked); 3 service
+  unavailable (including a service without the request-keys route, reason `request-keys-unsupported`). Besides `missing`, `mismatched` and `blocked`, its output has `requests` (`local`, `stored`, `missing`
+  counts), `pending` (counts of `documents`, `revisions`, `requests`, `outbox`, `rejected`, `blocked`) and
+  `capture_coverage`, a fixed note: verify compares only events this machine observed; it does not prove that Claude
+  emitted, or the collector received, every event.
 - `runtime summary <task-dir> [--write]` renders (or writes) the one-file summary. Records are authoritative.
 - `kordrun status` prints an `audit sync:` line (store present or not yet created, service configured or not), with pending
   counts and the last upload, only when a central settings file or a store layout exists; otherwise its output is unchanged.
 
 Behavior to know:
 
-- A document is pending when its current content hash differs from the latest acknowledged hash for that path, so an
-  A to B to A change creates a third revision. Requests (telemetry rows from bound sessions) are pending until acknowledged.
+- **Revision journal.** Every revision of a task file the runtime writes is kept locally, fsynced, in
+  `<sync_dir>/projects/<project id>/sync/<task id>/journal/` before any upload or backoff, so revisions saved during an
+  outage are not lost. Files that agents write directly are journaled at the start of each sync when their bytes differ
+  from the latest journaled or acknowledged revision; a record's cited evidence file is journaled before the record.
+  A batch is the longest prefix of the open journal entries in journal order, ending at the first path already in the
+  batch or at a size limit, so a later entry never overtakes an earlier one and each batch holds at most one revision
+  per path (a later revision of the same path goes in a later batch). The service appends each as a revision, so an
+  A to B to A change creates three. A journal entry is removed after its acknowledgement is recorded. A document is
+  pending while a journaled revision is unacknowledged or its current bytes are neither journaled nor acknowledged.
+  - **Growth:** the journal keeps one full copy of every revision until it is acknowledged, so it grows during a long
+    outage. Leftover temporary files in the journal are removed by the scan.
+  - **Journal lock:** writing an entry takes a short per-task lock, `sync/<task id>/journal.lock`. A lock whose owner is
+    proven dead in the same process space is taken over, and so is any lock older than 30 s, whatever process or boot
+    left it. Every wait on the lock gives up after about 5 s and the write is skipped. A sync scan stops at the first busy
+    lock and the sync reports `journal_busy: true`; if nothing else is left to send it reports `status: pending` with
+    `reason: journal-busy`. The next scan journals the file.
+  - **Set-aside entries:** only a journal entry that fails to parse or fails the consistency check is moved to
+    `sync/<task id>/set-aside/`; the file's current bytes are journaled again by the next scan, and the count appears as
+    `journal_set_aside` in the status, sync and verify output. A temporary read error leaves the entry in place; if it is
+    first in line, the sync reports `status: pending` with `reason: journal-read-failed` and retries later.
+- **Request identity.** A request's key is derived from its `request_id`, otherwise its `client_request_id`, otherwise
+  the whole event (a distinct observation). The same request seen again with a different collector event ID or
+  recording time therefore keeps one row, and its tokens are counted once. The service refuses a request that carries
+  `request_id` or `client_request_id` but whose key does not match, with HTTP 422 `request-key-mismatch`. Requests
+  (telemetry rows from bound sessions) are pending until acknowledged.
 - Each upload is a batch (at most 200 documents, 5000 requests, and a body of about 24 MiB) written to an outbox first and
-  resent verbatim after a crash; the service replays the stored result. A permanent 4xx moves the batch to `rejected/` and
-  stops automatic sync for the task until an explicit `runtime sync`.
+  resent verbatim after a crash; the service replays the stored result.
+- **Rejection of content (409 or 422).** The refused batch, with its revision bytes, moves to
+  `sync/<task id>/rejected/` and its journal entries are released. Automatic sync pauses for that task (it does not
+  upload), but it keeps scanning: the refused path and hash pairs count as already known, so the bad bytes are not
+  journaled again, while files that agents write directly still are. Repair the file, then run `runtime sync <task-dir>`
+  explicitly: the pause is cleared and the scan runs without those pairs, so a repaired file is journaled and uploaded in
+  a fresh batch, while an unchanged bad file is sent again and refused again.
+- **Other permanent refusals (for example 401, 403, 404, 405 or 413).** The batch stays in the outbox with its journal
+  entries, and automatic sync pauses with the error code. Status and sync output show `rejected` with
+  `retained: true`, and `sync verify` stays incomplete. After the cause is fixed (for example the credential), an
+  explicit `runtime sync <task-dir>` sends the same batch again.
 - **Evidence files changed after they were recorded** but before their first upload are rejected permanently (HTTP 422).
-  The batch stays in `sync/<task>/rejected/` for manual repair; do not edit recorded evidence.
+  Recover as above; do not edit recorded evidence.
+- Tasks are identified by audit ID. Slugs may repeat across tasks of a project (the runtime keeps one store folder per
+  task ID); an audit ID registered with a different slug or workflow is refused with 409 `audit-id-conflict`.
 - A task's identity (audit ID, slug, workflow, branch, tasks root, creation time) comes from the `task` header of the
   batch. The `task_json` column is filled from the batch's `task.json` document, parsed as a JSON object, only when the
   task row is created; it stays empty if that document is absent, not valid JSON or not an object, and a later batch

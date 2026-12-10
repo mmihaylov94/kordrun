@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sha256Raw, sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
+import { requestSourceKey, sha256Raw, sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
 import { fetchRetrySocket, setupPostgres } from './pg-harness.mjs';
 
 const pg = await setupPostgres();
@@ -166,19 +166,34 @@ test('unknown routes and wrong methods are refused', { skip }, async () => {
 // ---------------------------------------------------------------------------------------------------------------------
 // Registration
 
-test('startup registration is idempotent, detects slug and audit-id conflicts and validates the body', { skip }, async () => {
+test('startup registration is idempotent, allows a reused slug, detects audit-id conflicts and validates the body', { skip }, async () => {
   const task = taskOf('register-me');
   const body = { ...task, machine_id: MACHINE };
   const created = ok(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body }), 201);
   assert.equal(created.status, 'created');
   assert.equal(created.task.audit_id, task.audit_id);
   assert.equal(ok(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body })).status, 'existing');
-  refused(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: { ...taskOf('register-me'), machine_id: MACHINE } }), 409, 'slug-conflict');
+  // F4: the same slug under another audit ID (a task started on another date) is a second task, not a conflict.
+  const later = { ...taskOf('register-me'), created_at: '2026-01-03T03:04:05Z' };
+  const second = ok(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: { ...later, machine_id: MACHINE } }), 201);
+  assert.equal(second.status, 'created');
+  assert.notEqual(second.task.audit_id, task.audit_id);
+  // The same audit ID with another slug or workflow is still refused.
+  refused(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: { ...body, slug: 'other-slug' } }), 409, 'audit-id-conflict');
+  refused(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: { ...body, workflow: 'bug' } }), 409, 'audit-id-conflict');
+  // A slug lookup returns every task with the slug, oldest first, and each is retrievable by its audit ID.
   const found = ok(await http('GET', '/v1/projects/proj-a/tasks?slug=register-me', { token: creds.a.token }));
-  assert.equal(found.tasks.length, 1);
-  assert.equal(found.tasks[0].audit_id, task.audit_id);
+  assert.deepEqual(found.tasks.map(item => item.audit_id), [task.audit_id, later.audit_id]);
+  for (const item of [task, later]) assert.equal((await http('GET', '/v1/projects/proj-a/tasks/' + item.audit_id, { token: creds.a.token })).status, 200);
+  // Equal creation times are ordered by audit ID.
+  const tiedA = taskOf('tied-slug'), tiedB = taskOf('tied-slug');
+  for (const item of [tiedA, tiedB]) ok(await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: { ...item, machine_id: MACHINE } }), 201);
+  assert.deepEqual(ok(await http('GET', '/v1/projects/proj-a/tasks?slug=tied-slug', { token: creds.a.token })).tasks.map(item => item.audit_id), [tiedA.audit_id, tiedB.audit_id].sort());
+  // A batch for a reused slug is accepted and stored under its own audit ID.
+  const third = { ...taskOf('register-me'), created_at: '2026-01-04T03:04:05Z' };
+  ok(await post('proj-a', creds.a.token, batchOf(third, [doc('prompts/001.md', 'third\n')])));
+  assert.equal(ok(await http('GET', '/v1/projects/proj-a/tasks?slug=register-me', { token: creds.a.token })).tasks.length, 3);
   assert.equal(ok(await http('GET', '/v1/projects/proj-b/tasks?slug=register-me', { token: creds.b.token })).tasks.length, 0, 'slugs are per project');
-  // The same slug is free in another project.
   ok(await http('POST', '/v1/projects/proj-b/tasks', { token: creds.b.token, body: { ...taskOf('register-me'), machine_id: MACHINE } }), 201);
   for (const bad of [{ ...body, audit_id: 'x' }, { ...body, workflow: 'other' }, { ...body, slug: 'Bad Slug' }, { ...body, extra: 1 }, []]) {
     const response = await http('POST', '/v1/projects/proj-a/tasks', { token: creds.a.token, body: bad });
@@ -416,4 +431,84 @@ test('both TLS modes work against a TLS cluster (cluster mode only)', { skip: sk
     writeFileSync(noCa, JSON.stringify({ schema_version: 1, database: { ...tls.database, ca_file: undefined } }));
     assert.notEqual(tls.cli(['migrate', '--status'], { env: { KORDRUN_AUDIT_CENTRAL_FILE: noCa } }).status, 0);
   } finally { await tls.teardown(); }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F1: request identity across uploads; F3: the request-keys route (follow-up F001)
+
+const sumTokens = async (taskId, column) => Number((await pg.query('SELECT coalesce(sum(r.' + column + '), 0) AS n FROM ' + pg.schema + '.requests r WHERE r.task_id = $1', [taskId])).rows[0].n);
+const requestOf = (raw, extra = {}) => ({ source_key: requestSourceKey(raw), session_id: 's1', event_time: '2026-01-02T03:04:05Z', input_tokens: 10, output_tokens: 5, raw, ...extra });
+
+test('F1: one request seen in two uploads with other event IDs and receive times is one row and its tokens count once', { skip }, async () => {
+  const task = taskOf('request-identity');
+  const first = requestOf({ kind: 'api_request', request_id: 'req-A', event_id: 'e1', received_at: '2026-01-02T03:04:05Z' });
+  const again = requestOf({ kind: 'api_request', request_id: 'req-A', event_id: 'e2', received_at: '2026-02-02T03:04:05Z' });
+  assert.equal(first.source_key, again.source_key, 'the key is the request identity, not the event');
+  assert.deepEqual([ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/r.md', '1\n')], [first]))).requests.inserted], [1]);
+  const second = ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/r.md', '2\n')], [again])));
+  assert.deepEqual([second.requests.inserted, second.requests.existing], [0, 1], 'the second upload finds the stored request');
+  assert.equal(await count('requests', 'WHERE task_id = $1', [task.audit_id]), 1);
+  assert.equal(await sumTokens(task.audit_id, 'input_tokens'), 10, 'tokens are counted once');
+  // client_request_id is the second identity; request_id wins when both are present.
+  const byClient = requestOf({ kind: 'api_request', client_request_id: 'cli-A', event_id: 'e3' });
+  const byClientAgain = requestOf({ kind: 'api_request', client_request_id: 'cli-A', event_id: 'e4', received_at: 'later' });
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/r.md', '3\n')], [byClient])));
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/r.md', '4\n')], [byClientAgain])));
+  const both = requestOf({ kind: 'api_request', request_id: 'req-A', client_request_id: 'cli-other', event_id: 'e5' });
+  assert.equal(both.source_key, first.source_key, 'request_id wins');
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/r.md', '5\n')], [both])));
+  assert.equal(await count('requests', 'WHERE task_id = $1', [task.audit_id]), 2, 'one row per request_id and one per client_request_id');
+  assert.equal(await sumTokens(task.audit_id, 'input_tokens'), 20);
+});
+
+test('F1: requests with neither identity stay distinct observations', { skip }, async () => {
+  const task = taskOf('request-no-identity');
+  const one = requestOf({ kind: 'api_request', event_id: 'n1', timestamp: '2026-01-02T03:04:05Z' });
+  const two = requestOf({ kind: 'api_request', event_id: 'n2', timestamp: '2026-01-02T03:04:05Z' });
+  assert.notEqual(one.source_key, two.source_key);
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/n.md', '1\n')], [one, two])));
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/n.md', '2\n')], [one])));
+  assert.equal(await count('requests', 'WHERE task_id = $1', [task.audit_id]), 2, 'the same observation is not duplicated, different ones are kept');
+  assert.equal(await sumTokens(task.audit_id, 'input_tokens'), 20);
+});
+
+test('F1: a request row whose source_key is not the key of its request_id or client_request_id is 422 request-key-mismatch', { skip }, async () => {
+  const task = taskOf('request-mismatch');
+  const before = await count('requests');
+  for (const raw of [{ kind: 'api_request', request_id: 'req-M' }, { kind: 'api_request', client_request_id: 'cli-M' }]) {
+    refused(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/m.md', 'x\n')], [{ ...requestOf(raw), source_key: hex64() }])), 422, 'request-key-mismatch');
+    refused(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/m.md', 'x\n')], [{ ...requestOf(raw), source_key: requestSourceKey({ ...raw, request_id: 'other', client_request_id: 'other' }) }])), 422, 'request-key-mismatch');
+  }
+  assert.equal(await count('requests'), before, 'a refused batch stores nothing');
+  assert.equal(await count('documents', 'WHERE task_id = $1', [task.audit_id]), 0);
+  // The correct key is accepted.
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/m.md', 'x\n')], [requestOf({ kind: 'api_request', request_id: 'req-M' })])));
+});
+
+test('F3: the request-keys route lists the stored keys in order, pages, validates its query and keeps project boundaries', { skip }, async () => {
+  const task = taskOf('request-keys');
+  const rows = ['k1', 'k2', 'k3'].map(id => requestOf({ kind: 'api_request', request_id: 'rk-' + id }));
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc('notes/k.md', 'x\n')], rows)));
+  const route = '/v1/projects/proj-a/tasks/' + task.audit_id + '/request-keys';
+  const sorted = rows.map(row => row.source_key).sort();
+  const all = ok(await http('GET', route, { token: creds.a.token }));
+  assert.deepEqual(all, { source_keys: sorted, next_after: null });
+  const page1 = ok(await http('GET', route + '?limit=2', { token: creds.a.token }));
+  assert.deepEqual(page1.source_keys, sorted.slice(0, 2));
+  assert.equal(page1.next_after, sorted[1]);
+  const page2 = ok(await http('GET', route + '?limit=2&after=' + page1.next_after, { token: creds.a.token }));
+  assert.deepEqual(page2.source_keys, sorted.slice(2));
+  assert.equal(page2.next_after, null);
+  assert.deepEqual(ok(await http('GET', route + '?limit=10000', { token: creds.a.token })).source_keys, sorted);
+  for (const bad of ['?limit=0', '?limit=10001', '?limit=abc', '?after=zz', '?after=' + 'A'.repeat(64)]) assert.equal((await http('GET', route + bad, { token: creds.a.token })).status, 400, bad);
+  assert.equal((await http('GET', route)).status, 401);
+  // Another project's credential: 403 on this project's URL, 404 for this task's ID under its own project.
+  refused(await http('GET', route, { token: creds.b.token }), 403, 'project-mismatch');
+  assert.equal((await http('GET', '/v1/projects/proj-b/tasks/' + task.audit_id + '/request-keys', { token: creds.b.token })).status, 404);
+  assert.equal((await http('GET', '/v1/projects/proj-a/tasks/' + randomUUID() + '/request-keys', { token: creds.a.token })).status, 404);
+  assert.equal((await http('POST', route, { token: creds.a.token, body: {} })).status, 405);
+  // The keys belong to the task: another task of the project has none.
+  const empty = taskOf('request-keys-empty');
+  ok(await post('proj-a', creds.a.token, batchOf(empty, [doc('notes/e.md', 'x\n')])));
+  assert.deepEqual(ok(await http('GET', '/v1/projects/proj-a/tasks/' + empty.audit_id + '/request-keys', { token: creds.a.token })).source_keys, []);
 });

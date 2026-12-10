@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 135,
+  "recorded_at": "2026-12-10T15:43:04.542Z",
+  "event": {
+    "type": "progress",
+    "phase": "verify",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "command",
+      "action": "start",
+      "ref": "f001-route-3",
+      "expected_minutes": 20,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "F001 scoped route at the final snapshot"
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B070",
+    "index": 3,
+    "count": 4,
+    "sha256": "310efeadda83ed4d76b60d88a2b77b5126fb10bf5c94740368540b6bf180c749"
+  }
+}

@@ -224,3 +224,13 @@ test('the audit tables carry the plan columns: no search column, and separate co
   const nullable = (await pg.query("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'requests' AND column_name = ANY($2)", [pg.schema, ['input_tokens', 'output_tokens', 'observed_model']])).rows;
   for (const row of nullable) assert.equal(row.is_nullable, 'YES', row.column_name + ' is NULL when unknown');
 });
+
+test('F4: a task slug is not unique; the audit ID is the identity, and slug lookups use a plain index', { skip }, async () => {
+  const unique = (await pg.query(`SELECT c.conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname = $1 AND t.relname = 'tasks' AND c.contype IN ('u', 'p')`, [pg.schema])).rows;
+  for (const row of unique) assert.ok(!/slug/.test(row.def), 'no unique or primary key constraint involves the slug: ' + row.conname + ' ' + row.def);
+  const uniqueIndexes = (await pg.query(`SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'tasks' AND indexdef ILIKE 'CREATE UNIQUE%'`, [pg.schema])).rows;
+  for (const row of uniqueIndexes) assert.ok(!/slug/.test(row.indexdef), 'no unique index involves the slug: ' + row.indexdef);
+  const lookup = (await pg.query(`SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'tasks' AND indexdef ILIKE '%slug%'`, [pg.schema])).rows;
+  assert.ok(lookup.length >= 1 && lookup.every(row => !/UNIQUE/i.test(row.indexdef)), 'a non-unique slug index serves the lookups');
+});

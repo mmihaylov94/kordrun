@@ -1513,7 +1513,7 @@ async function auditSyncSection(env) {
   if (!sync.syncSectionWanted({ env })) return null;
   const { resolveAuditCentral } = await import('../workflow/audit-central-config.mjs');
   let central;
-  try { central = resolveAuditCentral({ env }); } catch { return { state: 'settings-invalid', service_configured: null, layout: null, tasks: null, pending_tasks: null, pending_documents: null, pending_requests: null, outbox_batches: null, blocked: null, rejected: null, last_success_at: null, last_error: null }; }
+  try { central = resolveAuditCentral({ env }); } catch { return { state: 'settings-invalid', service_configured: null, layout: null, tasks: null, pending_tasks: null, pending_documents: null, pending_revisions: null, pending_requests: null, outbox_batches: null, blocked: null, rejected: null, last_success_at: null, last_error: null }; }
   const status = sync.syncStatus({ syncDir: central.sync_dir.value, env });
   return { state: status.layout ? 'store' : 'no-store', service_configured: Boolean(central.service_url.value), layout: status.layout, ...status.totals,
     last_success_at: status.last_success_at, last_error: status.last_error };

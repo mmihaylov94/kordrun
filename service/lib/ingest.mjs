@@ -3,6 +3,20 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError } from './errors.mjs';
 import { advisoryXactLock, quoteIdent, transaction } from './db.mjs';
+import { requestIdentity, requestSourceKey } from '../../tools/workflow/audit-hash.mjs';
+
+/**
+ * Request identity check: a request whose raw event carries a text request_id or client_request_id must use
+ * source_key = requestSourceKey(raw), so the same Claude request uploaded twice maps to one row. Requests without
+ * either identifier are distinct observations and keep the client's key. Throws 422 request-key-mismatch.
+ */
+export function checkRequestKeys(requests) {
+  requests.forEach((request, index) => {
+    if (request.raw && requestIdentity(request.raw) !== null && request.source_key !== requestSourceKey(request.raw)) {
+      throw new HttpError(422, 'request-key-mismatch', 'A request source_key does not match its request identity.', { index });
+    }
+  });
+}
 
 const json = value => (value === null || value === undefined ? null : JSON.stringify(value));
 const sameTime = (a, b) => (a === null || a === undefined ? null : Date.parse(a)) === (b === null || b === undefined ? null : Date.parse(b));
@@ -23,11 +37,10 @@ async function ensureMachine(client, q, machineId) {
 }
 
 /**
- * Find or create the task inside a locked transaction. Returns {row, created}. 409 slug-conflict when the slug is used
- * by another audit ID in the project; 409 audit-id-conflict when the audit ID exists with a different slug or workflow.
+ * Find or create the task inside a transaction that holds the audit-ID lock. Returns {row, created}. Slugs may repeat
+ * across tasks; 409 audit-id-conflict when the audit ID exists with a different slug or workflow.
  */
 async function ensureTask(client, q, { projectId, task, machineId, batchId = null, taskJson = null, strict }) {
-  await advisoryXactLock(client, 'kordrun-slug:' + projectId + ':' + task.slug);
   const existing = await findTask(client, q, projectId, task.audit_id);
   if (existing) {
     if (strict ? !identical(existing, task) : existing.slug !== task.slug || existing.workflow !== task.workflow) {
@@ -35,8 +48,6 @@ async function ensureTask(client, q, { projectId, task, machineId, batchId = nul
     }
     return { row: existing, created: false };
   }
-  const bySlug = (await client.query(`SELECT id FROM ${q}.tasks WHERE project_id = $1 AND slug = $2`, [projectId, task.slug])).rows[0];
-  if (bySlug) throw new HttpError(409, 'slug-conflict', 'The slug is registered for another task in this project.');
   await ensureMachine(client, q, machineId);
   const row = (await client.query(`INSERT INTO ${q}.tasks (id, project_id, slug, workflow, branch, tasks_root, created_at, origin_machine_id, task_json, batch_id)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, project_id, slug, workflow, branch, tasks_root, created_at`,
@@ -47,7 +58,7 @@ async function ensureTask(client, q, { projectId, task, machineId, batchId = nul
 export const taskView = row => ({ audit_id: row.id, slug: row.slug, workflow: row.workflow, branch: row.branch ?? null,
   tasks_root: row.tasks_root, created_at: row.created_at ?? null });
 
-/** POST /v1/projects/{p}/tasks: 201 created, 200 identical, 409 slug-conflict or audit-id-conflict, 404 another project's ID. */
+/** POST /v1/projects/{p}/tasks: 201 created, 200 identical, 409 audit-id-conflict, 404 another project's ID. */
 export async function registerTask(pool, schema, { projectId, task, machineId }) {
   const q = quoteIdent(schema);
   return transaction(pool, async client => {
@@ -111,6 +122,7 @@ export async function ingestBatch(pool, schema, { projectId, credentialId, batch
       if (prior.request_sha256 !== rawSha256) throw new HttpError(409, 'idempotency-conflict', 'The idempotency key was used with a different body.');
       return { status: 200, body: { ...prior.result, status: 'replayed' } };
     }
+    checkRequestKeys(batch.requests);
     await advisoryXactLock(client, 'kordrun-task:' + batch.task.audit_id);
     const batchId = randomUUID();
     await ensureMachine(client, q, batch.machineId);

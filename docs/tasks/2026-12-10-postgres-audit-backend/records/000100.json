@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "sequence": 100,
+  "recorded_at": "2026-12-10T14:16:01.093Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D030",
+    "worker_id": "W-impl-runtime",
+    "mode": "resume",
+    "role": "kordrun:implementer",
+    "runtime_id": "a11c4649bd42adf78",
+    "profile": null,
+    "phase": "implement",
+    "group": "F001-G1",
+    "dependencies": [],
+    "ownership": [
+      "tools/workflow/audit-hash.mjs",
+      "tools/workflow/audit-sync.mjs",
+      "tools/workflow/task-files.mjs",
+      "tools/workflow/plugin-runtime.mjs",
+      "tools/workflow/task-record.mjs",
+      "tools/cli/**"
+    ],
+    "snapshot": null,
+    "prompt_path": "follow-ups/F001/agents/030-impl-runtime-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/030-impl-runtime-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "3f2e5a37f2e52f0df056fcfb7bd83293f0d8ef24e7b41f7bad274b6206881db9"
+  },
+  "batch": {
+    "id": "B058",
+    "index": 5,
+    "count": 7,
+    "sha256": "61dc46a4465f0028e7df7c5ca77cb6f8c2747794ddabc8821beae9905c507d4e"
+  }
+}

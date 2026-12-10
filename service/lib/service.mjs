@@ -8,8 +8,8 @@ import { quoteIdent, transaction } from './db.mjs';
 import { checkDrift } from './migrate.mjs';
 import { compareSecret, parseAuthorization } from './token.mjs';
 import { ingestBatch, registerTask } from './ingest.mjs';
-import { documentContent, listTasks, resumeIndex, taskDocuments, taskExport, taskRecords, taskReport } from './queries.mjs';
-import { bodySha256, documentPathOK, LIMITS, PROJECT_KEY, recordsPage, validateBatch, validateRegistration } from './validate.mjs';
+import { documentContent, listTasks, resumeIndex, taskDocuments, taskExport, taskRecords, taskReport, taskRequestKeys } from './queries.mjs';
+import { bodySha256, documentPathOK, LIMITS, PROJECT_KEY, recordsPage, requestKeysPage, validateBatch, validateRegistration } from './validate.mjs';
 import { isLoopbackHost } from './pg-config.mjs';
 
 export const SERVICE_VERSION = '0.1.0-dev.0';
@@ -111,7 +111,7 @@ export function matchRoute(pathname) {
   const auditId = tail[1];
   if (tail.length === 2) return { template: '/v1/projects/{p}/tasks/{audit_id}', project, auditId };
   const leaf = tail[2];
-  if (tail.length === 3 && ['records', 'documents', 'report', 'export'].includes(leaf)) return { template: '/v1/projects/{p}/tasks/{audit_id}/' + leaf, project, auditId };
+  if (tail.length === 3 && ['records', 'documents', 'report', 'export', 'request-keys'].includes(leaf)) return { template: '/v1/projects/{p}/tasks/{audit_id}/' + leaf, project, auditId };
   if (leaf === 'documents' && tail.length > 3) return { template: '/v1/projects/{p}/tasks/{audit_id}/documents/{path}', project, auditId, pathSegments: tail.slice(3) };
   return null;
 }
@@ -120,7 +120,7 @@ const METHODS = {
   '/v1/health': 'GET', '/v1/projects/{p}/tasks': ['GET', 'POST'], '/v1/projects/{p}/batches': 'POST',
   '/v1/projects/{p}/tasks/{audit_id}': 'GET', '/v1/projects/{p}/tasks/{audit_id}/records': 'GET',
   '/v1/projects/{p}/tasks/{audit_id}/documents': 'GET', '/v1/projects/{p}/tasks/{audit_id}/report': 'GET',
-  '/v1/projects/{p}/tasks/{audit_id}/export': 'GET', '/v1/projects/{p}/tasks/{audit_id}/documents/{path}': 'GET',
+  '/v1/projects/{p}/tasks/{audit_id}/export': 'GET', '/v1/projects/{p}/tasks/{audit_id}/request-keys': 'GET', '/v1/projects/{p}/tasks/{audit_id}/documents/{path}': 'GET',
 };
 
 /** Build the request handler. state: {pool, schema, schemaVersion, logger}. */
@@ -167,6 +167,8 @@ export function createHandler({ pool, schema, schemaVersion, logger }) {
           body = await resumeIndex(pool, schema, { ...scope, auditId: route.auditId }); break;
         case '/v1/projects/{p}/tasks/{audit_id}/records':
           body = await taskRecords(pool, schema, { ...scope, auditId: route.auditId, ...recordsPage(url.searchParams) }); break;
+        case '/v1/projects/{p}/tasks/{audit_id}/request-keys':
+          body = await taskRequestKeys(pool, schema, { ...scope, auditId: route.auditId, ...requestKeysPage(url.searchParams) }); break;
         case '/v1/projects/{p}/tasks/{audit_id}/documents':
           body = await taskDocuments(pool, schema, { ...scope, auditId: route.auditId }); break;
         case '/v1/projects/{p}/tasks/{audit_id}/report':

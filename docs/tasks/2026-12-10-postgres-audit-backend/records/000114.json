@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 114,
+  "recorded_at": "2026-12-10T14:53:12.096Z",
+  "event": {
+    "type": "progress",
+    "phase": "verify",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "command",
+      "action": "end",
+      "ref": "f001-scoped-route",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "Route at 75008fba passed on Linux and Windows; superseded by review repairs."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B064",
+    "index": 2,
+    "count": 5,
+    "sha256": "508ce37d665cc380c6d5a6a7c481ef931d1c39ed7cd547e65323f1594c5651db"
+  }
+}
