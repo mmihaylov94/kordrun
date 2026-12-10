@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 85,
+  "recorded_at": "2026-12-10T13:37:01.163Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D029",
+    "outcome": "completed",
+    "result_path": "agents/029-reviewer-pgctl-result.md",
+    "runtime_id": "a9dcbcfba87b8efe9"
+  },
+  "evidence": {
+    "path": "agents/029-reviewer-pgctl-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "204d1c478a428dc302a5fbdcbed312b71791cd2db60a76cdf45968768b145bbf"
+  },
+  "batch": {
+    "id": "B052",
+    "index": 1,
+    "count": 1,
+    "sha256": "3c3dc3c5b6c64eb38edf5e51067b3e0c90383ccc431682d51d000f758f6d0ee5"
+  }
+}

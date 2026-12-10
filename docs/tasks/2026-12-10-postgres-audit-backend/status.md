@@ -1,21 +1,20 @@
 <!-- dayflow-generated-task-record:1 -->
 # Task status
 
-Recorded through: 2026-12-10T13:08:44.502Z.
+Recorded through: 2026-12-10T13:37:58.823Z.
 
-Stage: verify
+Stage: deliver
 
-Next: Write and record outcomes/001.md, then commit.
+Next: Commit, push, wait for CI.
 
 Route: task full (escalation; triggers: risk-audit, risk-security, risk-public-interface, risk-config-contract, scope-breadth; reason: The request changes audit storage, adds authenticated service credentials and project boundaries, new public interfaces and an opt-in configuration, across several implementer slices.), record 2: [decisions/001-route-escalation.md](decisions/001-route-escalation.md); escalated from lightweight (default, record 1).
 
-Final outcome (task, reported completed): [outcomes/001.md](outcomes/001.md). This is not a delivery or acceptance gate.
+Final outcome (task, reported completed): [outcomes/002.md](outcomes/002.md). This is not a delivery or acceptance gate.
 
-Windows npm run check at S3: 2125 pass, 1 fail (the verify-run test that also fails on main on this machine), 106 skipped (evidence/009). Final review gate closed, on condition of hosted CI (agents/028). Its minors were applied (decisions/008). Snapshot S4 ab5b5c74… (evidence/010); scoped reruns pass on Windows and on Linux with real PostgreSQL.
+The Windows CI hang is fixed in the test harness, and review minors m1 and m2 are applied (decisions/010). All four real-PostgreSQL files pass on Windows and Linux at S6 (evidence/013). Outcome 002 corrects outcome 001.
 
 Recorded open items:
-- Outcome report
-- Commit, push, PR
+- Commit and push S6
 - Hosted CI (two required checks)
 
 | Worker | Role | Runtime ID | Reported state |

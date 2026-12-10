@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 83,
+  "recorded_at": "2026-12-10T13:30:49.791Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "deliver",
+    "next_action": "Finish the Windows runs, then commit and push the fix.",
+    "open_items": [
+      "Windows real-PostgreSQL scoped runs",
+      "Final review of the fix",
+      "Commit, push, CI wait"
+    ],
+    "summary": "Hosted CI on 60ab4b225b8e721685f14744eaf6882a0d6f9391: Linux and Windows shard 1 passed; shards 2-4 (real PostgreSQL) hung and were cancelled (evidence/ci/001). Root cause confirmed: a piped pg_ctl start on Windows waits for the server (decisions/009). Harness fixed; Windows real-PostgreSQL runs in progress."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B050",
+    "index": 2,
+    "count": 2,
+    "sha256": "ffa8916ccc56c8ea856ecdbf59017742295c5b60a5867bddfa134cbde2f6adfc"
+  }
+}

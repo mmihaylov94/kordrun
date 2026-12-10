@@ -85,5 +85,12 @@ Generated from immutable records. Recording times are not runtime start/finish t
 | 2026-12-10T13:08:01.523Z | progress | — | verify / wait command end check-windows-s3 · batch B047 1/2 [records/000078.json](../records/000078.json) |
 | 2026-12-10T13:08:01.523Z | checkpoint | — | verify · batch B047 2/2 [records/000079.json](../records/000079.json) |
 | 2026-12-10T13:08:44.502Z | outcome | — | task / completed · batch B048 1/1 [records/000080.json](../records/000080.json) · [outcomes/001.md](../outcomes/001.md) |
+| 2026-12-10T13:11:25.380Z | progress | — | deliver / wait ci start 60ab4b225b8e721685f14744eaf6882a0d6f9391 · batch B049 1/1 [records/000081.json](../records/000081.json) |
+| 2026-12-10T13:30:49.790Z | progress | — | deliver / wait ci end 60ab4b225b8e721685f14744eaf6882a0d6f9391 · batch B050 1/2 [records/000082.json](../records/000082.json) |
+| 2026-12-10T13:30:49.791Z | checkpoint | — | deliver · batch B050 2/2 [records/000083.json](../records/000083.json) |
+| 2026-12-10T13:33:05.985Z | dispatch | D029 / W-reviewer | resume / kordrun:code-reviewer / runtime a9dcbcfba87b8efe9 · batch B051 1/1 [records/000084.json](../records/000084.json) · [agents/029-reviewer-pgctl-prompt.md](../agents/029-reviewer-pgctl-prompt.md) |
+| 2026-12-10T13:37:01.163Z | result | D029 | completed · batch B052 1/1 [records/000085.json](../records/000085.json) · [agents/029-reviewer-pgctl-result.md](../agents/029-reviewer-pgctl-result.md) |
+| 2026-12-10T13:37:58.823Z | checkpoint | — | deliver · batch B053 1/2 [records/000086.json](../records/000086.json) |
+| 2026-12-10T13:37:58.823Z | outcome | — | task / completed · batch B053 2/2 [records/000087.json](../records/000087.json) · [outcomes/002.md](../outcomes/002.md) |
 
 Preserved handwritten history (not reconstructed as measured events): [records/legacy/status.md](../records/legacy/status.md).

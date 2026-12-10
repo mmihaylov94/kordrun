@@ -181,7 +181,7 @@ async function startCluster(bin, { tls }) {
   };
   process.once('exit', stop);
   try {
-    tool(bin, 'initdb', ['-D', data, '-U', 'kordrun_super', '--auth=scram-sha-256', '--pwfile=' + files.super, '-E', 'UTF8', '--locale=C'], base);
+    tool(bin, 'initdb', ['-D', data, '-U', 'kordrun_super', '--auth=scram-sha-256', '--pwfile=' + files.super, '-E', 'UTF8', '--locale=C'], base, { timeout: 180000 });
     let conf = '\nport = ' + port + "\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nfsync = off\n";
     let certificate = null;
     if (tls) {
@@ -190,8 +190,18 @@ async function startCluster(bin, { tls }) {
       conf += "ssl = on\nssl_cert_file = '" + certificate.cert.replace(/\\/g, '/') + "'\nssl_key_file = '" + certificate.key.replace(/\\/g, '/') + "'\n";
     }
     writeFileSync(join(data, 'postgresql.conf'), readFileSync(join(data, 'postgresql.conf'), 'utf8') + conf);
-    tool(bin, 'pg_ctl', ['start', '-w', '-t', '60', '-D', data, '-l', join(dir, 'server.log')], base, { stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (error) { stop(); throw error; }
+    // No pipes: on Windows the started postgres.exe inherits pg_ctl's stdout/stderr handles and keeps them open, so a
+    // piped spawnSync would wait for the server to exit. The server writes to server.log; the timeout turns any other hang
+    // into a failure.
+    tool(bin, 'pg_ctl', ['start', '-w', '-t', '60', '-D', data, '-l', join(dir, 'server.log')], base, { stdio: 'ignore', timeout: 120000 });
+  } catch (error) {
+    // pg_ctl's own output is not captured (see above), so keep the end of server.log before stop() removes the directory.
+    let tail = '';
+    try { tail = readFileSync(join(dir, 'server.log'), 'utf8').split('\n').filter(Boolean).slice(-5).join(' | ').replace(/\S*password\S*/gi, '<redacted>'); } catch { /* no log yet */ }
+    stop();
+    if (tail) error.message += ' (server.log: ' + tail + ')';
+    throw error;
+  }
   const sslmode = tls ? 'verify-full' : 'disable';
   const common = { host: '127.0.0.1', port, sslmode, ...(tls ? { ca_file: certificate_ca(dir) } : {}) };
   const superDb = { ...common, name: 'postgres', migrator_user: 'kordrun_super', migrator_password_file: files.super, app_user: 'kordrun_super', app_password_file: files.super };
@@ -347,13 +357,15 @@ export function writeRuntimeCentralFile(dir, { syncDir, credentialDir, serviceUr
 const RUNTIME_FILE = join(REPO_ROOT, 'tools', 'workflow', 'plugin-runtime.mjs');
 
 /** Runs the runtime CLI as a child process without blocking this process (the service answers from other children). */
-export function runtimeAsync(project, args, { env = {}, input, cwd = project.root } = {}) {
+export function runtimeAsync(project, args, { env = {}, input, cwd = project.root, timeoutMs = 180000 } = {}) {
   return new Promise(resolvePromise => {
     const child = spawn(process.execPath, [RUNTIME_FILE, ...args], { cwd, env: { ...project.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('close', status => resolvePromise({ status, stdout, stderr, out: stdout + '\n' + stderr }));
+    // A bound, so a process that keeps the pipes open fails this call instead of hanging the whole test file (decision 009).
+    const timer = setTimeout(() => { stderr += '\n[runtimeAsync] killed after ' + timeoutMs + ' ms'; child.kill(); }, timeoutMs);
+    child.on('close', status => { clearTimeout(timer); resolvePromise({ status, stdout, stderr, out: stdout + '\n' + stderr }); });
     child.stdin.end(input ?? '');
   });
 }
