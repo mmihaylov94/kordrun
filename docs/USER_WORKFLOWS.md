@@ -190,7 +190,7 @@ kordrun init --tarball dist\kordrun-<version>.tgz --telemetry
 Run only one of the two `init` lines. `--tarball` keeps the tarball so rollback can print a restore command.
 Telemetry is an opt-in (`--telemetry`, or later `kordrun telemetry setup|revert|status [--settings F]`); `init`
 without it never edits Claude settings. `init` is repeatable and finishes an interrupted setup. Options: `--home`,
-`--config-home`, `--install-dir`, `--data-dir`, `--port` (default 4320), `--task-name`, `--no-collector`,
+`--config-home`, `--install-dir`, `--data-dir`, `--port` (default 4320 on Windows and 4321 in WSL), `--task-name`, `--no-collector`,
 `--settings`, `--wait-seconds`. An install directory inside the Kordrun home is allowed (the default
 layout). `init` refuses one that equals or contains the home, or the home's `installation.json`, `kordrun.lock` or
 `releases/` or lies inside `releases/` (the release store is pruned), and one that overlaps the data
@@ -207,7 +207,7 @@ kordrun status                      # installation, plugin, collector, integrity
 kordrun doctor                      # status plus compatibility, retained releases and lock checks
 kordrun project register <repo>     # also: unregister [path], list [--data-dir D]
 kordrun report docs/tasks/<task-id> # run inside the repository; takes no --data-dir
-kordrun service start               # also: stop, status (Windows)
+kordrun service start               # also: stop, status (Windows and WSL2)
 ```
 
 **Update, rollback, recovery, removal.** Before installing a new tarball, check it with the `kordrun` that is
@@ -317,11 +317,13 @@ while `skills/kordrun` holds a schema 1 personal plugin (refused as `different-v
 plugin it did not record). `--no-collector` skips only the first refusal. Remove the old copy yourself, or keep
 using it, as described under "Upgrade and recovery".
 
-**Sessions and platforms.** Claude sessions that are already open keep the plugin copy they loaded; fully restart
-Claude and VS Code, or start a new session, after `init`, `update`, `rollback` or `remove`. On Linux there is no
-background service yet (step 9): `init` and `check` without `--no-collector` and `kordrun service` exit 7; `--no-collector`,
-`project`, `report`, `status`, `doctor` and the lifecycle commands work. An update stops the collector briefly,
-and events sent during that window may be lost.
+**Windows and WSL2.** Run the package command in the environment where Claude runs. On Windows the collector uses Task Scheduler and listens on `127.0.0.1:4320` by default. In WSL2 it uses the systemd user service `kordrun-collector.service` and defaults to `127.0.0.1:4321`. In WSL, verify that `systemctl --user status` can reach the user manager before running `kordrun init`. For a fresh install, run `npm install -g --offline --ignore-scripts /absolute/path/to/kordrun-<version>.tgz` from WSL, then `kordrun init --tarball /absolute/path/to/kordrun-<version>.tgz --telemetry` if you want to enable capture. Keep `--telemetry` off if you manage Claude telemetry settings yourself.
+
+The enabled WSL service starts when that user's systemd session starts. It is unavailable while the distribution is stopped and does not keep the distribution running. The WSL package refuses an existing service with the same name if Kordrun did not install it. Keep using that service until you can migrate it without splitting the audit store. Other POSIX environments support plugin-only installs with `--no-collector`.
+
+**Capture status.** Run `kordrun status` or `kordrun service status` to check the local receiver. The status shows whether the collector answers health checks, batches since startup, and attributed and unattributed events in local storage. The batch count resets on restart. Attributed event counts are across registered projects and include audit events beyond token requests. Reports show token requests for a task. Central sync is listed as unconfigured until PostgreSQL ingestion is available.
+
+Restart Claude or open a fresh session after `init`, `update`, `rollback` or `remove` so Claude loads the current plugin and telemetry settings. An update stops the collector briefly, and events sent during that window may be lost.
 
 ### Permission profile
 
@@ -756,8 +758,8 @@ dispatch-profile (`task-invalid`) and the hook's profile lookup. Upgrade every m
 - The legacy `start-task.mjs` hands a configured repository to the runtime start; without the file it is unchanged.
 - Not enforced or not migrated: the runtime executes configured commands only through `verify run` (committed
   version 2 argv); every other command only renders them; full YAML parsing of workflow files
-  (undeterminable facts need decisions); installer automation outside the packaged command line, a Linux service (step 9)
-  and replacing an existing Dayflow collector. A repository must remove its legacy `agent-audit.mjs` hooks before Kordrun starts a task there. After
+  (undeterminable facts need decisions); installer automation outside the packaged command line and replacing
+  an existing Dayflow collector. A repository must remove its legacy `agent-audit.mjs` hooks before Kordrun starts a task there. After
   that, only sessions bound to a task are retained; unbound sessions are deleted as unknown within 24 hours
   (accepted in the step 5 closeout). `report` refuses an existing user-store folder without `layout.json` (pre-existing).
   Hosted CI results belong to the pull request.

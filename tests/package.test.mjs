@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { release, tmpdir } from 'node:os';
 import { join, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildPlugin } from '../scripts/plugin-package.mjs';
@@ -184,11 +184,11 @@ test('AC-03/AC-19: an offline prefix install of the release tarball runs the ins
 
   // check now inspects the collector location too (review MA3), so under the guard the install directory is explicit as well.
   const installDir = join(dir, 'collector install');
-  // The collector service is Windows only: elsewhere check needs --no-collector, and without it exits 7 (collector-unsupported-platform).
+  // The portable package trial uses --no-collector. Only platforms without a service backend refuse the collector.
   const platformFlags = process.platform === 'win32' ? [] : ['--no-collector'];
   const checked = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir, '--install-dir', installDir, ...platformFlags]);
   assert.equal(checked.code, 0, JSON.stringify(checked.result));
-  if (process.platform !== 'win32') {
+  if (process.platform !== 'win32' && !/microsoft|wsl/i.test(release())) {
     const unsupported = cli(['check', build.tgz, '--sha256', build.tarball_sha256, '--data-dir', dataDir, '--install-dir', installDir]);
     assert.equal(unsupported.code, 7, JSON.stringify(unsupported.result));
     assert.ok(unsupported.result.refusals.some(item => item.reason === 'collector-unsupported-platform'), JSON.stringify(unsupported.result.refusals));
