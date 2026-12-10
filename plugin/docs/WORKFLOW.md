@@ -197,6 +197,88 @@ the earlier count, but a full fresh budget for a resumed run was not exercised. 
 definition cannot be verified; the installed artifact's agents/<role>.md is the evidence used. The
 Agent `model` parameter overriding a definition is documented, not live-observed for kordrun agents.
 
+### Project skills and specialist agents
+
+At scoping (after start or resume, before the first dispatch of the scope) run
+`runtime routing <task-dir> [--role <role>] [--tags <t1,t2>]`. It is read-only and writes nothing; exit 2 is
+invalid input, exit 3 a precondition (`config-changed-unresolved`: run `resume` first; `task-invalid`). Output
+`kordrun-routing` (schema 1):
+
+- `skills.eligible`: only root `.claude/skills/<dir>/SKILL.md` files that are tracked in HEAD, unmodified,
+  whose frontmatter `name` equals `<dir>`, that have a `description`, and whose `disable-model-invocation`
+  is absent or `false`. Each entry is `{name, path, purpose, user_invocable, sha256}`; `purpose`
+  is the description, at most 200 characters. `user-invocable: false` stays eligible (metadata only).
+  Frontmatter keys are read in YAML's plain, single-quoted and double-quoted forms, with optional spaces
+  or tabs before the colon. The invocation setting is read strictly and fails closed: it counts only when
+  exactly one frontmatter line mentions `disable-model-invocation`, and that line is a column-0 key line
+  (`disable-model-invocation`, `'disable-model-invocation'` or `"disable-model-invocation"`, optional
+  spaces before `:`, then a space or tab) with the plain value `true`/`True`/`TRUE` (manual-only) or
+  `false`/`False`/`FALSE`, optionally followed by a ` #` comment. Anything else is undetermined and
+  excluded as `manual-only-unparsed`: a quoted or other value, an empty value, a value on the next line,
+  a continuation line or block scalar, `key:value` without a space, an indented or repeated key, any other
+  line naming the setting (in any letter case), and, at the start of any frontmatter line, a complex (`?`),
+  flow (`{`, `[`), tagged, anchored, aliased or merge (`<<`, `'<<'`, `"<<"`) key or a double-quoted key with
+  an escape. A `description` must be on its key line or in a `>`/`|` block (a plain description continued
+  on indented lines below an empty key line is not read), and a description that YAML reads as null (empty,
+  `~`, `null`/`Null`/`NULL`, a `#` comment) or that starts with `[`, `{`, `!`, `&` or `*` counts as missing;
+  a quoted description must be one balanced `'...'` or `"..."` value, optionally followed by a ` #` comment,
+  and is unquoted and trimmed (blank, unbalanced or followed by other text counts as missing). Otherwise
+  the skill is excluded as `description-missing`.
+- `skills.excluded`: `{name, path, reason}` with reason `manual-only`, `manual-only-unparsed`,
+  `frontmatter-unparsed`, `name-mismatch`, `name-invalid` (a directory name outside the lowercase
+  `a-z0-9-` id pattern; it is neither read nor passed to git), `description-missing`, `untracked` or
+  `modified`. A manual-only
+  skill is never selected; only the user invokes it.
+- `recorded`: per worker, the recorded `agent` and `skills` with the anchor dispatch they come from
+  (`agent_from`, `skills_from`) and an advisory `drift` list (a skill or definition changed, missing,
+  untracked, modified, manual-only, manual-only-unparsed, description-missing or renamed since it was
+  recorded).
+- `agents`: null unless `--role` is given (below).
+
+**Skills.** Code decides eligibility; the coordinator decides which eligible skills fit each work item,
+from their purpose and the project's standing guidance (AGENTS.md/CLAUDE.md). Put only each selected
+skill's path and purpose in that worker's brief (the recorder checks that the path occurs in the prompt
+file); never paste the skill's content. The worker reads the skill on demand and reports per skill whether
+it applied it. A task that needs no skill records `skills: []` or omits the field. On resume reuse the
+recorded selection from `recorded`: omit `skills` (inherited) or restate it exactly; a different selection
+needs a replacement. A replacement that omits `agent` or `skills` inherits the worker's current values (restate
+`agent` with the current hash when the inherited project agent's definition has changed); a new dispatch that
+omits them means the built-in agent and no skills. A follow-up reuses recorded selections the same way.
+
+**Specialist agents** (configured version 2 tasks that declare `agents.specialists`). For a slot run
+`runtime routing <task-dir> --role <role> --tags <tags>`, choosing the work item's tags from `vocabulary`
+(the tags declared by specialists for that role). A candidate declares the role, shares at least one tag and has a definition
+`.claude/agents/<name>.md` at the repository root that is tracked, unmodified, whose frontmatter `name`
+matches and whose `description` is present and not blank, by the same rule as for skills (on its key line
+or in a `>`/`|` block; not null, `~`, a comment, or a flow, tag, anchor or alias form). Otherwise it is
+excluded as `description-missing`, and `dispatch-profile --agent` blocks it with
+`agent.definition-description-missing`. Candidates are ranked by tag overlap, then declaration order; each `decision` (`dispatch` or
+`blocked`) is the dispatch-profile evaluation of the logical role's profile against the specialist's
+definition, so its `maxTurns` must be present and within the role's cap. `selected` is the first `dispatch`
+candidate, otherwise the built-in `kordrun:<role>` with `fallback_reason` (`unconfigured`,
+`no-specialists-declared`, `no-tags`, `no-eligible-specialist` or `candidates-blocked`). Unconfigured
+tasks always use the built-in agents.
+
+A specialist fills an existing slot of the logical role and never adds one: the dispatch keeps
+`role: kordrun:<role>` and the worker ID, so route limits (one implementer identity on a lightweight
+route), concurrency caps, repair limits and reviewer independence apply unchanged; the loader refuses a
+specialist that declares both writer and independent (code-reviewer, plan-critic) roles. The coordinator
+may decline `selected` with a reason (for example a user instruction not to use a specialist); record that
+dispatch as `builtin` with the reason. For a project agent, pass `--agent <name>` to dispatch-profile (it
+must be declared for the role in the latest resolution, otherwise exit 2 `usage.agent`); `--agent
+kordrun:<role>` names the built-in agent explicitly. Without `--agent` a new worker gets the built-in agent
+and an existing worker keeps its anchor's agent (a resume is evaluated against the anchor's recorded
+definition; later drift is advisory). A `--agent` that differs from the anchor's agent gives
+`replacement-required` with a generated reason naming the old and new agent, and a blocked profile (exit 1)
+takes precedence over a replacement. If the anchor's specialist is no longer declared for the role,
+dispatch-profile is blocked (exit 1, `agent.not-declared`); rerun it with `--agent kordrun:<role>` to replace
+the worker with the built-in agent. The recorder still accepts a plain resume of such a worker, so
+dispatch-profile is the stricter gate. For a project agent the output carries `agent` and
+`agent_type: <name>`: call Agent with that agent type and exactly `agent_parameters`, and record the
+dispatch with the `agent` field. Record fields, recorder checks and views: AUDIT.md, Agent, skills and
+reported application. These fields need a runtime whose `runtime help` lists `routing`; one record with
+them makes an older runtime refuse the whole task. Fixture-tested only; no live acceptance.
+
 ### Configured verification, delivery and CI
 
 For a configured task run `runtime verify context <task-dir>` first (`configured: false` means project
@@ -442,6 +524,8 @@ unrestricted because it cannot be told apart from a legacy task.
 1. Record the route (`lightweight` / `default`) with a checkpoint and the implementer dispatch in one batch.
 2. One implementer makes the change and writes focused tests and the affected docs within its ownership.
    Its brief carries goal, exclusions, acceptance criteria and checks; there is no planner or critic.
+   Routine tests stay with the implementer: a lightweight feature never dispatches a test writer (the
+   recorder refuses it).
 3. Freeze non-audit writes, capture the manifest and run the checks (`verify run` for a version 2
    configuration, project guidance otherwise). Give the actual results to an independent code reviewer,
    who also checks the tests and docs.
@@ -470,10 +554,31 @@ Used after `--full`, an explicit request for the full workflow, or an escalation
    return through affected verification/review. Inspect the final diff and reconcile all open items.
 9. Use commit and CI guidance. Wait for every worker. Never merge automatically.
 
+### Dedicated test writer
+
+When a test writer is needed (a full-route slice, or a bug's failing regression), give it one compact
+handoff with exactly four headed parts: Changed behavior, Relevant files, Existing coverage and Scoped test
+command. Do not resend unrelated background. The recorder does not check the four parts; they are protocol.
+
+- Profile: Sonnet at medium effort (the shared default in `config-defaults.v1.json` and the installed
+  definition) unless the project's `agents.profiles.test-writer` or a task override (`runtime override`,
+  for example `/agents/profiles/test-writer/effort`) sets another value for harder work; the Dayflow example
+  configuration keeps `effort: high` this way. dispatch-profile
+  sends the resolved values.
+- Repairs go back to the same test-writer worker: run dispatch-profile for that worker ID and take its
+  `resume` (or `replacement-required`) decision; a new identity does not reset the repair-round limit.
+- Bugs keep failing-first regression coverage where practical, or a recorded reason why it is impractical.
+- Before any check-running dispatch (a test writer or another worker designated as check runner), reuse
+  existing verification evidence for the same snapshot: with a version 2 configuration run `verify run`,
+  which returns `already-verified` without executing anything when current evidence covers the fingerprint;
+  otherwise run `runtime fingerprint --compare <saved-manifest.json>` and inspect the delta. Never ask a worker to repeat
+  a check that already passed on the same snapshot.
+
 ## Bug workflow
 
 First use the bug investigator to reproduce and identify root cause with concrete evidence.
-Prefer an independent test writer's failing regression before planning the fix. Record an explicit
+Prefer an independent test writer's failing regression before planning the fix (compact handoff and
+same-worker repairs as in Dedicated test writer). Record an explicit
 reason if a regression test is impractical. Symptoms or a hypothesis do not establish root cause.
 If unconfirmed, stop with diagnosis evidence and the missing information. Do not speculate a fix.
 Then write a short fix plan tied to the cause; no routine feature planner/critic cycle. Use independent

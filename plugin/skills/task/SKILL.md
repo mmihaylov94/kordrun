@@ -45,6 +45,7 @@ task: retry when it finishes, never act on the instruction unrecorded; never rem
 its local commit with "committed locally; CI not run; not ready" (no push, PR, CI or ready).
 Record progress events only at phase changes and wait start/end; declare a usage-limit pause, also after the
 fact; check with runtime progress <task-dir>. A probable-stall is advice: Kordrun never stops a process.
+At scoping run runtime routing <task-dir> (protocol, Project skills and specialist agents): give each worker only the path and purpose of the eligible project skills that fit its work, never a manual-only skill, and for a configured task with declared specialists use the selected specialist in the existing role slot (dispatch-profile --agent) or the built-in agent with its fallback reason. On resume reuse the recorded agent and skills. Keep routine lightweight tests with the implementer.
 Use the packaged commit, test and ci skill files under ${CLAUDE_PLUGIN_ROOT}/skills/ as supporting
 guidance when their stage is reached. They are instructions, not automatically granted permissions.
 

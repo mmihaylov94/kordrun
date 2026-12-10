@@ -18,7 +18,7 @@
 // Weights are the measured Windows per-file sums of top-level test durations in seconds from hosted run 48299003164
 // (head 16fdc9a; docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping/follow-ups/F001/evidence/
 // 001-ci-baseline-timings.md). Two are estimates: tests/kordrun-repair.test.mjs (no matched titles in that log) and
-// tests/verify-run-race.test.mjs (new). Tests inside one file run sequentially, so a shard's wall time is at least its
+// tests/verify-run-race.test.mjs (new); the six routing test files of task 2026-12-09-project-skills-agents-testing are estimates too (never run on CI yet). Tests inside one file run sequentially, so a shard's wall time is at least its
 // longest file; node --test runs about three files at a time on a 4-vCPU runner, so it is also about sum / 3.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
@@ -36,7 +36,7 @@ export const SHARDS = Object.freeze([
     ['tests/delivery-context.test.mjs', 59.4], ['tests/legacy-capture.test.mjs', 23.1], ['tests/plugin-replace.test.mjs', 4.8],
     ['tests/collector-version.test.mjs', 2.4], ['tests/collector-upgrade.test.mjs', 32.2], ['tests/kordrun-repair.test.mjs', 120, 'estimated'],
     ['tests/kordrun-stall.test.mjs', 12.3], ['tests/progress-classifier.test.mjs', 0.1], ['tests/progress-runtime.test.mjs', 57.2],
-    ['tests/route-record.test.mjs', 48.8],
+    ['tests/route-record.test.mjs', 48.8], ['tests/routing-skills.test.mjs', 79.6], ['tests/routing-agents.test.mjs', 155.2],
   ] },
   { id: 2, validate: false, packaging: false, files: [
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],
@@ -45,13 +45,14 @@ export const SHARDS = Object.freeze([
     ['tests/override-runtime.test.mjs', 318.9], ['tests/dayflow-live.test.mjs', 0], ['tests/kordrun-cli.test.mjs', 56.8],
     ['tests/kordrun-collector-ownership.test.mjs', 22.5], ['tests/permissions-settings.test.mjs', 14.3], ['tests/config-v2.test.mjs', 0.5],
     ['tests/device-scope.test.mjs', 28.3], ['tests/verify-run-race.test.mjs', 30, 'estimated'], ['tests/bookkeeping-replay.test.mjs', 128.8],
+    ['tests/config-specialists.test.mjs', 0.5], ['tests/test-writer-routing.test.mjs', 53.7],
   ] },
   { id: 3, validate: false, packaging: false, files: [
     ['tools/workflow/workflow.test.mjs', 54], ['tests/ci-readiness.test.mjs', 141.8], ['tests/profile-record.test.mjs', 278.1],
     ['tests/validator-profiles.test.mjs', 1.9], ['tests/ci-inventory.test.mjs', 26.6], ['tests/machine-local.test.mjs', 21.5],
     ['tests/dayflow-equality.test.mjs', 0.5], ['tests/historical-resume.test.mjs', 9.4], ['tests/plugin-install.test.mjs', 11.6],
     ['tests/kordrun-recovery.test.mjs', 28.9], ['tests/kordrun-permissions.test.mjs', 57.9], ['tests/verification-dayflow-shape.test.mjs', 34.5],
-    ['tests/ci-wait.test.mjs', 110.5],
+    ['tests/ci-wait.test.mjs', 110.5], ['tests/routing-record.test.mjs', 229.6],
   ] },
   // The lightest critical path (longest file 210.5 s): it also runs the validator and both packaging steps.
   { id: 4, validate: true, packaging: true, files: [
@@ -59,7 +60,7 @@ export const SHARDS = Object.freeze([
     ['tests/rename-compat.test.mjs', 20.8], ['tests/release.test.mjs', 24.8], ['tests/tar-reader.test.mjs', 4.1],
     ['tests/compat.test.mjs', 0.1], ['tests/collector-marker.test.mjs', 0.1], ['tests/kordrun-plugin-only.test.mjs', 11.3],
     ['tests/kordrun-guard.test.mjs', 28.8], ['tests/permission-profile.test.mjs', 1.7], ['tests/verification-route.test.mjs', 98.1],
-    ['tests/batch-record.test.mjs', 44.7], ['tests/verify-run.test.mjs', 210.5],
+    ['tests/batch-record.test.mjs', 44.7], ['tests/verify-run.test.mjs', 210.5], ['tests/routing-replay.test.mjs', 58.6],
   ] },
 ].map(shard => Object.freeze({ ...shard, files: Object.freeze(shard.files.map(item => Object.freeze(item))) })));
 

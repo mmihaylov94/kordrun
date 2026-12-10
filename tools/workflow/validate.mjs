@@ -5,9 +5,16 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode } from './config-loader.mjs';
+import { parseJson } from './config-json.mjs';
 
 export const CONFIG_INVALID_LINE = PROJECT_CONFIG_FILE + ' is invalid; validator profiles unavailable.';
 const ROLE_ORDER = ['planner', 'plan-critic', 'implementer', 'test-writer', 'code-reviewer', 'docs-updater', 'bug-investigator'];
+
+/** The shared default profiles (config-defaults.v1.json). */
+function sharedProfiles() {
+  const defaults = JSON.parse(readFileSync(new URL('./config-defaults.v1.json', import.meta.url), 'utf8')).values.agents.profiles;
+  return Object.fromEntries(ROLE_ORDER.map(role => [role, { ...defaults[role] }]));
+}
 
 /**
  * Role profiles {role: {model, effort, max_turns}}: the loader's effective profiles when the root has a kordrun.config.json
@@ -17,10 +24,7 @@ const ROLE_ORDER = ['planner', 'plan-critic', 'implementer', 'test-writer', 'cod
 export function validatorProfiles(root) {
   let present = false;
   try { present = readdirSync(root).includes(PROJECT_CONFIG_FILE); } catch { present = false; }
-  if (!present) {
-    const defaults = JSON.parse(readFileSync(new URL('./config-defaults.v1.json', import.meta.url), 'utf8')).values.agents.profiles;
-    return Object.fromEntries(ROLE_ORDER.map(role => [role, { ...defaults[role] }]));
-  }
+  if (!present) return sharedProfiles();
   const result = loadConfig({ repositoryRoot: root, platform: platformFromNode(process.platform), machineLocal: {} });
   if (!result.ok) {
     throw Object.assign(new Error([CONFIG_INVALID_LINE, ...result.diagnostics.map(item => item.message)].join('\n')),
@@ -28,6 +32,31 @@ export function validatorProfiles(root) {
   }
   const effective = result.config.profiles.effective;
   return Object.fromEntries(ROLE_ORDER.map(role => [role, { model: effective[role].model, effort: effective[role].effort, max_turns: effective[role].max_turns }]));
+}
+
+/** The Dayflow example configuration whose profiles the inactive templates/dayflow definitions are validated against. */
+export const TEMPLATE_PROFILES_EXAMPLE = 'docs/workflow-config/examples/dayflow.example.json';
+
+/**
+ * Profiles for this repository's template validation (the CLI entry point): validatorProfiles(root) when the root has a
+ * kordrun.config.json, otherwise the Dayflow example's effective profiles, because the templates are Dayflow's definitions
+ * (decision 003: the shared test-writer default is medium, Dayflow keeps high as a project override). The example's
+ * agents.profiles are merged per key over the shared defaults, as the loader merges the project layer (no task layer).
+ * validatorProfiles(root) itself is unchanged.
+ */
+export function templateProfiles(root) {
+  let present = false;
+  try { present = readdirSync(root).includes(PROJECT_CONFIG_FILE); } catch { present = false; }
+  if (present) return validatorProfiles(root);
+  const defaults = sharedProfiles();
+  const parsed = parseJson(readFileSync(join(root, TEMPLATE_PROFILES_EXAMPLE), 'utf8'));
+  if (!parsed.ok) throw new Error(TEMPLATE_PROFILES_EXAMPLE + ' is not valid strict JSON.');
+  const example = parsed.value?.agents?.profiles ?? {};
+  return Object.fromEntries(ROLE_ORDER.map(role => {
+    const own = example[role] ?? {};
+    const pick = Object.fromEntries(['model', 'effort', 'max_turns'].filter(key => Object.hasOwn(own, key)).map(key => [key, own[key]]));
+    return [role, { ...defaults[role], ...pick }];
+  }));
 }
 
 export function validate(root = resolve(fileURLToPath(new URL('../..', import.meta.url))), { definitionsRoot = root, profiles, prefix = 'dayflow-' } = {}) {
@@ -111,8 +140,9 @@ export function validate(root = resolve(fileURLToPath(new URL('../..', import.me
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-    // An invalid root configuration stops here with CONFIG_INVALID_LINE and the loader diagnostics.
-    const profiles = validatorProfiles(root);
+    // A root configuration supplies the profiles (an invalid one stops here with CONFIG_INVALID_LINE and the loader diagnostics);
+    // otherwise the templates are checked against the Dayflow example's profiles.
+    const profiles = templateProfiles(root);
     const errors = validate(root, { definitionsRoot: join(root, 'templates/dayflow'), profiles });
     if (errors.length) throw new Error(errors.join('\n'));
     console.log('Workflow definitions and required files are valid.');

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "sequence": 45,
+  "recorded_at": "2026-12-09T21:13:13.230Z",
+  "event": {
+    "type": "dispatch",
+    "dispatch_id": "D020",
+    "worker_id": "W-tests",
+    "mode": "resume",
+    "role": "kordrun:test-writer",
+    "runtime_id": "a644c2028fb617e5d",
+    "profile": null,
+    "phase": "repair-1",
+    "group": "G8",
+    "dependencies": [
+      "D016",
+      "D017",
+      "D018"
+    ],
+    "ownership": [
+      "tests/routing-fixtures.mjs",
+      "tests/routing-skills.test.mjs",
+      "tests/routing-agents.test.mjs",
+      "tests/routing-record.test.mjs",
+      "tests/test-writer-routing.test.mjs",
+      "tests/routing-replay.test.mjs",
+      "tests/config-v2.test.mjs",
+      "tools/workflow/workflow.test.mjs",
+      "scripts/test-shards.mjs"
+    ],
+    "snapshot": "WRITING",
+    "prompt_path": "agents/020-tests-repair1-prompt.md",
+    "reason": null
+  },
+  "evidence": {
+    "path": "agents/020-tests-repair1-prompt.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "6c78aae6f3c32fc487b16cb63b7b758bf971119c0a8502a932d115a956de2fb4"
+  },
+  "batch": {
+    "id": "B006",
+    "index": 3,
+    "count": 3,
+    "sha256": "b648456328a356e9540a5902773864b0a435e7aa618bd47b4b3f4fc7e4cb2935"
+  }
+}

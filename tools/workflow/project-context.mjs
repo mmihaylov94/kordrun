@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { git } from './start-task.mjs';
 import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode } from './config-loader.mjs';
 import { evaluateProfile } from './dispatch-profile.mjs';
+import { parseFrontmatter, maxTurnsOf } from './frontmatter.mjs';
 import { readTaskRecords, appliedTaskOverrides } from './task-record.mjs';
 import { machineDefaults, resolveMachineLocal } from './machine-local.mjs';
 
@@ -358,31 +359,21 @@ export function changedSources(previous, next, { overrides = true } = {}) {
   return changed;
 }
 
-/** The leading YAML frontmatter block of an agent definition as raw key/value text; null without a closed block. */
-function frontmatter(source) {
-  const lines = String(source).replace(/^﻿/, '').split(/\r?\n/);
-  if (lines[0] !== '---') return null;
-  const end = lines.indexOf('---', 1);
-  if (end < 0) return null;
-  const values = {};
-  for (const line of lines.slice(1, end)) {
-    const match = /^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$/.exec(line);
-    if (match && !Object.hasOwn(values, match[1])) values[match[1]] = match[2].trim() || null;
-  }
-  return values;
-}
 /**
- * Installed agent definitions, read from the frontmatter block only (model, effort, maxTurns); missing files or keys give nulls.
+ * Installed agent definitions, read from the frontmatter block only (model, effort, maxTurns) through the shared parser
+ * (frontmatter.mjs); missing files, an unclosed block or missing keys give nulls.
  * max_turns is a positive integer only when the raw value matches ^[1-9]\d*$, else null; max_turns_raw keeps the raw text.
  */
 export function installedProfiles(agentsDirectory) {
   const profiles = {};
   for (const role of ROLES) {
     let values = null;
-    try { values = frontmatter(readFileSync(join(agentsDirectory, role + '.md'), 'utf8')); } catch { /* not installed */ }
-    const raw = values?.maxTurns ?? null;
-    const turns = raw !== null && /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
-    profiles[role] = { model: values?.model ?? null, effort: values?.effort ?? null, max_turns: turns, max_turns_raw: raw };
+    try {
+      const parsed = parseFrontmatter(readFileSync(join(agentsDirectory, role + '.md'), 'utf8'));
+      values = parsed.ok ? parsed.values : null;
+    } catch { /* not installed */ }
+    const { max_turns, max_turns_raw } = maxTurnsOf(values);
+    profiles[role] = { model: values?.model ?? null, effort: values?.effort ?? null, max_turns, max_turns_raw };
   }
   return profiles;
 }

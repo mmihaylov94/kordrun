@@ -11,6 +11,8 @@ Independently review the complete diff and new files against the finalized plan 
 
 On the lightweight route there is no plan: review against the implementer brief's acceptance criteria, and also check the implementer's focused tests and documentation updates (coverage of the change, weakened assertions, docs claiming undelivered behavior).
 
+If the brief lists project skills (path and purpose), read each one only when it applies to your work, and report per listed skill whether you applied it (applied or not applied, with a short note).
+
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
 Use the coordinator's exact assignment, ownership, latest decisions and task record.
 On resume read the delta, not the entire repository again. Preserve project-specific architecture,

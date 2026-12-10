@@ -1,0 +1,7 @@
+/kordrun:follow-up Fix both project-routing blockers on PR #17. Continue the existing task on its current branch and update the same PR.
+
+1. **Honor manual-only skills in discovery and recording.** Kordrun currently treats `"disable-model-invocation": true` and `disable-model-invocation : true` as if the setting were absent. I reproduced both variants appearing as eligible and confirmed the recorder accepted the quoted-key skill. Make eligibility honor Claude Code’s YAML rules for this setting. Exclude a skill from automatic use when its invocation setting cannot be determined. Add regressions proving both variants are excluded from routing and rejected by the recorder, while ordinary skills and explicit `false` remain eligible.
+
+2. **Exclude specialists Claude Code cannot load.** I reproduced a project agent with `name` and `maxTurns` but no `description` being selected and approved by `dispatch-profile`. Require a nonblank description in the agent file. Apply the same eligibility check to automatic selection, explicit dispatch, and recording. Add regressions for missing and blank descriptions, built-in fallback, and a valid specialist that still dispatches.
+
+Run the focused routing, recorder, and test-writer suites. Append the reproductions, fixes, and test results to the existing audit, preserving the local delivery records already present. Update PR #17’s description, push to its existing branch, and verify that **Workflow tooling checks (Linux)** and **Workflow tooling checks (Windows)** both pass on the final head. Leave the PR open for review.

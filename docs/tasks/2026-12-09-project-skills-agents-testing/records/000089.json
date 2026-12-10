@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 89,
+  "recorded_at": "2026-12-10T05:24:13.463Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D027",
+    "outcome": "completed",
+    "result_path": "follow-ups/F001/agents/027-impl-f001-repair2-result.md",
+    "runtime_id": "af529122aee931ddc"
+  },
+  "evidence": {
+    "path": "follow-ups/F001/agents/027-impl-f001-repair2-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "682479b4837b7b5af9acce8d08308f0a85611f5f14b32501816aff3b59f2c445"
+  },
+  "batch": {
+    "id": "B019",
+    "index": 1,
+    "count": 3,
+    "sha256": "fe46d7aa355bc00a966b30b79db1758910b9f14144ef8bc213a9ed256722db52"
+  }
+}

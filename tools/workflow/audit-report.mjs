@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { projectStoreDir, readEvents, readBindings, userStoreDir } from './agent-audit.mjs';
 import { openStore, pathKey } from './audit-store.mjs';
-import { readFollowUp, readTaskRecords } from './task-record.mjs';
+import { dispatchRouting, readFollowUp, readTaskRecords } from './task-record.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'];
 const finiteCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -384,6 +384,7 @@ export function toMarkdown(report) {
       row.last_observed_at, 'unavailable'].map(md).join(' | ') + ' |');
   }
   if (Array.isArray(report.dispatches) && report.dispatches.length) lines.push(...dispatchMarkdown(report.dispatches, Array.isArray(report.dispatch_shared_runtime) ? report.dispatch_shared_runtime : []));
+  if (Array.isArray(report.routing) && report.routing.length) lines.push(...routingMarkdown(report.routing));
   if (report.progress && Array.isArray(report.progress.transitions) && report.progress.transitions.length) lines.push(...progressMarkdown(report.progress));
   lines.push('', 'Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.', '');
   for (const note of report.notes) lines.push('- ' + md(note));
@@ -757,6 +758,64 @@ export function dispatchProfiles({ records, agents, events = [], bindings = [], 
 }
 
 /**
+ * "Agent routing and skills" (plan revision 2 section 3.4, M3): per in-scope dispatch the logical role, the recorded agent (stated or
+ * inherited) and skills, the worker-reported application, and the agent types observed through the same runtime-ID join and
+ * attribution rules as dispatchProfiles. A shared runtime ID, a resume or a missing join gives observed_agent_types null and
+ * agent_match unknown. Null when no dispatch carries agent or skills and no result carries reported_application, so every other
+ * export keeps its exact previous shape.
+ */
+export function routingSection({ records, agents, lifecycleEvents = [], lifecycleBindings = [], taskPath, round = null }) {
+  const list = Array.isArray(records) ? records : [];
+  const dispatchRecords = list.filter(record => record.event.type === 'dispatch');
+  const resultEvents = new Map(list.filter(record => record.event.type === 'result').map(record => [record.event.dispatch_id, record.event]));
+  const carries = dispatchRecords.some(record => Object.hasOwn(record.event, 'agent') || Object.hasOwn(record.event, 'skills')) ||
+    [...resultEvents.values()].some(event => Object.hasOwn(event, 'reported_application'));
+  if (!carries) return null;
+  const inScope = record => !round || (record.sequence > round.start.sequence && (!round.finish || record.sequence < round.finish.sequence));
+  const effective = dispatchRouting(list);
+  const runtimeOf = event => text(event.runtime_id) ?? text(resultEvents.get(event.dispatch_id)?.runtime_id) ?? null;
+  const users = new Map();
+  for (const record of dispatchRecords) {
+    const runtimeId = runtimeOf(record.event);
+    if (runtimeId) users.set(runtimeId, [...(users.get(runtimeId) ?? []), record]);
+  }
+  const sessions = new Set(lifecycleBindings.filter(binding => binding.task_path === taskPath).map(binding => binding.session_id));
+  const starts = new Map();
+  let anonymous = 0;
+  for (const event of lifecycleEvents) {
+    if (event.kind !== 'hook' || event.event !== 'SubagentStart' || !text(event.agent_id) || !sessions.has(event.session_id)) continue;
+    if (!starts.has(event.agent_id)) starts.set(event.agent_id, new Set());
+    starts.get(event.agent_id).add(text(event.event_id) ?? 'anonymous-' + anonymous++);
+  }
+  const rowsOf = runtimeId => (runtimeId ? (agents ?? []).filter(row => row.scope === 'agent' && row.agent_id === runtimeId) : []);
+  return dispatchRecords.filter(inScope).map(record => {
+    const event = record.event, routing = effective.get(event.dispatch_id);
+    const agent = routing?.agent ?? null;
+    const runtimeId = runtimeOf(event), rows = rowsOf(runtimeId), sharers = runtimeId ? users.get(runtimeId) : [];
+    const activations = runtimeId ? Math.max(starts.get(runtimeId)?.size ?? 0, sumKnown(rows.map(row => row.activations)) ?? 0) : 0;
+    const attributed = Boolean(runtimeId) && rows.length > 0 && sharers.length <= 1 && activations <= 1 && event.mode !== 'resume';
+    const observed = attributed ? unique(rows.flatMap(row => (Array.isArray(row.agent_types) ? row.agent_types : []))) : null;
+    const recordedType = agent?.source === 'project' ? agent.name : event.role;
+    const match = !observed || !observed.length ? 'unknown' : observed.length === 1 && observed[0] === recordedType ? 'match' : 'differs';
+    const reported = resultEvents.get(event.dispatch_id)?.reported_application ?? null;
+    return { dispatch_id: event.dispatch_id, worker_id: event.worker_id, role: event.role, agent_source: agent?.source ?? 'builtin', agent_name: agent?.name ?? event.role,
+      agent_from: routing?.agent_from ?? null, skills: routing?.skills ? routing.skills.map(skill => skill.name) : null, skills_from: routing?.skills_from ?? null,
+      reported_application: reported ? copy(reported) : null, observed_agent_types: observed, agent_match: match };
+  });
+}
+function routingMarkdown(routing) {
+  const lines = ['', '## Agent routing and skills', '',
+    'Recorded agent and skills per dispatch (inherited values name the dispatch that stated them). Observed agent types come from the runtime-ID join; a shared runtime or a missing join is unknown. Skill application is worker-reported, not observed.', '',
+    '| Dispatch | Worker | Role | Agent | Skills | Reported application (worker-reported) | Observed agent type | Match |', '| --- | --- | --- | --- | --- | --- | --- | --- |'];
+  for (const row of routing) {
+    const agent = (row.agent_source === 'project' ? 'project:' + row.agent_name : 'built-in') + (row.agent_from && row.agent_from !== row.dispatch_id ? ' (from ' + row.agent_from + ')' : '');
+    const skills = row.skills === null ? 'none recorded' : (row.skills.join(', ') || 'none selected') + (row.skills_from && row.skills_from !== row.dispatch_id ? ' (from ' + row.skills_from + ')' : '');
+    const reported = row.reported_application ? row.reported_application.map(entry => entry.skill + ' ' + entry.status).join(', ') : '—';
+    lines.push('| ' + [row.dispatch_id, row.worker_id, row.role, agent, skills, reported, row.observed_agent_types ? row.observed_agent_types.join(', ') || 'none' : 'unknown', row.agent_match].map(md).join(' | ') + ' |');
+  }
+  return lines;
+}
+/**
  * "Progress measures" from recorded progress-state records only (never a live classification): every recorded transition
  * and the measures of the last record. Null when the task has no progress-state record.
  */
@@ -865,6 +924,9 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
       report.dispatches = profiles.dispatches;
       report.dispatch_shared_runtime = profiles.shared;
     }
+    // Added only when dispatches carry agent or skills (or results reported_application) and the round has rows, so every other export keeps its shape.
+    const routing = records ? routingSection({ records, agents: report.agents, lifecycleEvents: sources.events, lifecycleBindings: sources.bindings, taskPath, round }) : null;
+    if (routing?.length) report.routing = routing;
     // Added only when progress-state records exist, so every other export keeps its exact previous shape.
     const progress = records ? progressSection(records) : null;
     if (progress) report.progress = progress;

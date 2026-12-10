@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "sequence": 57,
+  "recorded_at": "2026-12-09T22:38:36.164Z",
+  "event": {
+    "type": "progress",
+    "phase": "delivery",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "ci",
+      "action": "start",
+      "ref": "ad1e32d4f9c17a13dcfbee2fc5162a7325560597",
+      "expected_minutes": null,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "ci wait for PR #17"
+  },
+  "evidence": null
+}

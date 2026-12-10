@@ -11,6 +11,8 @@ Reproduce the reported bug and establish its root cause before planning a fix. C
 
 Used on both routes of a bug task: the root cause comes first, before any fix.
 
+If the brief lists project skills (path and purpose), read each one only when it applies to your work, and report per listed skill whether you applied it (applied or not applied, with a short note).
+
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
 Use the coordinator's exact assignment, ownership, latest decisions and task record.
 On resume read the delta, not the entire repository again. Preserve project-specific architecture,

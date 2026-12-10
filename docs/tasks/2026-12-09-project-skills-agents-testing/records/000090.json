@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 90,
+  "recorded_at": "2026-12-10T05:24:13.466Z",
+  "event": {
+    "type": "checkpoint",
+    "stage": "F001 verify-3",
+    "next_action": "Run the S5 focused set on S6 and the reproduction; then resume W-reviewer for closure.",
+    "open_items": [
+      "S6 focused suites",
+      "Targeted closure review",
+      "Push to PR #17 and both required checks"
+    ],
+    "summary": "D027 completed: quoted blank description with comment counts as missing; RED then GREEN. Writes frozen; S6 manifest follow-ups/F001/evidence/006-content-manifest.json (673ff38d; 4 files changed since S5)."
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B019",
+    "index": 2,
+    "count": 3,
+    "sha256": "fe46d7aa355bc00a966b30b79db1758910b9f14144ef8bc213a9ed256722db52"
+  }
+}

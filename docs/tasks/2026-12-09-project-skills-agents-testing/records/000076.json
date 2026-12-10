@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "sequence": 76,
+  "recorded_at": "2026-12-10T04:38:57.698Z",
+  "event": {
+    "type": "progress",
+    "phase": "F001 repair-1",
+    "step": null,
+    "counter": null,
+    "wait": null,
+    "note": "review gate open (M1, M2, m1-m3); repair round 1 of 2"
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B015",
+    "index": 2,
+    "count": 4,
+    "sha256": "073a1ccd4d98226977fb0f4c8137c5453752373f46d22e02dadcd442575bff90"
+  }
+}

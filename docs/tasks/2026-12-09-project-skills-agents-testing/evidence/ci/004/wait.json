@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "kind": "kordrun-ci-wait",
+  "pr": "17",
+  "intended_head": "c437e9e7b14fcc9a9103c911215351e9bc9fb9ea",
+  "started_at": "2026-12-09T22:55:19.800Z",
+  "finished_at": "2026-12-09T22:55:24.418Z",
+  "polls": [
+    {
+      "at": "2026-12-09T22:55:19.800Z",
+      "poll_dir": "evidence/ci/004/poll-001",
+      "ci_state": "success",
+      "decision": "ready"
+    }
+  ],
+  "outcome": "ci-terminal",
+  "final_bundle": "evidence/ci/004/poll-001/bundle.json",
+  "final_readiness": "evidence/ci/004/poll-001/readiness.json",
+  "ready_observed_at": "2026-12-09T22:55:24.067Z"
+}

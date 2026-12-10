@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "sequence": 81,
+  "recorded_at": "2026-12-10T04:57:39.882Z",
+  "event": {
+    "type": "progress",
+    "phase": "F001 verify-2",
+    "step": null,
+    "counter": null,
+    "wait": {
+      "kind": "command",
+      "action": "start",
+      "ref": "f1-s5-focused",
+      "expected_minutes": 15,
+      "resets_at": null,
+      "declared_after_fact": false,
+      "started_at": null
+    },
+    "note": "focused suites on S5"
+  },
+  "evidence": null,
+  "batch": {
+    "id": "B016",
+    "index": 3,
+    "count": 3,
+    "sha256": "120c6efc7b43648238ff6babb8ecc049c432296b0771c5540877d48a8f80dd96"
+  }
+}

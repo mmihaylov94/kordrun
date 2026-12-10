@@ -1,0 +1,24 @@
+{
+  "id": "2026-12-09-project-skills-agents-testing",
+  "created_at": "2026-12-09T17:45:47.597Z",
+  "workflow": "feature",
+  "branch": "feat/2026-12-09-project-skills-agents-testing",
+  "branch_mode": "new",
+  "base_ref": "origin/main",
+  "base_commit": "69d000c64b916b64120ff584d966a1d079733308",
+  "session_id": null,
+  "delivery": "pull-request",
+  "initial_state": "initialized",
+  "runtime": "kordrun-bootstrap-v1",
+  "runtime_artifact": {
+    "version": "0.2.0-dev.0.acaec7beba6b",
+    "source_hash": "acaec7beba6bd1a0827d7f93804eb61e6ef274f2c95de253577d688c95832b2b"
+  },
+  "default_branch": "main",
+  "launch_arguments": {
+    "slug": "project-skills-agents-testing",
+    "workflow": "feature",
+    "branch": null,
+    "base": "origin/main"
+  }
+}

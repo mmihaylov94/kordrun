@@ -17,7 +17,7 @@
         "planner": { "model": "opus", "effort": "high", "max_turns": 30 },
         "plan-critic": { "model": "opus", "effort": "xhigh", "max_turns": 25 },
         "implementer": { "model": "opus", "effort": "high", "max_turns": 80 },
-        "test-writer": { "model": "sonnet", "effort": "high", "max_turns": 60 },
+        "test-writer": { "model": "sonnet", "effort": "medium", "max_turns": 60 },
         "code-reviewer": { "model": "opus", "effort": "xhigh", "max_turns": 40 },
         "docs-updater": { "model": "sonnet", "effort": "medium", "max_turns": 30 },
         "bug-investigator": { "model": "opus", "effort": "xhigh", "max_turns": 50 }

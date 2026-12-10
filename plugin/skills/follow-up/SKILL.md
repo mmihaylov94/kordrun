@@ -35,6 +35,7 @@ by default (citing its follow-up prompt), full only with --full, an explicit req
 or a recorded escalation; a full planner/critic cycle is conditional, not routine.
 Resume actual worker IDs when available in this parent session, with compact changed-facts handoffs.
 Preserve independent review, required checks, exact prompt/result evidence and delivery gates.
+Run runtime routing <task-dir> before this round's first dispatch: resumed workers reuse their recorded agent and skills (omit the fields or restate them exactly), and new workers get only the path and purpose of fitting eligible skills and the selected specialist or built-in agent (protocol, Project skills and specialist agents).
 Read the packaged test, commit and ci guidance when needed. Never merge automatically.
 Record progress only at phase changes and wait start/end, declare usage-limit pauses (also after the fact) and
 check with runtime progress <task-dir>; Kordrun never stops a process.

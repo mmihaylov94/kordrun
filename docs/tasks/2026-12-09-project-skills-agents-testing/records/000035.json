@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sequence": 35,
+  "recorded_at": "2026-12-09T20:32:19.495Z",
+  "event": {
+    "type": "result",
+    "dispatch_id": "D015",
+    "outcome": "completed",
+    "result_path": "agents/015-tests-replay-cost-result.md",
+    "runtime_id": "a644c2028fb617e5d"
+  },
+  "evidence": {
+    "path": "agents/015-tests-replay-cost-result.md",
+    "algorithm": "sha256-utf8-lf-v1",
+    "sha256": "c9c31bbeb1d35fdc2ba6ae7f2ea2d087144b6644d8424b56059af1e0f45f324f"
+  }
+}
