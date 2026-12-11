@@ -1,7 +1,8 @@
 // Generator for the routing replay fixture (task 2026-12-09-project-skills-agents-testing, plan revision 2 section 8).
 //
-//   node tests/fixtures/capture-routing-replay.mjs            write tests/fixtures/routing-replay/work-items.json and source.json
-//   node tests/fixtures/capture-routing-replay.mjs --check    recompute and compare with the committed files; write nothing
+// Get the source audit from a checkout of f933c9b432d99e179bf6d8d4ea11642145656b6a.
+//   node tests/fixtures/capture-routing-replay.mjs <archive-checkout>          regenerate the committed fixtures.
+//   node tests/fixtures/capture-routing-replay.mjs <archive-checkout> --check  verify the committed fixtures.
 //
 // The source is the read-only audit of PR #16 (docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping). It is read through
 // readTaskRecords (every record's evidence hash is verified); nothing is written there. tests/routing-replay.test.mjs reads only the
@@ -86,7 +87,12 @@ export function capture(root = REPO) {
 const render = value => JSON.stringify(value, null, 2) + '\n';
 
 export function main(args = process.argv.slice(2)) {
-  const { workItems, source } = capture();
+  const sourceRoots = args.filter(arg => arg !== '--check');
+  if (sourceRoots.length !== 1 || sourceRoots[0].startsWith('-')) {
+    console.error('Usage: node tests/fixtures/capture-routing-replay.mjs <archive-checkout> [--check]');
+    return 2;
+  }
+  const { workItems, source } = capture(resolve(sourceRoots[0]));
   const files = { 'work-items.json': render(workItems), 'source.json': render(source) };
   if (args.includes('--check')) {
     for (const [name, text] of Object.entries(files)) {

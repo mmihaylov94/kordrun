@@ -140,7 +140,7 @@ disposable clusters or per-run schemas in the development database; never point 
 - WSL without sudo: extract the server packages into user space instead of installing them. For example
   `apt-get download postgresql-18 liburing2`, `dpkg -x` each into a temporary root, then set `LD_LIBRARY_PATH` to
   `<root>/usr/lib/x86_64-linux-gnu` and `KORDRUN_TEST_PG_BIN` to `<root>/usr/lib/postgresql/18/bin`. The coordinator's
-  record is in the task evidence (`docs/tasks/2026-12-10-postgres-audit-backend/evidence/001-local-postgres-setup.md`).
+  record is in the [archived PostgreSQL setup evidence](https://github.com/mmihaylov94/kordrun/blob/f933c9b432d99e179bf6d8d4ea11642145656b6a/docs/tasks/2026-12-10-postgres-audit-backend/evidence/001-local-postgres-setup.md).
   The temporary root is lost when `/tmp` is cleared.
 - Hosted CI runs the four real-PostgreSQL files in cluster mode with `KORDRUN_TEST_PG=require` ([CI.md](CI.md)); its
   results are reported in the pull request.
