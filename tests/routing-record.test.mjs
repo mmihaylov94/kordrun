@@ -309,13 +309,13 @@ test('AC9 a task whose dispatches carry none of the new fields renders without a
   assert.doesNotMatch(ledger, /agent (project|built-in|inherited)|skills[: ]|worker-reported/);
 });
 
-test('AC9 historical records render byte-identically: the PR #16 audit and the historical-resume fixture', t => {
+test('AC9 historical records render byte-identically: the historical-resume fixture', t => {
   const scratch = mkdtempSync(join(tmpdir(), 'kordrun-render-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const cases = [
-    { source: join(REPO, 'docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping'), tasksRoot: 'docs/tasks', id: '2026-12-09-lightweight-default-batched-bookkeeping' },
     ...readdirSync(join(REPO, 'tests/fixtures/historical-resume')).filter(name => /^\d{4}-/.test(name)).map(id => ({ source: join(REPO, 'tests/fixtures/historical-resume', id), tasksRoot: 'work/audit', id }))
   ];
+  assert.ok(cases.length, 'real historical-resume fixtures must be present');
   for (const { source, tasksRoot, id } of cases) {
     const root = join(scratch, id);
     const target = join(root, ...tasksRoot.split('/'), id);

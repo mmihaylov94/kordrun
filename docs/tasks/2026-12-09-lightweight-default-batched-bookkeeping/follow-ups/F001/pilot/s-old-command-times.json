@@ -1,1 +1,0 @@
-{"gradle":{"calls":15,"seconds":1780,"first":"2026-12-09T15:27:09.375Z","last":"2026-12-09T15:34:02.938Z"},"adb":{"calls":11,"seconds":158,"first":"2026-12-09T15:15:58.149Z","last":"2026-12-09T16:10:09.882Z"},"verify_run":{"calls":0,"seconds":0},"ci_wait":{"calls":7,"seconds":30,"first":"2026-12-09T16:14:21.450Z","last":"2026-12-09T16:22:25.099Z"},"untimed":2}

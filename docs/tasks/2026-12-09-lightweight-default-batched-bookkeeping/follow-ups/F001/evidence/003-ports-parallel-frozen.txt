@@ -1,5 +1,0 @@
-new1 exit 1 463s ℹ tests 361 ℹ pass 358 ℹ fail 1 ℹ cancelled 0 
-base1 exit 0 418s ℹ tests 361 ℹ pass 359 ℹ fail 0 ℹ cancelled 0 
-new2 exit 1 402s ℹ tests 361 ℹ pass 358 ℹ fail 1 ℹ cancelled 0 
-base2 exit 0 384s ℹ tests 361 ℹ pass 359 ℹ fail 0 ℹ cancelled 0 
-base3 exit 1 404s ℹ tests 361 ℹ pass 356 ℹ fail 3 ℹ cancelled 0 

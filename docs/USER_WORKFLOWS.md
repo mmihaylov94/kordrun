@@ -59,7 +59,7 @@ claimed.
 - Node: 22 or newer (CI uses Node 22). Observed: Node 26.13.1 on Windows 11 and Node 22.23.5 on WSL2
   Ubuntu.
 - Windows 11: the live runs below passed with plugin `0.2.0-dev.0.d2f83c14b7b2`
-  ([evidence](tasks/2026-12-07-step6-claude-plugin-packaging/evidence/)); isolation deviations are in
+  ([evidence](https://github.com/mmihaylov94/kordrun/tree/f933c9b432d99e179bf6d8d4ea11642145656b6a/docs/tasks/2026-12-07-step6-claude-plugin-packaging/evidence)); isolation deviations are in
   roadmap step 6 row 12. Terminal (print mode, prompt argument): fresh `/kordrun:bug` with an interrupted
   dispatch and `/kordrun:follow-up` in the same session and in a fresh session, loaded from the installed
   copy with `--plugin-dir` (`kordrun@inline`); `/kordrun:task` startup through the user-scope install
