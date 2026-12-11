@@ -448,8 +448,11 @@ test('AC-16 / AC-18 package.json ships the defaults, runs the new tests and stay
   assert.ok(existsSync(join(REPO, 'tools/workflow/config-defaults.v1.json')));
 });
 
-test('AC-17 no active kordrun.config.json exists in the Kordrun repository', () => {
-  assert.equal(existsSync(join(REPO, 'kordrun.config.json')), false);
+test('AC-17 only the repository root opts Kordrun into central audit', () => {
+  const config = JSON.parse(read('kordrun.config.json'));
+  assert.equal(config.schema_version, 3);
+  assert.equal(config.project.id, 'kordrun');
+  assert.deepEqual(config.audit, { storage: 'central', summary: false });
   assert.equal(existsSync(join(REPO, 'docs/kordrun.config.json')), false);
   assert.ok(!readdirSync(join(REPO, 'plugin')).includes('kordrun.config.json'));
 });

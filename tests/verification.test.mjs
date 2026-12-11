@@ -1062,7 +1062,6 @@ test('AT-12 static guard: the new modules never import child_process and only de
   assert.match(cli, /import\(\s*['"]\.\/progress\.mjs['"]\s*\)/, 'progress.mjs is imported dynamically');
   assert.ok(!/^\s*import\b[^\n]*progress\.mjs/m.test(cli), 'progress.mjs has no static import in the runtime');
   for (const name of ['task-record.mjs', 'audit-report.mjs']) assert.ok(!/progress\.mjs/.test(readFileSync(join(REPO, 'tools/workflow', name), 'utf8')), `${name} never refers to progress.mjs (hook-path isolation)`);
-  assert.ok(!existsSync(join(REPO, 'kordrun.config.json')), 'this repository still has no active configuration (AC-17)');
 });
 
 test('AC14 the artifact contains the new modules and no tests or audits', t => {
