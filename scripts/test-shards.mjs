@@ -43,7 +43,7 @@ export const SHARDS = Object.freeze([
     ['tests/kordrun-stall.test.mjs', 12.3], ['tests/progress-classifier.test.mjs', 0.1], ['tests/progress-runtime.test.mjs', 57.2],
     ['tests/route-record.test.mjs', 48.8], ['tests/routing-skills.test.mjs', 79.6], ['tests/routing-agents.test.mjs', 155.2],
     ['tests/audit-sync.test.mjs', 60, 'estimated'], ['tests/audit-optout.test.mjs', 90, 'estimated'], ['tests/audit-config.test.mjs', 5, 'estimated'],
-    ['tests/audit-invariants.test.mjs', 20, 'estimated'], ['tests/audit-service-unit.test.mjs', 5, 'estimated'],
+    ['tests/audit-invariants.test.mjs', 20, 'estimated'], ['tests/audit-service-unit.test.mjs', 5, 'estimated'], ['tests/audit-review.test.mjs', 3, 'estimated'],
   ] },
   { id: 2, validate: false, packaging: false, files: [
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],

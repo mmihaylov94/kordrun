@@ -5,6 +5,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
@@ -64,7 +65,8 @@ test('the migration template checksum is the sha256-utf8-lf-v1 of the template f
   assert.equal(out.checksum_algorithm, 'sha256-utf8-lf-v1');
   assert.equal(out.schema, pg.schema);
   assert.equal(out.schema_present, false, 'the harness schema has no migration history yet');
-  assert.equal(out.pending.length, 1);
+  assert.equal(out.pending.length, 2);
+  assert.equal(out.pending[1].version, 2);
   assert.equal(out.pending[0].version, 1);
   assert.equal(out.pending[0].checksum, sha256Utf8Lf(readFileSync(TEMPLATE)));
 });
@@ -93,18 +95,18 @@ test('migrate applies the template into the chosen schema only, is idempotent, a
   assertNoSettings('migrate stdout', first.stdout);
   assertNoSettings('migrate stderr', first.stderr);
   const out = json(first.stdout);
-  assert.equal(out.applied_now.length, 1);
+  assert.equal(out.applied_now.length, 2);
   assert.equal(out.applied_now[0].checksum, sha256Utf8Lf(readFileSync(TEMPLATE)));
   const again = pg.migrate();
   assert.equal(again.status, 0);
   assert.deepEqual(json(again.stdout).applied_now, []);
-  const rows = (await pg.query('SELECT version, name, checksum, checksum_algorithm FROM ' + pg.schema + '.schema_migrations')).rows;
-  assert.equal(rows.length, 1);
+  const rows = (await pg.query('SELECT version, name, checksum, checksum_algorithm FROM ' + pg.schema + '.schema_migrations ORDER BY version')).rows;
+  assert.equal(rows.length, 2);
   assert.equal(rows[0].checksum, sha256Utf8Lf(readFileSync(TEMPLATE)));
   assert.equal(rows[0].checksum_algorithm, 'sha256-utf8-lf-v1');
   const status = json(pg.cli(['migrate', '--status']).stdout);
   assert.deepEqual(status.pending, []);
-  assert.equal(status.applied.length, 1);
+  assert.equal(status.applied.length, 2);
   // Nothing leaked into other schemas: the audit tables exist only in the per-file schema.
   const tables = (await pg.query("SELECT table_schema FROM information_schema.tables WHERE table_name = 'records' AND table_schema NOT IN ('pg_catalog', 'information_schema')")).rows.map(row => row.table_schema);
   assert.deepEqual(tables, [pg.schema]);
@@ -118,6 +120,28 @@ test('migrations in different schemas do not block each other (the lock key deri
     assert.equal(run.status, 0, run.stderr.slice(0, 400));
     assert.equal(json(run.stdout).schema, other);
   } finally { await pg.query('DROP SCHEMA IF EXISTS ' + other + ' CASCADE'); }
+});
+
+test('upgrading a v1 schema preserves an existing project key as a sync credential', { skip }, async () => {
+  const schema = 'kordrun_test_' + randomBytes(6).toString('hex');
+  await pg.query('CREATE SCHEMA ' + schema);
+  try {
+    const app = '"' + pg.database.app_user.replaceAll('"', '""') + '"';
+    await pg.query(`CREATE TABLE ${schema}.schema_migrations (
+      version integer PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz DEFAULT now())`);
+    const template = readFileSync(TEMPLATE);
+    await pg.query(template.toString('utf8').replaceAll('{{schema}}', schema).replaceAll('{{app_role}}', () => app));
+    await pg.query(`INSERT INTO ${schema}.schema_migrations (version, name, checksum) VALUES (1, 'audit_store', $1)`,
+      [sha256Utf8Lf(template)]);
+    await pg.query(`INSERT INTO ${schema}.projects (key) VALUES ('before-upgrade')`);
+    await pg.query(`INSERT INTO ${schema}.api_credentials (project_id, key_id, secret_sha256, label)
+      SELECT id, repeat('a',16), repeat('b',64), 'existing' FROM ${schema}.projects`);
+    const result = pg.cli(['migrate', '--schema', schema]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(json(result.stdout).applied_now.map(m => m.version), [2]);
+    const rows = (await pg.query(`SELECT key_id, secret_sha256, scope FROM ${schema}.api_credentials`, [], 'app')).rows;
+    assert.deepEqual(rows, [{ key_id: 'a'.repeat(16), secret_sha256: 'b'.repeat(64), scope: 'sync' }]);
+  } finally { await pg.query('DROP SCHEMA ' + schema + ' CASCADE'); }
 });
 
 test('the schema name flag is validated', { skip }, () => {

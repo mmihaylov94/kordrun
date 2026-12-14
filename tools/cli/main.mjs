@@ -63,6 +63,8 @@ const USAGE = [
   '  service start|stop|status                 the managed collector task (Windows)',
   '  project register [path] | unregister [path] | list [--data-dir D]',
   '  report <task-dir>                         audit report of a task in the current repository',
+  '  audit <operation> --project ID            read central evidence as JSON (audit --help)',
+  '  mcp serve --project ID                     read-only local audit tools on stdio',
   '  telemetry setup|revert|status [--settings F]',
   '  permissions preview [--remove] | apply --plan-hash H | status | remove [--plan-hash H]',
   '       [--settings F] [--config-home D] [--home D] [--json]   the owner-reviewed permission profile in the user-level Claude settings',
@@ -177,6 +179,10 @@ function printPermissions(p, out) {
 
 /** Runs one kordrun command and returns its exit code (deps as described above). */
 export async function main(argv = process.argv.slice(2), deps = {}) {
+  if (argv[0] === 'audit' || argv[0] === 'mcp') {
+    const { reviewCommand } = await import('./audit-review.mjs');
+    return reviewCommand(argv, deps);
+  }
   const out = deps.out ?? (line => process.stdout.write(line + '\n'));
   const err = deps.err ?? (line => process.stderr.write(line + '\n'));
   const env = deps.env ?? process.env;
