@@ -981,6 +981,9 @@ integration need a git repository for the task lock.
 
 ## Central audit storage (opt-in, steps 11-12)
 
+For **read-only PR review** from a new session, use [Audit review](AUDIT_REVIEW.md).
+The CLI and local MCP server use a project review credential. Review does not resume a task or upload work.
+
 By default a project keeps its task audit in the repository. A project opts in by setting `"schema_version": 3` and
 `"audit": { "storage": "central", "summary": true }` in its committed `kordrun.config.json`. Its tasks then keep every task
 file in the local sync store under `<sync_dir>/projects/<project id>/` (not in the checkout) and upload it to the audit

@@ -17,6 +17,10 @@ later.
 
 ## Architecture and trust boundary
 
+**Review access (issue #23).** [Audit review](AUDIT_REVIEW.md) covers the separate review client and
+the second migration. The rollout notes above describe the original implementation. The
+[current roadmap](WORKFLOW_PLATFORM_ROADMAP.md#next-week-implementation-pipeline) tracks the later import and remaining work.
+
 - `service/` is a **separate private package** (`service/package.json`, `private: true`, no lifecycle scripts) with `pg`
   pinned exactly and a lockfile. Install it with `npm ci --ignore-scripts --prefix service`. It is **not part of the root
   package, the release tarball or the plugin artifact**, which have no dependencies and contain no `service/` path or
@@ -52,6 +56,8 @@ central settings live in a separate file (below).
 - Migration `0001` was edited in place before release (it dropped the unique slug per project and the slug-conflict
   rule). A throwaway database or schema migrated with the earlier template must be recreated; `migrate` reports
   `migration-changed` for it. The pilot database was never migrated.
+- Migration `0002_audit_review.sql` preserves previous credentials with scope `sync`, adds `audit:read`
+  and indexes recorded deliveries. Use the same migration procedure before starting the updated service.
 - The migration lock key is derived from the schema name, so migrations into different schemas do not block each other.
 - `migrate --status` is read-only and prints `role_checks`, each `pass` or `fail` with a label only:
   `server-version`, `connection-encrypted`, `migrator-create-database`, `app-role-exists`, `app-not-superuser`,
@@ -151,10 +157,12 @@ Exit codes: 0 ok, 1 refused or failed, 2 usage, 3 precondition (settings, schema
 document; stderr carries JSON-line logs. `--schema <name>` is accepted by every command.
 
 - `migrate --status` is read-only. `migrate` applies pending migrations as the migrator role and verifies checksums.
-- `credential issue --project <key> --label <text> --out <absolute file> [--repository <owner/name>]` creates the project
+- `credential issue --project <key> --label <text> --out <absolute file> [--repository <owner/name>] [--scope sync|audit:read]` creates the project
   row if needed and a credential. The token (`kordrun-ak1.<key id>.<secret>`) is written only to the `--out` file: created
   exclusively, mode 0600, outside every Git repository, never overwritten, and never printed. Only a hash of the secret is
-  stored. If the file cannot be written after the credential was committed, the command revokes the credential (reason
+  stored. This format is for the default sync scope. The reviewer has a distinct file kind, token prefix and
+  hash domain, and may only GET the dedicated `review/{operation}` routes within its project.
+  If the file cannot be written after the credential was committed, the command revokes the credential (reason
   `out-write-failed`), exits 1 and reports only the key ID. `credential revoke --key-id <id> --reason <text>` appends a
   revocation. `credential list --project <key>` shows key IDs, labels and dates.
 - The runtime reads its credential from `<credential_dir>/<project id>.json` (a JSON document of kind
@@ -253,7 +261,8 @@ Behavior to know:
   `sync verify` exit 1.
 - The generated views `status.md` and `agents/execution.md` are captured only as they were at sync time. Records are
   authoritative; intermediate view states are not part of "complete retrieval".
-- **No search until step 14.** Retrieval is exact: resume index, records, documents with hashes, report and export.
+- Review supports exact lookup by audit ID, task ID, slug, repository, PR or delivery commit.
+  General search and cross-task comparisons are separate work.
 - **No cross-machine resume until step 13.** A task that is not in the local store cannot be resumed; the runtime stops
   with `audit-task-not-local` and does not download it.
 

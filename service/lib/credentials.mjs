@@ -54,7 +54,8 @@ function writeFully(fd, content, io) {
  * Issue a credential. options.io ({writeSync, fsyncSync, closeSync}) replaces the file operations used after the commit
  * (tests inject a failing writer to exercise the out-write-failed revocation).
  */
-export async function issueCredential(pool, { schema, project, label, out, repository = null, platform = process.platform, io = FS_IO }) {
+export async function issueCredential(pool, { schema, project, label, out, repository = null, scope = 'sync', platform = process.platform, io = FS_IO }) {
+  if (!['sync', 'audit:read'].includes(scope)) throw new CommandError(2, 'usage', 'Invalid credential scope.');
   if (typeof project !== 'string' || project.length > 100 || !PROJECT_KEY.test(project)) throw new CommandError(2, 'usage', '--project must be a project ID.');
   if (!text(label, 200)) throw new CommandError(2, 'usage', '--label must be text of at most 200 characters.');
   if (repository !== null && !REPOSITORY.test(repository)) throw new CommandError(2, 'usage', '--repository must be owner/name.');
@@ -67,14 +68,14 @@ export async function issueCredential(pool, { schema, project, label, out, repos
       await checkDrift(client, schema);
       await client.query('INSERT INTO ' + q + '.projects (key, repository_slug) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [project, repository]);
       const projectRow = (await client.query('SELECT id, repository_slug FROM ' + q + '.projects WHERE key = $1', [project])).rows[0];
-      const { token, keyId, secretSha256 } = generateToken();
-      const row = (await client.query('INSERT INTO ' + q + '.api_credentials (project_id, key_id, secret_sha256, label) VALUES ($1, $2, $3, $4) RETURNING created_at',
-        [projectRow.id, keyId, secretSha256, label])).rows[0];
+      const { token, keyId, secretSha256 } = generateToken(scope);
+      const row = (await client.query('INSERT INTO ' + q + '.api_credentials (project_id, key_id, secret_sha256, label, scope) VALUES ($1, $2, $3, $4, $5) RETURNING created_at',
+        [projectRow.id, keyId, secretSha256, label, scope])).rows[0];
       return { token, keyId, createdAt: row.created_at, repositoryMatches: repository === null || projectRow.repository_slug === repository };
     });
     committed = true;
     try {
-      writeFully(fd, Buffer.from(credentialFileContent(project, result.token)), io);
+      writeFully(fd, Buffer.from(credentialFileContent(project, result.token, scope)), io);
     } catch {
       // The token never reached durable storage: remove the partial file and revoke the credential so no unusable or
       // half-written secret stays valid. Only the key ID is reported.
@@ -91,7 +92,7 @@ export async function issueCredential(pool, { schema, project, label, out, repos
         : 'The --out file could not be written and the new credential could not be revoked; revoke it with credential revoke --key-id.',
       { key_id: result.keyId, revoked });
     }
-    return { ok: true, command: 'credential issue', project, key_id: result.keyId, label, created_at: result.createdAt,
+    return { ok: true, command: 'credential issue', project, scope, key_id: result.keyId, label, created_at: result.createdAt,
       credential_file: 'written to the --out file', ...(result.repositoryMatches ? {} : { warnings: ['project-repository-unchanged'] }) };
   } catch (error) {
     // Before the commit the file holds nothing: close and remove it. After the commit the write path above has already
@@ -125,12 +126,12 @@ export async function listCredentials(pool, { schema, project }) {
   const q = quoteIdent(schema);
   return transaction(pool, async client => {
     await checkDrift(client, schema);
-    const rows = (await client.query(`SELECT c.key_id, c.label, c.created_at, r.revoked_at, r.reason
+    const rows = (await client.query(`SELECT c.key_id, c.label, c.scope, c.created_at, r.revoked_at, r.reason
       FROM ${q}.api_credentials c JOIN ${q}.projects p ON p.id = c.project_id
       LEFT JOIN ${q}.api_credential_revocations r ON r.credential_id = c.id
       WHERE p.key = $1 ORDER BY c.created_at, c.key_id`, [project])).rows;
     return { ok: true, command: 'credential list', project,
-      credentials: rows.map(row => ({ key_id: row.key_id, label: row.label, created_at: row.created_at, revoked: row.revoked_at !== null,
+      credentials: rows.map(row => ({ key_id: row.key_id, label: row.label, scope: row.scope, created_at: row.created_at, revoked: row.revoked_at !== null,
         revoked_at: row.revoked_at, reason: row.reason })) };
   }, { readOnly: true });
 }

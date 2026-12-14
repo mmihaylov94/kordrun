@@ -447,6 +447,11 @@ Delivered by task `2026-12-10-postgres-audit-backend`; fixture-tested and real-P
 
 ## 19. Central audit settings (`audit-central.json`)
 
+[Read-only review](AUDIT_REVIEW.md) uses the existing `service_url`, `ca_file` and `credential_dir` values.
+Reviewers use `review/<project>.json` or `review/<client>/<project>.json` below the credential directory.
+The project and optional client are selected at process startup. A missing reviewer credential never falls back
+to the sync key. No project configuration change is needed.
+
 A machine-local user file, separate from the machine-local file of section 5 (`machine.json` is unchanged) and not part of any project layer. Resolved by `tools/workflow/audit-central-config.mjs`.
 
 - Location: `KORDRUN_AUDIT_CENTRAL_FILE` (absolute), otherwise `%APPDATA%\Kordrun\audit-central.json` or `$XDG_CONFIG_HOME/kordrun/audit-central.json` (default `~/.config/kordrun/`). Under `KORDRUN_REQUIRE_OVERRIDES` or `DAYFLOW_REQUIRE_OVERRIDES` the default location is ignored.

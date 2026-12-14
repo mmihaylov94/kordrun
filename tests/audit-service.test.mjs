@@ -5,10 +5,11 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { requestSourceKey, sha256Raw, sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
-import { fetchRetrySocket, setupPostgres } from './pg-harness.mjs';
+import { fetchRetrySocket, setupPostgres, REPO_ROOT } from './pg-harness.mjs';
 
 const pg = await setupPostgres();
 const skip = pg.skip ? pg.skip : false;
@@ -39,11 +40,11 @@ const ok = (response, status = 200) => { assert.equal(response.status, status, r
 const refused = (response, status, code) => { assert.equal(response.status, status, response.text.slice(0, 400)); assert.equal(response.body.error, code); return response.body; };
 const count = async (table, where = '', params = []) => (await pg.query('SELECT count(*)::int AS n FROM ' + pg.schema + '.' + table + ' ' + where, params)).rows[0].n;
 
-function issue(project, label) {
+function issue(project, label, scope = null) {
   const dir = join(pg.scratch, 'credentials');
   mkdirSync(dir, { recursive: true });
   const out = join(dir, project + '-' + randomBytes(4).toString('hex') + '.json');
-  const run = pg.cli(['credential', 'issue', '--project', project, '--label', label, '--out', out]);
+  const run = pg.cli(['credential', 'issue', '--project', project, '--label', label, '--out', out, ...(scope ? ['--scope', scope] : [])]);
   assert.equal(run.status, 0, run.stdout.slice(0, 300) + run.stderr.slice(0, 300));
   const info = json(run.stdout);
   const file = json(readFileSync(out, 'utf8'));
@@ -62,6 +63,127 @@ test('setup: migrate, issue credentials for two projects and start the service',
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Credentials (criterion 6)
+
+test('review credentials cannot upload, export, change projects or survive revocation', { skip }, async () => {
+  const key = issue('proj-a', 'reader', 'audit:read');
+  const { token } = key;
+  assert.equal(key.file.kind, 'kordrun-review-credential');
+  assert.match(token, /^kordrun-ar1\./);
+  const base = '/v1/projects/proj-a/';
+  assert.equal(ok(await http('GET', base + 'review/doctor', { token })).scope, 'audit:read');
+  for (const route of ['batches', 'tasks']) refused(await http('POST', base + route, { token, body: {} }), 403, 'scope-denied');
+  refused(await http('GET', base + 'tasks/' + randomUUID() + '/export', { token }), 403, 'scope-denied');
+  refused(await http('GET', base + 'review/doctor', { token: creds.a.token }), 403, 'scope-denied');
+  refused(await http('GET', base + 'tasks', { token: token.replace('ar1.', 'ak1.') }), 401, 'unauthenticated');
+  refused(await http('GET', '/v1/projects/proj-b/review/doctor', { token }), 403, 'project-mismatch');
+  const foreign = taskOf('foreign');
+  ok(await post('foreign', issue('foreign', 'upload').token, batchOf(foreign, [record(1)])));
+  refused(await http('GET', base + 'review/summary?id=' + foreign.audit_id, { token }), 404, 'not-found');
+  assert.equal(pg.cli(['credential', 'revoke', '--key-id', key.keyId, '--reason', 'fixture']).status, 0);
+  refused(await http('GET', base + 'review/doctor', { token }), 401, 'credential-revoked');
+});
+
+test('review resolves deliveries, reports ambiguity and gaps, pins evidence and redacts before paging', { skip }, async () => {
+  const { token } = issue('proj-a', 'review', 'audit:read');
+  const get = path => http('GET', '/v1/projects/proj-a/review/' + path, { token });
+  const task = taskOf('review-example'), id = task.audit_id;
+  const head = 'a'.repeat(40), other = 'b'.repeat(40);
+  const delivery = { type: 'delivery', pr_url: 'https://github.com/Test/Example/pull/42', head_sha: head, state: 'published' };
+  const text = 'x'.repeat(11996) + token + ' password=DO_NOT_OUTPUT';
+  const path = 'evidence/check.md';
+  const ref = { path, algorithm: 'sha256-utf8-lf-v1', sha256: sha256Utf8Lf(text) };
+  ok(await post('proj-a', creds.a.token, batchOf(task, [
+    doc('task.json', '{"id":"2026-01-02-review-example"}'), doc(path, text),
+    doc('decisions/1.md', 'choice'), doc('follow-ups/F001/reviews/check.md', 'finding'),
+    doc('config/1.json', 'hidden'), record(1, { type: 'checkpoint', stage: 'testing', summary: token }),
+    record(3, delivery, ref),
+  ])));
+  ok(await post('proj-a', creds.a.token, batchOf(task, [doc(path, 'new version')])));
+  const match = ok(await get('find?repo=test/example&pr=42&head=' + other));
+  assert.equal(match.items[0].audit_id, id);
+  assert.equal(match.items[0].delivery_head, 'mismatch');
+  for (const key of ['task=2026-01-02-review-example', 'id=' + id, 'commit=' + head, 'repo=test/example']) {
+    assert.equal(ok(await get('find?' + key)).items[0].audit_id, id);
+  }
+  assert.deepEqual(ok(await get('find?repo=test/example&pr=43')).items, []);
+  const summary = ok(await get('summary?id=' + id + '&head=' + head));
+  assert.equal(summary.delivery_head, 'match');
+  assert.equal(summary.task.missing_record_count, 1);
+  assert.equal(summary.task.checkpoint.sequence, 1);
+  assert.equal(summary.unsynced_work, 'unknown');
+  assert.ok(!JSON.stringify(summary).includes(token));
+  assert.equal(ok(await get('summary?id=' + id)).delivery_head, 'unknown');
+  for (const op of ['decisions', 'findings', 'followups', 'verification', 'activity', 'documents', 'sync']) {
+    const result = ok(await get(op + '?id=' + id));
+    if (!['sync', 'activity'].includes(op)) assert.ok(result.items.length > 0, op);
+    assert.ok(!JSON.stringify(result).includes('config/1.json'));
+  }
+  const first = ok(await get('records?id=' + id + '&limit=1'));
+  const second = ok(await get('records?id=' + id + '&after=' + first.next_after));
+  assert.equal(second.items[0].evidence_revision, 1);
+  assert.equal(second.items[0].evidence_sha256, sha256Raw(text));
+  const route = 'document?id=' + id + '&path=' + path;
+  assert.equal(ok(await get(route)).text, 'new version');
+  const initial = ok(await get(route + '&revision=1'));
+  const rest = ok(await get(route + '&revision=1&after=' + initial.next_after));
+  assert.ok((initial.text + rest.text) === 'x'.repeat(11996) + '[redacted] [redacted]', 'secrets removed before paging');
+  assert.equal((await get(route + '&after=1')).status, 400);
+  assert.equal((await get('document?id=' + id + '&path=config/1.json')).status, 404);
+  assert.equal((await get('document?id=' + id + '&path=../data')).status, 400);
+  ok(await post('proj-a', creds.a.token, batchOf(task, [
+    record(4, { ...delivery, head_sha: other }), record(5, { ...delivery, pr_url: 'https://github.com/Test/Example/pull/43' }),
+  ])));
+  const previous = ok(await get('find?repo=test/example&pr=42&commit=' + head + '&head=' + head)).items[0];
+  assert.equal(previous.delivery_head, 'mismatch');
+  assert.equal(previous.recorded_head, other);
+  assert.equal(previous.delivery.sequence, 4);
+  assert.equal(ok(await get('find?repo=test/example&pr=43&commit=' + other)).items.length, 0);
+  ok(await post('proj-a', creds.a.token, batchOf(taskOf('review-example'), [record(1, delivery)])));
+  assert.equal(ok(await get('find?repo=test/example&pr=42&limit=1')).ambiguous, true);
+  assert.equal(ok(await get('find?task=review-example')).ambiguous, true);
+});
+
+test('a fresh CLI and local MCP process retrieve the same PostgreSQL audit without a checkout or sync store', { skip }, async () => {
+  const project = 'second-machine', task = taskOf('test-review');
+  const dir = join(pg.scratch, 'no-cache');
+  mkdirSync(join(dir, 'review', 'agent'), { recursive: true });
+  const settings = join(dir, 'audit-central.json');
+  writeFileSync(settings, JSON.stringify({ schema_version: 1, service_url: service.url, credential_dir: dir }));
+  const issued = pg.cli(['credential', 'issue', '--project', project, '--label', 'agent', '--scope', 'audit:read',
+    '--out', join(dir, 'review', 'agent', project + '.json')]);
+  assert.equal(issued.status, 0);
+  const head = 'd'.repeat(40);
+  ok(await post(project, issue(project, 'upload').token, batchOf(task, [
+    record(1, { type: 'delivery', pr_url: 'https://github.com/Test/Example/pull/42', head_sha: head }),
+  ])));
+  const run = (args, input) => {
+    const child = spawnSync(process.execPath, [join(REPO_ROOT, 'bin', 'kordrun.mjs'), ...args, '--project', project, '--client', 'agent'],
+      { input, cwd: dir, encoding: 'utf8', env: pg.childEnv({ KORDRUN_AUDIT_CENTRAL_FILE: settings }), timeout: 20000 });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stderr, '');
+    assert.ok(!child.stdout.includes('kordrun-ar1.') && !child.stdout.includes(service.url));
+    return child.stdout.trim().split('\n').map(json);
+  };
+  const [result] = run(['audit', 'find', '--repo', 'test/example', '--pr', '42', '--head', head]);
+  assert.equal(result.items[0].audit_id, task.audit_id);
+  const input = [
+    { id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } } },
+    { method: 'notifications/initialized' },
+    { id: 2, method: 'tools/list' },
+    { id: 3, method: 'tools/call', params: { name: 'get_task_summary', arguments: { id: task.audit_id, head } } },
+  ].map(request => JSON.stringify({ jsonrpc: '2.0', ...request })).join('\n') + '\n';
+  const responses = run(['mcp', 'serve'], input);
+  assert.equal(responses.length, 3);
+  assert.ok(responses[1].result.tools.every(t => t.annotations.readOnlyHint && !t.inputSchema.properties.project));
+  const summary = json(responses[2].result.content[0].text);
+  assert.equal(summary.delivery_head, 'match');
+  assert.equal(summary.task.audit_id, task.audit_id);
+  assert.equal(summary.source, 'server');
+  assert.equal(pg.cli(['credential', 'revoke', '--key-id', json(issued.stdout).key_id, '--reason', 'fixture']).status, 0);
+  const denial = run(['mcp', 'serve'], input)[2].result;
+  assert.equal(denial.isError, true);
+  assert.equal(json(denial.content[0].text).error, 'credential-revoked');
+});
 
 test('credential issue writes an exclusive 0600 file outside repositories and never prints the token', { skip }, () => {
   const { token, out, stdout, stderr, file } = creds.a;

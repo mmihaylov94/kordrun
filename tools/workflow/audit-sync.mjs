@@ -693,7 +693,7 @@ export function isLoopbackHost(host) {
   return isIP(value) === 4 && value.split('.')[0] === '127';
 }
 /** POST/GET JSON with a connect timeout and a total deadline. Resolves { status, body } or rejects with { code }. */
-function httpJson(settings, method, path, token, payload, { connectMs, deadline }) {
+export function httpJson(settings, method, path, token, payload, { connectMs, deadline, maxBytes = 64 * 1024 * 1024 }) {
   return new Promise((resolve, reject) => {
     const url = new URL(settings.serviceUrl);
     const secure = url.protocol === 'https:';
@@ -705,6 +705,7 @@ function httpJson(settings, method, path, token, payload, { connectMs, deadline 
     const options = { method, hostname: url.hostname.replace(/^\[|\]$/g, ''), port: url.port || (secure ? 443 : 80), path: base + path,
       headers: { accept: 'application/json', authorization: 'Bearer ' + token, ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } };
     if (secure) {
+      options.rejectUnauthorized = true;
       if (settings.caFile) options.ca = readFileSync(settings.caFile);
       if (isIP(options.hostname) === 0) options.servername = options.hostname;
     }
@@ -713,7 +714,7 @@ function httpJson(settings, method, path, token, payload, { connectMs, deadline 
     const req = (secure ? httpsRequest : httpRequest)(options, res => {
       clearTimeout(connect);
       const chunks = []; let size = 0;
-      res.on('data', chunk => { size += chunk.length; if (size > 64 * 1024 * 1024) { req.destroy(); finish(Object.assign(new Error('too large'), { code: 'response-too-large' })); } else chunks.push(chunk); });
+      res.on('data', chunk => { size += chunk.length; if (size > maxBytes) { req.destroy(); finish(Object.assign(new Error('too large'), { code: 'response-too-large' })); } else chunks.push(chunk); });
       res.on('end', () => {
         let body = null;
         try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null; } catch { body = null; }

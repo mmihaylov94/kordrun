@@ -1,6 +1,6 @@
 // Dependency-free: JSON-line logs on stderr. Callers pass labels and identifiers only, never settings, secrets,
 // bodies, query strings, SQL parameters or the Authorization header; values that look like tokens are dropped.
-const TOKEN_LIKE = /kordrun-ak1\.|Bearer\s/i;
+const TOKEN_LIKE = /kordrun-a[kr]1\.|Bearer\s/i;
 const ALLOWED = /^[a-z_]{1,40}$/;
 
 function clean(value, depth = 0) {

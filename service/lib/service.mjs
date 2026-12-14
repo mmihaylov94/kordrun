@@ -11,6 +11,7 @@ import { ingestBatch, registerTask } from './ingest.mjs';
 import { documentContent, listTasks, resumeIndex, taskDocuments, taskExport, taskRecords, taskReport, taskRequestKeys } from './queries.mjs';
 import { bodySha256, documentPathOK, LIMITS, PROJECT_KEY, recordsPage, requestKeysPage, validateBatch, validateRegistration } from './validate.mjs';
 import { isLoopbackHost } from './pg-config.mjs';
+import { review } from './review.mjs';
 
 export const SERVICE_VERSION = '0.1.0-dev.0';
 const MAX_REGISTRATION_BYTES = 64 * 1024;
@@ -79,13 +80,13 @@ function parseJson(buffer, code) {
 async function authenticate(pool, q, header) {
   const parsed = parseAuthorization(header);
   if (!parsed) throw new HttpError(401, 'unauthenticated', 'A valid credential is required.');
-  const row = (await pool.query(`SELECT c.id, c.secret_sha256, p.id AS project_id, p.key AS project_key, r.credential_id IS NOT NULL AS revoked
+  const row = (await pool.query(`SELECT c.id, c.secret_sha256, c.scope, p.id AS project_id, p.key AS project_key, r.credential_id IS NOT NULL AS revoked
       FROM ${q}.api_credentials c JOIN ${q}.projects p ON p.id = c.project_id LEFT JOIN ${q}.api_credential_revocations r ON r.credential_id = c.id
       WHERE c.key_id = $1`, [parsed.keyId])).rows[0];
   const valid = compareSecret(parsed.secret, row?.secret_sha256);
-  if (!row || !valid) throw new HttpError(401, 'unauthenticated', 'A valid credential is required.');
+  if (!row || !valid || row.scope !== (parsed.scope ?? 'sync')) throw new HttpError(401, 'unauthenticated', 'A valid credential is required.');
   if (row.revoked) throw new HttpError(401, 'credential-revoked', 'The credential has been revoked.');
-  return { credentialId: row.id, keyId: parsed.keyId, projectId: row.project_id, projectKey: row.project_key };
+  return { credentialId: row.id, keyId: parsed.keyId, projectId: row.project_id, projectKey: row.project_key, scope: row.scope };
 }
 
 function decodePath(segments) {
@@ -105,6 +106,7 @@ export function matchRoute(pathname) {
   if (parts[0] !== '' || parts[1] !== 'v1' || parts[2] !== 'projects' || !parts[3]) return null;
   const project = parts[3];
   const tail = parts.slice(4);
+  if (tail.length === 2 && tail[0] === 'review') return { template: '/v1/projects/{p}/review/{operation}', project, operation: tail[1] };
   if (tail.length === 1 && tail[0] === 'tasks') return { template: '/v1/projects/{p}/tasks', project };
   if (tail.length === 1 && tail[0] === 'batches') return { template: '/v1/projects/{p}/batches', project };
   if (tail[0] !== 'tasks' || !tail[1]) return null;
@@ -117,6 +119,7 @@ export function matchRoute(pathname) {
 }
 
 const METHODS = {
+  '/v1/projects/{p}/review/{operation}': 'GET',
   '/v1/health': 'GET', '/v1/projects/{p}/tasks': ['GET', 'POST'], '/v1/projects/{p}/batches': 'POST',
   '/v1/projects/{p}/tasks/{audit_id}': 'GET', '/v1/projects/{p}/tasks/{audit_id}/records': 'GET',
   '/v1/projects/{p}/tasks/{audit_id}/documents': 'GET', '/v1/projects/{p}/tasks/{audit_id}/report': 'GET',
@@ -143,8 +146,14 @@ export function createHandler({ pool, schema, schemaVersion, logger }) {
       log.key_id = auth.keyId; log.project = auth.projectKey;
       if (!PROJECT_KEY.test(route.project) || route.project !== auth.projectKey) throw new HttpError(403, 'project-mismatch', 'The credential does not belong to this project.');
       const scope = { projectId: auth.projectId };
+      // Default deny, including raw export, request keys and any future routes.
+      if ((auth.scope === 'audit:read') !== (route.template === '/v1/projects/{p}/review/{operation}')) {
+        throw new HttpError(403, 'scope-denied', 'Credential scope does not allow this route.');
+      }
       let status = 200, body;
       switch (route.template) {
+        case '/v1/projects/{p}/review/{operation}':
+          body = await review(pool, schema, auth, route.operation, url.searchParams); break;
         case '/v1/projects/{p}/tasks': {
           if (req.method === 'POST') {
             const parsed = validateRegistration(parseJson(await readBody(req, MAX_REGISTRATION_BYTES), 'invalid-request'));

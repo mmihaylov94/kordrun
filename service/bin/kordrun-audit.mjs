@@ -16,7 +16,7 @@ const { createPool, endPool } = await import('../lib/db.mjs');
 
 const logger = createLogger();
 const USAGE = 'Usage: kordrun-audit.mjs migrate [--status] | serve [--listen-host <h>] [--listen-port <n>] | ' +
-  'credential issue --project <key> --label <text> --out <abs file> [--repository <owner/name>] | ' +
+  'credential issue --project <key> --label <text> --out <abs file> [--repository <owner/name>] [--scope sync|audit:read] | ' +
   'credential revoke --key-id <id> --reason <text> | credential list --project <key>  (common: --schema <name>)';
 
 // serve prints one compact line (a readiness signal for supervisors); the other commands print indented JSON.
@@ -31,7 +31,7 @@ function parse(argv) {
   const options = {
     schema: { type: 'string' }, status: { type: 'boolean' }, 'listen-host': { type: 'string' }, 'listen-port': { type: 'string' },
     project: { type: 'string' }, label: { type: 'string' }, out: { type: 'string' }, repository: { type: 'string' },
-    'key-id': { type: 'string' }, reason: { type: 'string' }, help: { type: 'boolean' },
+    'key-id': { type: 'string' }, reason: { type: 'string' }, help: { type: 'boolean' }, scope: { type: 'string' },
   };
   let values;
   try { ({ values } = parseArgs({ args, options, strict: true, allowPositionals: false })); } catch {
@@ -39,7 +39,7 @@ function parse(argv) {
   }
   const allowed = {
     migrate: ['schema', 'status'], serve: ['schema', 'listen-host', 'listen-port'],
-    'credential issue': ['schema', 'project', 'label', 'out', 'repository'], 'credential revoke': ['schema', 'key-id', 'reason'],
+    'credential issue': ['schema', 'project', 'label', 'out', 'repository', 'scope'], 'credential revoke': ['schema', 'key-id', 'reason'],
     'credential list': ['schema', 'project'],
   };
   const name = command === 'credential' ? 'credential ' + sub : command;
@@ -124,7 +124,7 @@ async function main(argv) {
   }
   const credentials = await import('../lib/credentials.mjs');
   const result = await withPool(settings, 'migrator', pool => {
-    if (name === 'credential issue') return credentials.issueCredential(pool, { schema, project: values.project, label: values.label, out: values.out, repository: values.repository ?? null });
+    if (name === 'credential issue') return credentials.issueCredential(pool, { schema, project: values.project, label: values.label, out: values.out, repository: values.repository ?? null, scope: values.scope });
     if (name === 'credential revoke') return credentials.revokeCredential(pool, { schema, keyId: values['key-id'], reason: values.reason });
     return credentials.listCredentials(pool, { schema, project: values.project });
   }, { max: 1 });
