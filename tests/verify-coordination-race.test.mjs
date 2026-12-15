@@ -105,6 +105,8 @@ function assertOrphanAlive(root, id) {
   assert.equal(alive, true, 'the orphaned command is still alive (pid ' + started.pid + '); if this fails the environment ended it, not Kordrun');
 }
 const overlapping = list => list.flatMap((a, index) => list.slice(index + 1).filter(b => a.start < b.end && b.start < a.end).map(b => [a, b]));
+/** Pairs that ran at the same time at millisecond resolution: each starts at or before the other ends (inclusive, so touching or zero-length intervals count). Only for the positive case; the never-overlap assertions use the strict `overlapping`. */
+const concurrent = list => list.flatMap((a, index) => list.slice(index + 1).filter(b => a.start <= b.end && b.start <= a.end).map(b => [a, b]));
 
 const taskDir = (p, taskPath) => join(p.root, ...taskPath.split('/'));
 const readJ = (p, taskPath, rel) => JSON.parse(readFileSync(join(taskDir(p, taskPath), ...rel.split('/')), 'utf8'));
@@ -275,7 +277,24 @@ test('AC4: linked worktrees keep their own locks: the same group in two worktree
   assert.equal(b.code, 0, shown(b));
   const units = intervals(entries(p.root, shared)).filter(item => item.id === 'unit');
   assert.equal(units.length, 2);
-  assert.equal(overlapping(units).length, 1, 'both unit commands ran at the same time (each waited for the other to start): ' + JSON.stringify(units));
+  assert.equal(concurrent(units).length, 1, 'both unit commands ran at the same time (each waited for the other to start): ' + JSON.stringify(units));
+});
+
+test('AC4: the concurrent helper counts touching and zero-length intervals (the hosted millisecond case) but not intervals where one ends before the other starts', () => {
+  const interval = (label, start, end) => ({ id: 'unit', label, start, end });
+  // The hosted case: main 759..759 and wt2 759..785 (both started in the same millisecond, one also ended in it).
+  const hosted = [interval('main', 759, 759), interval('wt2', 759, 785)];
+  assert.equal(overlapping(hosted).length, 0, 'the strict comparison cannot see it');
+  assert.equal(concurrent(hosted).length, 1);
+  assert.equal(concurrent([interval('a', 5, 5), interval('b', 5, 5)]).length, 1, 'two zero-length intervals at the same millisecond');
+  assert.equal(concurrent([interval('a', 0, 10), interval('b', 10, 20)]).length, 1, 'touching intervals');
+  assert.equal(concurrent([interval('a', 0, 100), interval('b', 40, 60)]).length, 1, 'one inside the other');
+  assert.equal(concurrent([interval('a', 0, 30), interval('b', 20, 50)]).length, 1, 'a partial overlap');
+  // What a broken lock would cause: one command runs entirely after the other ended.
+  assert.equal(concurrent([interval('a', 0, 10), interval('b', 11, 20)]).length, 0, 'b starts after a ended');
+  assert.equal(concurrent([interval('b', 11, 20), interval('a', 0, 10)]).length, 0, 'the order of the list does not matter');
+  assert.equal(concurrent([interval('a', 5, 5), interval('b', 6, 6)]).length, 0, 'zero-length intervals in different milliseconds');
+  assert.equal(concurrent([interval('a', 0, 10)]).length, 0, 'one interval has no pair');
 });
 
 test('AC8: a hard-killed runner leaves a live command: calls are refused or queued while it lives, and the resume runs only the unfinished commands, recorded as previous-interrupted', { timeout: 360000 }, async t => {
