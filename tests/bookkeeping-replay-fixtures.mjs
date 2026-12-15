@@ -228,9 +228,13 @@ if (process.env.KORDRUN_FAKE_CLOCK) {
 if (process.env.KORDRUN_TIMER_SCALE) {
   const realSetTimeout = globalThis.setTimeout;
   const log = process.env.KORDRUN_TIMER_LOG;
+  // '1' shortens every timer of 60 s or more to a real 1.5 s; a larger number is the real target in milliseconds; 'log' only logs the
+  // request and keeps the real delay (the limit then never fires inside a test that is not about timeouts).
+  const mode = process.env.KORDRUN_TIMER_SCALE;
+  const target = mode === 'log' ? null : (Number(mode) > 1 ? Number(mode) : 1500);
   globalThis.setTimeout = (fn, ms, ...args) => {
     if (log && Number(ms) >= 60000) appendFileSync(log, JSON.stringify({ ms: Number(ms) }) + '\\n');
-    return realSetTimeout(fn, Number(ms) >= 60000 ? 1500 : ms, ...args);
+    return realSetTimeout(fn, target !== null && Number(ms) >= 60000 ? target : ms, ...args);
   };
 }
 syncBuiltinESMExports();
@@ -239,6 +243,8 @@ syncBuiltinESMExports();
 /**
  * Install the fake gh into `dir`. `scenario` is { responses }. Returns the run options for p.run (nodeArgs, env), the helpers to read
  * the call log, and the argv of the standalone fake (for a coordinator that calls `gh` itself).
+ * timerScale: true shortens every timer of 60 s or more to 1.5 s (a timeout test); 'log' logs the requested limits (timers()) and keeps
+ * the real delay; a number > 1 is the real target in milliseconds.
  */
 export function installFakeGh(dir, scenario, { clock = null, timerScale = false, missing = false } = {}) {
   mkdirSync(dir, { recursive: true });
@@ -248,7 +254,7 @@ export function installFakeGh(dir, scenario, { clock = null, timerScale = false,
   writeFileSync(join(dir, 'scenario.json'), JSON.stringify(scenario, null, 2));
   const timerLog = join(dir, 'timers.jsonl');
   const readLines = file => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []);
-  const env = { ...(clock ? { KORDRUN_FAKE_CLOCK: clock } : {}), ...(timerScale ? { KORDRUN_TIMER_SCALE: '1', KORDRUN_TIMER_LOG: timerLog } : {}),
+  const env = { ...(clock ? { KORDRUN_FAKE_CLOCK: clock } : {}), ...(timerScale ? { KORDRUN_TIMER_SCALE: timerScale === true ? '1' : String(timerScale), KORDRUN_TIMER_LOG: timerLog } : {}),
     ...(missing ? { KORDRUN_FAKE_GH_MISSING: '1' } : {}) };
   return {
     dir,

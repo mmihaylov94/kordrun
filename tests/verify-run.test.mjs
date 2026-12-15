@@ -754,14 +754,15 @@ test('verify run: a command over its limit is killed with its whole process tree
   assert.equal(existsSync(join(p.root, '.scratch/exec/grandchild-assemble')), false, 'the process tree was killed');
 });
 
+// Criterion 20 only needs the requested limits (logged); shortening them to 1.5 s killed the ordinary fake checks under load, so the real delay is kept.
 test('verify run: commands without expected_minutes use --timeout-minutes (default 60) (criterion 20)', t => {
   const env = fixture(t);
-  const fg = installFakeGh(join(env.p.dir, 'fake'), { responses: {} }, { timerScale: true });
+  const fg = installFakeGh(join(env.p.dir, 'fake'), { responses: {} }, { timerScale: 'log' });
   const first = runIn(env, ['checks'], { run: fg.options(), extra: ['--timeout-minutes', '7'] });
   assert.equal(first.status, 0, first.raw);
   assert.ok(fg.timers().some(item => item.ms === 7 * 60000), 'the --timeout-minutes value armed the limit: ' + JSON.stringify(fg.timers()));
   const second = fixture(t, { slug: 'run-default' });
-  const other = installFakeGh(join(second.p.dir, 'fake'), { responses: {} }, { timerScale: true });
+  const other = installFakeGh(join(second.p.dir, 'fake'), { responses: {} }, { timerScale: 'log' });
   assert.equal(runIn(second, ['checks'], { run: other.options() }).status, 0);
   assert.ok(other.timers().some(item => item.ms === 60 * 60000), 'the default limit is 60 minutes: ' + JSON.stringify(other.timers()));
 });
