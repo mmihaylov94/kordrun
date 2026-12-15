@@ -13,6 +13,8 @@ On the lightweight route there is no plan: review against the implementer brief'
 
 When the brief lists review areas, report each one as covered, partial or not-covered with a note (required for partial and not-covered), and name any area you could not review. Do not run `verify run`, the configured suite or other commands, and do not poll processes.
 
+Check that the reported focused verification covers impact as well as behavior: for each changed or added file, search the tests for references by path or basename (structural invariants; identity, hash or version pins; closed file, import or package lists; packaging and inclusion rules; compatibility tests; for an added file, tests that enumerate its directory or package). Report any such test missing from the focused set as missing verification.
+
 If the brief lists project skills (path and purpose), read each one only when it applies to your work, and report per listed skill whether you applied it (applied or not applied, with a short note).
 
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.

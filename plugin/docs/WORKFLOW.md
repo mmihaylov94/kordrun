@@ -432,6 +432,12 @@ prompt. Kordrun adds no such permission rule.
 
 Coordination (issue #22; fixture-tested only; no live Dayflow or Claude acceptance). Only the coordinator calls
 `verify run`; workers run the focused command named in their brief or `verify focused`.
+- Focused set by impact as well as behavior: for each changed or added file, search the test tree for
+  references by path or basename and include the referencing tests that check structure (invariants;
+  identity, hash or version pins; closed file, import or package lists; packaging and inclusion rules;
+  compatibility). For an added file, also include the tests that enumerate its directory or package. Writers
+  report these impact hits with their results, reviewers check that the focused set covers them, and the
+  coordinator confirms the set before authorizing broad verification. This adds no full-suite run.
 - Request key: a hash of the decisions (reason and rationale text ignored), fingerprint, configuration, shell
   label, platform, prior, context, annotations and command argv (so `--arg` changes it). `--timeout-minutes` is
   excluded, so a joiner inherits the owner's outcome. `already-verified` compares keys.
@@ -585,13 +591,14 @@ unrestricted because it cannot be told apart from a legacy task.
 ### Lightweight feature workflow
 
 1. Record the route (`lightweight` / `default`) with a checkpoint and the implementer dispatch in one batch.
-2. One implementer makes the change and writes focused tests and the affected docs within its ownership.
-   Its brief carries goal, exclusions, acceptance criteria and checks; there is no planner or critic.
+2. One implementer makes the change and writes focused tests and the affected docs within its ownership,
+   and runs a focused set chosen by impact as well as behavior (see Coordination above). Its brief carries
+   goal, exclusions, acceptance criteria and checks; there is no planner or critic.
    Routine tests stay with the implementer: a lightweight feature never dispatches a test writer (the
    recorder refuses it).
-3. Writers finish first. Freeze non-audit writes, capture the manifest and run the checks (`verify run` for a
-   version 2 configuration, project guidance otherwise; only the coordinator runs it, with no repository edits
-   while it is active). Give the actual results to an independent code reviewer, who also checks the tests and
+3. Writers finish first; confirm that their focused sets cover the reported impact hits. Freeze non-audit
+   writes, capture the manifest and run the checks (`verify run` for a version 2 configuration, project
+   guidance otherwise; only the coordinator runs it, with no repository edits while it is active). Give the actual results to an independent code reviewer, who also checks the tests and
    docs and reports per requested review area.
 4. Consolidate the findings by owner into one `repair-round` record and resume only the owners; the same
    implementer fixes, then the round's independent reviewer re-reviews the targeted areas. At most two repair
@@ -611,9 +618,11 @@ Used after `--full`, an explicit request for the full workflow, or an escalation
 4. Independent critic reviews once. Accept/reject/defer each finding with reasons and evidence.
    Resume planner for material corrections; targeted critic follow-up only for disputed blockers.
 5. Implementer and test writer overlap only with disjoint ownership and settled interfaces.
-   Writers run only focused commands (`verify focused` or the command in their brief), never the full suite or
+   Writers run only focused commands (`verify focused` or the command in their brief), chosen by impact as
+   well as behavior (see Coordination above) and reported with their impact hits, never the full suite or
    `verify run`. Join, then finish integrated test coverage; writers finish before formal verification.
-6. Freeze non-audit writes; capture runtime fingerprint --manifest. The coordinator alone calls `verify run`
+6. Confirm that the writers' focused sets cover their reported impact hits, then freeze non-audit writes;
+   capture runtime fingerprint --manifest. The coordinator alone calls `verify run`
    and makes no repository edits while it is active; the independent code reviewer (with requested
    `review_areas`) and the documentation drafter are read only during that window. Join before any fixes.
    Give actual test results to the reviewer before closing its gate.

@@ -7,7 +7,11 @@ Read the project's instructions, CI definitions, changed files, acceptance crite
 manual/design requirements. Discover actual commands; do not assume Android, Node or any framework.
 Use one check runner on stable content. Record before/after manifests using the packaged runtime
 fingerprint --manifest, command/cwd/environment, results, counts, coverage and artifacts.
-Prefer relevant scoped checks; use a full suite when the change warrants it. Reuse valid checks
+Prefer relevant scoped checks; use a full suite when the change warrants it. Choose scoped checks by
+impact as well as behavior: for each changed or added file, search the tests for references by path or
+basename and include those that check structure (invariants; identity, hash or version pins; closed file,
+import or package lists; packaging and inclusion rules; compatibility), and for an added file the tests
+that enumerate its directory or package. Report these impact hits with the results. Reuse valid checks
 after reviewing content/environment deltas. Missing tests or required unavailable checks are not PASS.
 Before dispatching any worker to run checks, reuse current evidence for the same snapshot (verify run already-verified for version 2, fingerprint --compare otherwise); a dedicated test writer gets one compact handoff: changed behavior, relevant files, existing coverage and the scoped test command.
 Keep UI/manual acceptance separate. Do not introduce tests that merely mirror implementation.
