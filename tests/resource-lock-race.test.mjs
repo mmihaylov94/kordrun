@@ -34,7 +34,11 @@ const SETUP_MS = 30_000; // bound of every wait for a marker that must appear fo
 const DEAD_TOKEN = 'dead-owner-token';
 const TEST = { timeout: 120_000 };
 
-const pause = ms => new Promise(done => setTimeout(done, ms).unref());
+// The poll interval keeps the event loop alive: once the child processes have exited nothing else does, and an unref'd timer here would let
+// the loop drain while a test still waits ("Promise resolution is still pending but the event loop has already resolved").
+const pause = ms => new Promise(done => setTimeout(done, ms));
+// Only the bounded cleanup wait may be unref'd: it must not keep the process alive after every child has exited.
+const pauseUnref = ms => new Promise(done => setTimeout(done, ms).unref());
 const realAlive = pid => {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
@@ -99,7 +103,7 @@ async function scenario(t, { group = GROUP } = {}) {
   s.result = async (name, ms = SETUP_MS) => { await s.until(name + "'s acquisition attempt", () => s.has(name + '.result.json'), ms); return s.json(name + '.result.json'); };
   s.stop = async () => {
     s.mark('stop');
-    await Promise.all(children.map(entry => Promise.race([entry.exited, pause(30_000)])));
+    await Promise.all(children.map(entry => Promise.race([entry.exited, pauseUnref(30_000)])));
   };
   return s;
 }
