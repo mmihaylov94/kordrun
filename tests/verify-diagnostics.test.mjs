@@ -137,6 +137,40 @@ function directoryForms(dir) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The user name as a leaked value
+
+// A user name can be an ordinary word (the hosted Linux account is "runner"), and the evidence format's own vocabulary contains such words:
+// the field names execution.runner, runner_pid and runner_alive, and the fixed value tools_source: "runner-reported". Only a leaked VALUE counts:
+// the string values of JSON text (never its field names), or the whole of any other text, matched as a whole word, case-insensitively, after
+// the documented fixed values below are removed.
+const EVIDENCE_FIXED_VALUES = ['runner-reported'];
+function leaksUserName(text, name) {
+  const word = new RegExp('(?<![A-Za-z0-9_])' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-z0-9_])', 'i');
+  const strip = value => EVIDENCE_FIXED_VALUES.reduce((left, fixed) => left.replaceAll(fixed, ''), value);
+  const values = [];
+  const walk = node => {
+    if (typeof node === 'string') values.push(node);
+    else if (Array.isArray(node)) node.forEach(walk);
+    else if (node && typeof node === 'object') Object.values(node).forEach(walk);
+  };
+  try { walk(JSON.parse(text)); } catch { values.push(text); }
+  return values.some(value => word.test(strip(value)));
+}
+
+test('the user name check finds a leaked value in a path or in text and ignores the evidence format\'s fixed vocabulary (positive controls)', () => {
+  assert.equal(leaksUserName('{"path":"/home/runner/work/repo/x.mjs"}', 'runner'), true, 'a path segment in a value');
+  assert.equal(leaksUserName('{"path":"C:\\\\Users\\\\Runner\\\\x"}', 'runner'), true, 'a Windows path, any case');
+  assert.equal(leaksUserName('{"note":"built by runner today"}', 'runner'), true, 'a plain word in a value');
+  assert.equal(leaksUserName('{"list":[{"deep":"runner"}]}', 'runner'), true, 'a nested value');
+  assert.equal(leaksUserName('built by runner today\n', 'runner'), true, 'free text that is not JSON');
+  assert.equal(leaksUserName('/home/runner/work', 'runner'), true, 'a path that is not JSON');
+  const vocabulary = '{"execution":{"runner":"kordrun-verify-run","runner_pid":12},"runner_alive":true,"tools_source":"runner-reported"}';
+  assert.equal(leaksUserName(vocabulary, 'runner'), false, 'field names and the fixed value are not leaked values');
+  assert.equal(leaksUserName('{"a":"prerunner runners runner2"}', 'runner'), false, 'only a whole word counts');
+  assert.equal(leaksUserName('{"a":"runner-reported and /home/runner/x"}', 'runner'), true, 'the fixed value does not hide a real leak next to it');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // a. Withheld but diagnosable (end to end)
 
 test('verify run: a withheld stream still yields counts, a category and repository-relative locations, with nothing free-form (end to end)', t => {
@@ -197,12 +231,18 @@ test('verify run: a withheld stream still yields counts, a category and reposito
   assert.deepEqual(checked.out.diagnostics ?? [], [], checked.raw);
 
   // Safety: nothing free-form, no machine value, no secret anywhere the run committed or printed.
-  const everything = [result.raw, JSON.stringify(evidence), ...Object.values(p.taskFiles(env.taskPath)).map(bytes => bytes.toString('utf8'))].join('\n');
-  const needles = [...directoryForms(p.root), ...directoryForms(homedir()), ...directoryForms(p.tmp), hostname(), userInfo().username, SECRET, TITLE, MESSAGE, 'AssertionError', 'ERR_ASSERTION', 'elsewhere']
+  const texts = [result.raw, JSON.stringify(evidence), ...Object.values(p.taskFiles(env.taskPath)).map(bytes => bytes.toString('utf8'))];
+  const everything = texts.join('\n');
+  const needles = [...directoryForms(p.root), ...directoryForms(homedir()), ...directoryForms(p.tmp), hostname(), SECRET, TITLE, MESSAGE, 'AssertionError', 'ERR_ASSERTION', 'elsewhere']
     .filter(needle => needle.length >= 4);
   for (const needle of needles) {
     assert.ok(!entryText.includes(needle), `${needle.slice(0, 14)}... is not in the entry file`);
     assert.ok(!everything.includes(needle), `${needle.slice(0, 14)}... is not in any committed file or printed output`);
+  }
+  const user = userInfo().username;
+  if (user.length >= 4) {
+    assert.ok(!leaksUserName(entryText, user), 'the user name is not a value in the entry file');
+    texts.forEach((text, index) => assert.ok(!leaksUserName(text, user), 'the user name is not a value in committed or printed text ' + index));
   }
 });
 
