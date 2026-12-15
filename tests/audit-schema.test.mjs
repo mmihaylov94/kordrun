@@ -46,6 +46,29 @@ test('the harness refuses the pilot database name before connecting, in every sp
   }
 });
 
+test('the settings matcher flags the port only as a whole number, never inside a checksum, and still matches substrings for the other values (no PostgreSQL)', () => {
+  const checksums = ['38f65c01a8f92d6a756bc50883304a5b5fcedcfc3ef143fbc9a783aa3d16bc44', '78f4ae3807b597450f861e8a24ebdd84a44499e8f055b32e13351196787009aa'];
+  // Ports that occur inside the fixed migration checksums.
+  for (const port of ['50883', '59745', '51196']) {
+    const printed = JSON.stringify({ pending: checksums.map((checksum, index) => ({ version: index + 1, checksum })) });
+    assert.ok(printed.includes(port), 'the fixture checksums contain ' + port);
+    assert.equal(mentionsSetting(printed, port), false, port + ' inside a checksum is not the port');
+    assert.equal(mentionsSetting(printed, Number(port)), false, 'a numeric setting value behaves the same');
+    for (const printedPort of ['{"port": ' + port + '}', '{"port":' + port + ',"x":1}', 'connect to 127.0.0.1:' + port + ' failed', port, 'port ' + port + '\n', '[' + port + ']'])
+      assert.equal(mentionsSetting(printedPort, port), true, printedPort);
+    assert.equal(mentionsSetting('a' + port, port), false, 'preceded by a letter');
+    assert.equal(mentionsSetting(port + 'b', port), false, 'followed by a letter');
+    assert.equal(mentionsSetting('1' + port, port), false, 'preceded by a digit');
+    assert.equal(mentionsSetting(port + '7', port), false, 'followed by a digit');
+    // A checksum and a real port mention in one text: the mention is still found.
+    assert.equal(mentionsSetting(printed + ' port=' + port, port), true);
+  }
+  // The other settings keep substring matching.
+  assert.equal(mentionsSetting('connected to db-audit_test as migrator_x', 'audit_test'), true);
+  assert.equal(mentionsSetting('/tmp/pw/migrator.password', '/tmp/pw/migrator.password'), true);
+  assert.equal(mentionsSetting('nothing here', 'audit_test'), false);
+});
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Real PostgreSQL
 
@@ -56,7 +79,18 @@ after(async () => { if (!pg.skip) await pg.teardown(); });
 const json = text => { try { return JSON.parse(text); } catch { assert.fail('stdout is one JSON object: ' + String(text).slice(0, 300)); } };
 const settingsStrings = () => [pg.database.host, pg.database.name, pg.database.migrator_user, pg.database.app_user, pg.database.migrator_password_file, pg.database.app_password_file, String(pg.database.port)]
   .filter(value => value && String(value).length > 3);
-const assertNoSettings = (label, text) => { for (const value of settingsStrings()) assert.ok(!text.includes(value), label + ' printed a configured value'); };
+/**
+ * Whether a printed text contains a configured value. Names, hosts and file paths are matched as substrings; a numeric value (the random
+ * port) only as a whole number, not preceded or followed by a letter or digit, because the fixed migration checksums (hex) can contain any
+ * run of digits.
+ */
+export function mentionsSetting(text, value) {
+  const item = String(value);
+  if (!/^[0-9]+$/.test(item)) return text.includes(item);
+  return new RegExp('(?<![A-Za-z0-9])' + item + '(?![A-Za-z0-9])').test(text);
+}
+const assertNoSettings = (label, text) => { for (const value of settingsStrings()) assert.ok(!mentionsSetting(text, value), label + ' printed a configured value'); };
+
 
 test('the migration template checksum is the sha256-utf8-lf-v1 of the template file', { skip }, () => {
   const status = pg.cli(['migrate', '--status']);
