@@ -21,15 +21,18 @@ import { control, releaseChecks, scratch } from './bookkeeping-replay-fixtures.m
 //   print (stdout text), rendezvous (wait until that many starts of this id are in the log).
 
 const CHECK = `import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
 const [id, ...rest] = process.argv.slice(2);
 const dir = '.scratch/exec';
 mkdirSync(dir, { recursive: true });
 const ctl = name => (existsSync(dir + '/' + name + '-' + id) ? readFileSync(dir + '/' + name + '-' + id, 'utf8') : null);
 const logFile = process.env.COORD_LOG || dir + '/log.jsonl';
 const note = phase => appendFileSync(logFile, JSON.stringify({ id, phase, at: Date.now(), pid: process.pid, argc: rest.length, label: process.env.COORD_LABEL || null }) + '\\n');
-note('start');
 const printed = ctl('print');
-process.stdout.write(printed !== null ? printed : 'ran ' + id + '\\n');
+const text = printed !== null ? printed : 'ran ' + id + '\\n';
+await new Promise(done => process.stdout.write(text, () => done()));
+note('start');
 const touched = ctl('touch');
 if (touched !== null) appendFileSync(touched.trim(), 'changed during the run\\n');
 const need = ctl('rendezvous');

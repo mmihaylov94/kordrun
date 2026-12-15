@@ -21,15 +21,18 @@ import { control, releaseChecks, scratch } from './bookkeeping-replay-fixtures.m
 //   print (stdout text), rendezvous (wait until that many starts of this id are in the log).
 
 const CHECK = `import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
 const [id, ...rest] = process.argv.slice(2);
 const dir = '.scratch/exec';
 mkdirSync(dir, { recursive: true });
 const ctl = name => (existsSync(dir + '/' + name + '-' + id) ? readFileSync(dir + '/' + name + '-' + id, 'utf8') : null);
 const logFile = process.env.COORD_LOG || dir + '/log.jsonl';
 const note = phase => appendFileSync(logFile, JSON.stringify({ id, phase, at: Date.now(), pid: process.pid, argc: rest.length, label: process.env.COORD_LABEL || null }) + '\\n');
-note('start');
 const printed = ctl('print');
-process.stdout.write(printed !== null ? printed : 'ran ' + id + '\\n');
+const text = printed !== null ? printed : 'ran ' + id + '\\n';
+await new Promise(done => process.stdout.write(text, () => done()));
+note('start');
 const touched = ctl('touch');
 if (touched !== null) appendFileSync(touched.trim(), 'changed during the run\\n');
 const need = ctl('rendezvous');
@@ -92,6 +95,14 @@ function intervals(list) {
   const map = new Map();
   for (const entry of list) { const key = entry.pid + ':' + entry.id; const item = map.get(key) ?? { id: entry.id, pid: entry.pid, label: entry.label }; item[entry.phase] = entry.at; map.set(key, item); }
   return [...map.values()];
+}
+/** Ground truth before a safety assertion: the fake command (found by the PID of its logged start) outlived its killed runner. EPERM means alive. */
+function assertOrphanAlive(root, id) {
+  const started = entries(root).filter(entry => entry.phase === 'start' && entry.id === id).at(-1);
+  assert.ok(started, 'the log has a start entry for ' + id);
+  let alive;
+  try { process.kill(started.pid, 0); alive = true; } catch (error) { alive = error.code === 'EPERM'; }
+  assert.equal(alive, true, 'the orphaned command is still alive (pid ' + started.pid + '); if this fails the environment ended it, not Kordrun');
 }
 const overlapping = list => list.flatMap((a, index) => list.slice(index + 1).filter(b => a.start < b.end && b.start < a.end).map(b => [a, b]));
 
@@ -279,6 +290,7 @@ test('AC8: a hard-killed runner leaves a live command: calls are refused or queu
   a.child.kill('SIGKILL');
   await a.done;
   assert.equal(a.signal !== null || a.code !== 0, true);
+  assertOrphanAlive(p.root, ids[1]);
 
   const refused = runSync(p, taskPath, file, ['--wait-minutes', '0']);
   assert.equal(refused.status, 3, refused.raw);
@@ -330,6 +342,7 @@ test('S1: a lock whose runner died but whose command still runs is not broken: f
   assert.ok(await waitFor(() => existsSync(lock)), 'the running command holds the gradle lock');
   owner.child.kill('SIGKILL');
   await owner.done;
+  assertOrphanAlive(p.root, 'unit');
   assert.ok(existsSync(lock), 'the dead runner left its lock behind');
 
   const busy = parsed(p.run(['verify', 'focused', taskPath, '--command', 'lint-check', '--shell', SHELL, '--wait-minutes', '0']));
