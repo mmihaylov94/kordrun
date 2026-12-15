@@ -56,6 +56,7 @@ export const SHARDS = Object.freeze([
     ['tests/device-scope.test.mjs', 28.3], ['tests/verify-run-race.test.mjs', 30, 'estimated'], ['tests/bookkeeping-replay.test.mjs', 128.8],
     ['tests/config-specialists.test.mjs', 0.5], ['tests/test-writer-routing.test.mjs', 53.7],
     ['tests/audit-e2e-feature.test.mjs', 420, 'estimated'], ['tests/verify-focused.test.mjs', 60, 'estimated'],
+    ['tests/resource-lock-race.test.mjs', 20, 'estimated'],
   ] },
   { id: 3, validate: false, packaging: false, files: [
     ['tools/workflow/workflow.test.mjs', 54], ['tests/ci-readiness.test.mjs', 141.8], ['tests/profile-record.test.mjs', 278.1],

@@ -7,9 +7,11 @@
 // evidence/NNN-coordination.json (written by verify run under the publication lock). Resource locks live outside the task:
 // <git-dir of the worktree>/kordrun/resource-locks/<group>.lock (plugin-runtime supplies the directory).
 import { createHash } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync,
+} from 'node:fs';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -114,36 +116,214 @@ export function activeRun({ list, read }, alive, { ownPid = null } = {}) {
 
 // ---------------------------------------------------------------------------------------------------------
 // Resource locks (exclusive_group). One file per group, created exclusively while one command of that group runs.
+//
+// F001/RF1, stale-lock recovery: a recoverer never moves or removes a lock other than the instance it judged stale, and a live
+// lock is never moved or exposed as free. An instance is identified by its token, or (unreadable content) by its file identity
+// (device, inode or file index, creation time). Recovery of an instance is serialized by a guard chain next to the lock,
+// `<lock>.break-<hash of the instance key>-<k>` for k = 1, 2, ...: each guard is created atomically and exclusively (a fully
+// written temporary file hard-linked into place) and names its recoverer (pid, token, platform, host). A recoverer takes the
+// first free k after judging every existing lower guard ended (same platform and host, and its PID dead or our own); a live
+// guard blocks, and a guard from another host or platform or with unreadable content blocks too (fails closed). Under its
+// guard the recoverer reads the lock again and moves it aside and deletes it only while it is still the judged instance. A
+// guard is never removed while its instance can still be removed: a recoverer that could not remove the instance releases only
+// its own guard, so the lower, ended guards keep the chain exclusive, and the chain is deleted only once the instance is gone
+// or valid (it can never come back). So at most one live recoverer acts on an instance, and only on that instance.
+// A new lock is written into an exclusively created file and then confirmed under the guard chain of that file's identity
+// before it counts as held: an empty lock judged unreadable (stale after 5 s) while its creator was stalled between creating and
+// writing it is therefore either removed (its creator then sees the lock gone and retries) or kept, never both removed and held.
+// A lock whose file identity cannot be checked (a stat error) is never judged and never proof (N2): busy at the limit.
+// Interruption: a recoverer killed while holding its guard leaves an ended guard, which the next recoverer skips (k + 1).
+// Limits: a guard whose PID was reused by a live process blocks until that process ends (fails closed, like a lock holder with
+// a reused PID). N9, theoretical: identity keys assume a file identity is not reused; a file system without creation times
+// (birthtimeNs 0) that reuses an inode number while an earlier chain of the same key is only partly deleted could let two
+// recoverers hold guards of one key at once. On a file system without hard links a guard is created by exclusive creation
+// instead, so a recoverer killed between creating and writing it leaves an unreadable guard that blocks recovery of that lock
+// until it is removed by hand. N4, unconfirmed: when a live recovery still blocks the confirmation of a new lock at the
+// deadline, the call returns busy with holder_pid null and leaves its own unconfirmed lock file, which names the calling
+// process and is recoverable once that process has ended. It is not removed: a blocking recoverer may be between its check
+// and its rename, and a freed name could let that rename hit a third process's new lock.
 
 /** The host hash every resource lock records (verify run and verify focused alike); null when the host name is unavailable. */
 export function localHostHash() { try { return sha256('kordrun-host:' + hostname()).slice(0, 16); } catch { return null; } }
 
 const RESOURCE_KIND = 'kordrun-resource-lock';
+const GUARD_KIND = 'kordrun-resource-lock-guard';
 const INVALID_STALE_MS = 5_000;
+/** How long a call waits for a recovery in progress (a live guard), also when waitMs is 0. */
+const GUARD_WAIT_MS = 5_000;
+const GUARD_CHAIN_MAX = 64;
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 /** Windows reserved device names (any case, with or without an extension) are never used as file names. */
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 /** A group name as a file name: kept when it is a plain, non-reserved name, otherwise hashed (never a path). */
 const lockName = group => (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(group) && !RESERVED.test(group) ? group : 'g-' + sha256(String(group)).slice(0, 32)) + '.lock';
-function readHolder(file) {
+/** The lock file read once: { missing } | { error } (unreadable now) | { invalid } (not a lock holder) | { holder }. */
+function lockState(file) {
   let text;
-  try { text = readFileSync(file, 'utf8'); } catch (error) { return error?.code === 'ENOENT' ? null : 'invalid'; }
+  try { text = readFileSync(file, 'utf8'); } catch (error) { return error?.code === 'ENOENT' ? { missing: true } : { error: true }; }
   try {
     const holder = JSON.parse(text);
-    return holder?.kind === RESOURCE_KIND && Number.isSafeInteger(holder.pid) && typeof holder.token === 'string' ? holder : 'invalid';
+    return holder?.kind === RESOURCE_KIND && Number.isSafeInteger(holder.pid) && typeof holder.token === 'string' ? { holder } : { invalid: true };
+  } catch { return { invalid: true }; }
+}
+function readHolder(file) {
+  const state = lockState(file);
+  return state.missing ? null : state.holder ?? 'invalid';
+}
+const randomPart = () => Math.random().toString(36).slice(2, 10);
+/** A file's identity: device, inode (file index on Windows) and creation time. */
+const identityOfStat = stat => 'i-' + stat.dev + '-' + stat.ino + '-' + stat.birthtimeNs;
+/** The identity of `file`, null when it does not exist, 'error' when it cannot be checked now. */
+function identityOf(file) {
+  try { return identityOfStat(statSync(file, { bigint: true })); } catch (error) { return error?.code === 'ENOENT' ? null : 'error'; }
+}
+/** Hard links unsupported by this file system (or not here): fall back to plain exclusive creation. */
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EISDIR', 'EINVAL']);
+/** The name prefix of the guard chain of one lock instance (key: 't-<token>' or a file identity). */
+const chainPrefix = (file, key) => file + '.break-' + sha256(key).slice(0, 16) + '-';
+const unlinkQuietly = path => { try { unlinkSync(path); } catch { /* gone already */ } };
+/** Exclusive creation with its full content: a written temporary file hard-linked into place. -> 'created' | 'exists' | 'error' */
+function createExclusive(path, text) {
+  const temporary = path + '.tmp-' + process.pid + '-' + randomPart();
+  try { writeFileSync(temporary, text, { flag: 'wx' }); } catch { return 'error'; }
+  try {
+    linkSync(temporary, path);
+    return 'created';
+  } catch (error) {
+    if (error?.code === 'EEXIST') return 'exists';
+    if (!NO_HARD_LINKS.has(error?.code)) return 'error';
+    // No hard links: plain exclusive creation, so the content follows the creation (see the limits above).
+    try { writeFileSync(path, text, { flag: 'wx' }); return 'created'; } catch (second) { return second?.code === 'EEXIST' ? 'exists' : 'error'; }
+  } finally { unlinkQuietly(temporary); }
+}
+/** A guard: null (missing), 'error' (unreadable now), 'invalid' (not a guard) or the guard. */
+function readGuard(path) {
+  let text;
+  try { text = readFileSync(path, 'utf8'); } catch (error) { return error?.code === 'ENOENT' ? null : 'error'; }
+  try {
+    const guard = JSON.parse(text);
+    return guard?.kind === GUARD_KIND && Number.isSafeInteger(guard.pid) ? guard : 'invalid';
   } catch { return 'invalid'; }
 }
 /**
- * Remove a lock judged stale, only while it is still the lock that was judged (same token, or still invalid): it is moved
- * aside first; should the moved file turn out to be a newer lock, it is linked back (exclusively) when the name is free.
+ * Take a guard in the chain of `key`: the first free k after every existing lower guard was judged ended (same platform and
+ * host, and its PID is ours or dead). -> { guard: path } | { blocked: { unverifiable } } (a live guard; a guard from another
+ * host or platform or with unreadable content; or a file system error). Synchronous: no guard of this process is ever seen live.
  */
-function breakResource(file, judged) {
-  const aside = file + '.stale-' + process.pid + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  try { renameSync(file, aside); } catch { return; }
-  const moved = readHolder(aside);
-  const same = judged === 'invalid' ? moved === 'invalid' : moved !== null && moved !== 'invalid' && moved.token === judged.token;
-  if (!same) { try { linkSync(aside, file); } catch { /* the name was taken meanwhile; the moved lock's holder keeps running */ } }
-  try { unlinkSync(aside); } catch { /* left under its unique name; never read again */ }
+function takeGuard(file, key, self) {
+  const prefix = chainPrefix(file, key);
+  const text = JSON.stringify({ schema_version: 1, kind: GUARD_KIND, pid: self.pid, token: self.token, platform: self.platform, host_hash: self.hostHash,
+    created_ms: Date.now() }) + '\n';
+  for (let k = 1, vanished = 0; k <= GUARD_CHAIN_MAX; k++) {
+    const path = prefix + k;
+    const created = createExclusive(path, text);
+    if (created === 'created') return { guard: path };
+    if (created === 'error') return { blocked: { unverifiable: false } };
+    const guard = readGuard(path);
+    if (guard === null) {
+      if (++vanished > GUARD_CHAIN_MAX) return { blocked: { unverifiable: false } };
+      k--; // the chain was finished and deleted meanwhile: try this name again
+      continue;
+    }
+    if (guard === 'error') return { blocked: { unverifiable: false } }; // being deleted, or briefly unreadable: look again
+    if (guard === 'invalid' || (guard.platform ?? null) !== self.platform || (guard.host_hash ?? null) !== self.hostHash) return { blocked: { unverifiable: true } };
+    if (guard.pid !== self.pid && self.alive(guard.pid) !== false) return { blocked: { unverifiable: false } };
+  }
+  return { blocked: { unverifiable: true } };
+}
+/** The names in the lock directory that start with `prefix`, never a lock file (a group name may contain dots). */
+function siblingsWith(file, prefix) {
+  try { return readdirSync(dirname(file)).filter(name => name.startsWith(prefix) && !name.endsWith('.lock')).map(name => join(dirname(file), name)); } catch { return []; }
+}
+/** Delete the whole guard chain of `key` (guards and temporary files): only once its instance is gone or valid for good. */
+function deleteChain(file, key) { for (const path of siblingsWith(file, basename(chainPrefix(file, key)))) unlinkQuietly(path); }
+/** Whether the lock file is provably still the judged instance: the same token, or the same file identity with content that is not a lock. */
+function stillJudged(file, judged) {
+  if (judged.token !== undefined) return lockState(file).holder?.token === judged.token;
+  if (typeof judged.identity !== 'string' || !judged.identity.startsWith('i-')) return false; // N2: 'error' is never proof
+  return identityOf(file) === judged.identity && lockState(file).invalid === true && identityOf(file) === judged.identity;
+}
+/**
+ * Whether the judged instance is provably finished for good: gone (missing, or another lock or file at the path), or, for an
+ * unreadable instance, now a valid lock (its content never changes back). An unreadable moment is not proof.
+ */
+function instanceFinished(file, judged) {
+  if (judged.token !== undefined) {
+    const state = lockState(file);
+    return state.missing === true || (state.holder !== undefined && state.holder.token !== judged.token);
+  }
+  const identity = identityOf(file);
+  if (identity === null) return true;
+  if (identity === 'error') return false;
+  return identity !== judged.identity || lockState(file).holder !== undefined;
+}
+/**
+ * Remove a lock instance judged stale, under its guard and only while it is still that instance (moved aside, then deleted).
+ * -> { progressed } (true: the instance is finished, whoever removed it) | { blocked: { unverifiable } }
+ */
+function breakResource(file, judged, self) {
+  const taken = takeGuard(file, judged.key, self);
+  if (!taken.guard) return taken;
+  let gone = false;
+  try {
+    if (stillJudged(file, judged)) {
+      const aside = file + '.stale-' + process.pid + '-' + Date.now().toString(36) + randomPart();
+      try { renameSync(file, aside); } catch { /* not moved (in use): retried later */ }
+      unlinkQuietly(aside);
+    }
+    gone = instanceFinished(file, judged);
+  } finally {
+    // Gone instances never come back, so their chain is finished; otherwise only our own guard is released.
+    if (gone) deleteChain(file, judged.key); else unlinkQuietly(taken.guard);
+  }
+  return { progressed: gone };
+}
+/**
+ * Create the lock file exclusively and write the holder into it. -> the new file's identity, or null when a lock exists.
+ * Other errors are thrown, as before.
+ */
+function createLock(file, text) {
+  let fd;
+  try { fd = openSync(file, 'wx'); } catch (error) {
+    if (error?.code === 'EEXIST') return null;
+    throw error;
+  }
+  try {
+    const identity = identityOfStat(fstatSync(fd, { bigint: true }));
+    const data = Buffer.from(text);
+    for (let at = 0; at < data.length;) at += writeSync(fd, data, at, data.length - at);
+    return identity;
+  } finally { closeSync(fd); }
+}
+/**
+ * Confirm a newly created lock under the guard chain of its file identity, so no recoverer that judged it unreadable can
+ * remove it after it counted as held. -> 'held' | 'lost' (removed meanwhile) | 'unconfirmed' (a recovery still blocks at the deadline)
+ */
+async function confirmLock(file, identity, self, deadline, pollMs, now) {
+  for (;;) {
+    const taken = takeGuard(file, identity, self);
+    if (taken.guard) {
+      if (lockState(file).holder?.token === self.token) {
+        deleteChain(file, identity); // our file is valid for good: its chain can never act again
+        return 'held';
+      }
+      if (instanceFinished(file, { identity })) {
+        deleteChain(file, identity); // our file is gone: removed by a recoverer before it counted as held
+        return 'lost';
+      }
+      unlinkQuietly(taken.guard); // unreadable at this moment: look again
+    }
+    const left = deadline - now();
+    if (left <= 0) return 'unconfirmed';
+    await sleep(Math.min(pollMs, Math.max(1, left)));
+  }
+}
+/** After a lock is held: chains and moved-aside files of other instances are leftovers (those instances are gone for good). */
+function sweepLeftovers(file, own) {
+  const keep = basename(chainPrefix(file, 't-' + own));
+  for (const path of [...siblingsWith(file, basename(file) + '.break-'), ...siblingsWith(file, basename(file) + '.stale-')]) {
+    if (!basename(path).startsWith(keep)) unlinkQuietly(path);
+  }
 }
 
 /**
@@ -160,36 +340,64 @@ function holderEnded(holder, pid, alive) {
  * PID is dead or is `pid` (a predecessor of this process), and its recorded command (child_pid) is provably stopped as a
  * process tree; a holder from another platform or host cannot be checked and counts as live (holder_unverifiable).
  * alive(pid, opts) -> true | false | 'unknown' ('unknown' counts as live).
- * waitMs 0 tries once. -> { token, queued_ms } | { busy: { group, holder_pid, waited_ms, holder_unverifiable } }
+ * Recovery follows the RF1 rules above. waitMs 0 tries once, except that a recovery in progress (a live guard) is waited for
+ * up to GUARD_WAIT_MS. -> { token, queued_ms } | { busy: { group, holder_pid, waited_ms, holder_unverifiable } }
  */
 export async function acquireResource({ dir, group, pid, commandId, platform, hostHash, alive, waitMs, pollMs = 100, now = Date.now }) {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, lockName(group));
   const started = now();
   const token = pid + '-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-  let invalidSince = null, holderPid = null, unverifiable = false;
+  const self = { pid, token, platform: platform ?? null, hostHash: hostHash ?? null, alive };
+  const guardDeadline = started + Math.max(waitMs ?? 0, GUARD_WAIT_MS);
+  let invalidSince = null, invalidIdentity = null, holderPid = null, unverifiable = false;
   for (;;) {
-    try {
-      writeFileSync(file, JSON.stringify({ schema_version: 1, kind: RESOURCE_KIND, pid, token, group, command_id: commandId ?? null, platform: platform ?? null,
-        host_hash: hostHash ?? null, acquired_ms: now() }) + '\n', { flag: 'wx' });
-      return { token, queued_ms: Math.max(0, now() - started) };
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
+    const identity = createLock(file, JSON.stringify({ schema_version: 1, kind: RESOURCE_KIND, pid, token, group, command_id: commandId ?? null,
+      platform: platform ?? null, host_hash: hostHash ?? null, acquired_ms: now() }) + '\n');
+    if (identity !== null) {
+      const confirmed = await confirmLock(file, identity, self, guardDeadline, pollMs, now);
+      if (confirmed === 'held') {
+        sweepLeftovers(file, token);
+        return { token, queued_ms: Math.max(0, now() - started) };
+      }
+      // 'unconfirmed': our file stays (it names this process, so it is recoverable once we have ended); never removed unguarded.
+      if (confirmed === 'unconfirmed') return { busy: { group, holder_pid: null, waited_ms: Math.max(0, now() - started), holder_unverifiable: false } };
+      continue; // 'lost': a recoverer removed it before it counted as held
     }
     const holder = readHolder(file);
     if (holder === null) continue;
-    let stale = false;
-    if (holder === 'invalid') { invalidSince ??= now(); stale = now() - invalidSince >= INVALID_STALE_MS; holderPid = null; unverifiable = false; }
-    else {
-      invalidSince = null;
+    let judged = null, guarded = false;
+    if (holder === 'invalid') {
+      const seen = identityOf(file);
+      if (seen === null) continue;
+      holderPid = null;
+      unverifiable = false;
+      if (seen === 'error') {
+        // N2: a file whose identity cannot be checked is an unreadable moment, never judged: the 5 s start over, busy at the limit.
+        invalidSince = invalidIdentity = null;
+      } else {
+        if (seen !== invalidIdentity) { invalidIdentity = seen; invalidSince = now(); }
+        if (now() - invalidSince >= INVALID_STALE_MS) judged = { key: seen, identity: seen };
+      }
+    } else {
+      invalidSince = invalidIdentity = null;
       holderPid = holder.pid;
       unverifiable = holder.platform !== (platform ?? null) || holder.host_hash !== (hostHash ?? null);
-      stale = !unverifiable && holderEnded(holder, pid, alive);
+      if (!unverifiable && holderEnded(holder, pid, alive)) judged = { key: 't-' + holder.token, token: holder.token };
     }
-    if (stale) { breakResource(file, holder); continue; }
+    if (judged) {
+      const broken = breakResource(file, judged, self);
+      if (broken.progressed) continue;
+      if (broken.blocked) {
+        // A live recovery in progress is waited for (it takes a few file operations); an unverifiable guard fails closed.
+        guarded = !broken.blocked.unverifiable;
+        unverifiable ||= broken.blocked.unverifiable;
+      }
+    }
     const waited = Math.max(0, now() - started);
-    if (waited >= (waitMs ?? 0)) return { busy: { group, holder_pid: holderPid, waited_ms: waited, holder_unverifiable: unverifiable } };
-    await sleep(Math.min(pollMs, Math.max(1, waitMs - waited)));
+    const limit = guarded ? guardDeadline - started : (waitMs ?? 0);
+    if (waited >= limit) return { busy: { group, holder_pid: holderPid, waited_ms: waited, holder_unverifiable: unverifiable } };
+    await sleep(Math.min(pollMs, Math.max(1, limit - waited)));
   }
 }
 /**

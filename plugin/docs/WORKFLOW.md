@@ -463,8 +463,22 @@ Coordination (issue #22; fixture-tested only; no live Dayflow or Claude acceptan
   (`kordrun/resource-locks`), held only while a command of that group runs. A call that cannot get it within
   `--wait-minutes` is refused `resource-busy`; the completed prefix stays resumable. The lock records the running command's child PID and start
   time and is judged stale only when the runner and that command's process tree have ended (an unknown status is
-  not stale). A holder from another host or platform, or a reused PID, cannot be judged: remove
-  `<git-dir>/kordrun/resource-locks/<group>.lock` by hand only after confirming its holder ended. The lock is per
+  not stale). Recovery of a stale lock (F001/RF1) never moves or removes a lock other than the one judged stale, so
+  a live lock is never exposed as free and at most one live owner exists: recoverers of one lock instance take
+  exclusively created guard files next to it (`<group>.lock.break-*`, a new one when an earlier recoverer died
+  holding its guard), and under the guard the lock is read again and removed only while it still carries the
+  judged token (or, for content that is not a lock, unchanged for 5 s, the same file identity). A lock whose file
+  identity cannot be checked is never judged. A new lock counts as held only after the same check, and leftover
+  guard files are removed once a lock is held. A call that finds a recovery in progress waits for it up to 5 s,
+  also with `--wait-minutes 0`; if that recovery still blocks the check of its new lock at the limit, the call is
+  refused `resource-busy` with `holder_pid: null` and leaves its own unconfirmed lock file, which names the
+  calling process and is recovered once that process has ended. A holder or guard from another host
+  or platform, or a reused PID, cannot be judged and fails closed (`resource-busy`): remove
+  `<git-dir>/kordrun/resource-locks/<group>.lock` (and its `.break-*` files) by hand only after confirming its
+  holder ended. Theoretical limit: on a file system without file creation times, an inode number reused while an
+  earlier guard chain of the same file identity is only partly deleted could let two recoverers hold guards at
+  once. On a file system without hard links, a recoverer killed while creating its guard can leave an
+  unreadable guard that needs the same manual removal. The lock is per
   worktree, not machine-wide: two worktrees can still collide on a shared device, adb or port.
 - An interrupted run resumes by request key (reason text does not matter), so a reworded retry runs only the
   remaining commands.
