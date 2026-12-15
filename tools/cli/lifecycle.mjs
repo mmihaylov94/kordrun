@@ -14,7 +14,7 @@ import { checkTarball } from './tar.mjs';
 import { LOCK_FILE, LOCK_LABEL, STATE_FILE, deleteState, emptyState, readHomeLock, readState, resolveHome, withHomeLock, writeState } from './state.mjs';
 import { installPlugin, removePlugin, replacePlugin, restorePlugin, verifyPlugin } from '../../scripts/plugin-package.mjs';
 import {
-  SWITCH_MARKER, collectorRunning, dataDirId, ensureCollectorRunning, hookDataDir, installCollector, main as collectorMain, mentionsPath, probeHealth,
+  SWITCH_MARKER, collectorRunning, dataDirId, ensureCollectorRunning, hookDataDir, installCollector, main as collectorMain, mentionsPath,
   MARKER_NOT_FILE_STEP, readInstall, restoreInterruptedSwitch, restoreWaitOf, switchMarkerNotFile, status as collectorStatus, uninstallCollector,
 } from '../workflow/collector.mjs';
 import { LEGACY_TASK_NAMES, TEST_PREFIX, candidateTaskNames } from '../workflow/collector-windows.mjs';
@@ -1702,4 +1702,5 @@ export async function report(ctx, deps) {
   return finish(result, EXIT.OK, 'checked');
 }
 
-export { probeHealth, dataDirId };
+export { dataDirId };
+export { probeHealth } from './health-probe.mjs';

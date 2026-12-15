@@ -15,7 +15,7 @@ import { permissions } from './permissions.mjs';
 import { TEST_PREFIX, createScheduler } from '../workflow/collector-windows.mjs';
 import { release as kernelRelease } from 'node:os';
 import { createSystemdScheduler } from './collector-systemd.mjs';
-import { probeHealth } from '../workflow/collector.mjs';
+import { probeHealth } from './health-probe.mjs';
 import { requireOverridesGuard } from '../workflow/machine-local.mjs';
 import { execFileSync } from 'node:child_process';
 

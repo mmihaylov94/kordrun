@@ -73,7 +73,7 @@ export const SHARDS = Object.freeze([
     ['tests/compat.test.mjs', 0.1], ['tests/collector-marker.test.mjs', 0.1], ['tests/kordrun-plugin-only.test.mjs', 11.3],
     ['tests/kordrun-guard.test.mjs', 28.8], ['tests/permission-profile.test.mjs', 1.7], ['tests/verification-route.test.mjs', 98.1],
     ['tests/batch-record.test.mjs', 44.7], ['tests/verify-run.test.mjs', 210.5], ['tests/routing-replay.test.mjs', 58.6],
-    ['tests/audit-e2e-bug.test.mjs', 300, 'estimated'], ['tests/verify-coordination.test.mjs', 120, 'estimated'],
+    ['tests/audit-e2e-bug.test.mjs', 300, 'estimated'], ['tests/verify-coordination.test.mjs', 120, 'estimated'], ['tests/probe-stall.test.mjs', 60, 'estimated'],
   ] },
 ].map(shard => Object.freeze({ ...shard, files: Object.freeze(shard.files.map(item => Object.freeze(item))) })));
 

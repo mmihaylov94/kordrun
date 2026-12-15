@@ -248,7 +248,17 @@ directory with them. A linked install directory (symbolic link or junction) is n
 and the link stays. The warning `collector-dir-kept` is shown whenever the directory is left in place (unrelated
 entries remain, or it cannot be removed because it is a link or still in use); the collector is still reported removed. Then run `npm uninstall -g kordrun`.
 Health waits make one final probe after their deadline, and `status` retries a missed probe once, so a loaded
-machine is less likely to report a healthy collector as stopped.
+machine is less likely to report a healthy collector as stopped. The `kordrun` command's health probe timeouts count
+only time during which the CLI process was responsive, so a collector that holds its own port is no longer reported as
+a port conflict only because the CLI process itself stalled (heavy I/O, a suspended laptop or VM). If the collector
+also stalls, the probe can still time out. Limitations: the `/control/stop` request keeps the collector's 3-second
+wall-clock timeout whenever `kordrun` stops the collector (for example `update`, `rollback`, `remove`, `recover`
+or `service stop`). If that request is missed during a stall, the stop falls back, after its wait, to a verified stop
+of the collector's supervisor process; a process that cannot be verified is not stopped, and the stop is reported as
+failed. The standalone
+collector's own probes also keep wall-clock timeouts: its `status` and `main` commands when run directly
+(`node <install>/app/collector.mjs ...`) and its startup port check. Both stay until a future, deliberate collector
+release, because changing them changes the collector identity.
 
 **Exit codes.** 0 ok; 1 refused, nothing changed; 2 usage (including a flag the command does not accept); 3 not
 installed; 4 installed but the collector is not healthy, or `init` installed the plugin but the collector part
