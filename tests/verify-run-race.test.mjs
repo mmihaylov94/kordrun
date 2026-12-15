@@ -14,7 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RUNTIME } from './runtime-fixtures.mjs';
@@ -211,6 +211,170 @@ test('verify run: a call during the owner\'s publication is refused run-in-progr
   assert.equal(c.out.status, 'already-verified');
   assert.equal(c.out.evidence_path, a2.out.evidence_path);
   assert.deepEqual(executionIds(p.root), ids, 'C executed nothing');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Follow-up F001 (finding RF2): writer-dispatch admission and formal verify-run admission are mutually exclusive.
+//
+// The recorder's writer gate (task-record.mjs enforceVerifyRun) only sees an already claimed run, and verify run's writer check
+// (verify-run.mjs admit) only sees a recorded dispatch; a writer recorded while verification sits between its writer check and its claim
+// is accepted although the run then executes with a writer active. Both orderings are driven with real processes and file barriers:
+//   verification wins: `verify run` stops at KORDRUN_TEST_VERIFY_ADMISSION_HOLD (inside admission, after the writer check, before the
+//     claim); a writer dispatch recorded through `runtime record` (single or batched) must then be refused or deferred, a READ ONLY
+//     dispatch must still be accepted, and the run completes with writer_dispatch_during_run false.
+//   writer wins: `runtime record` of a writer dispatch stops at KORDRUN_TEST_RECORD_HOLD (a recorder-side test-only hold, specified in
+//     the follow-up F001 report: after every gate check, including the shared admission mechanism, and before the record is written);
+//     `verify run` started meanwhile must not be admitted and, once the writer is recorded, refuses and executes nothing.
+
+const RECORD_HOLD_VARIABLE = 'KORDRUN_TEST_RECORD_HOLD';
+let eventCounter = 0;
+const eventFile = (p, event) => { const file = '.scratch/event-' + (++eventCounter) + '.json'; p.write(file, JSON.stringify(event)); return file; };
+const recordSync = (p, taskPath, event) => p.run(['record', taskPath, '--input', eventFile(p, event)]);
+/** The real `runtime record` as a separate process (it may be held by the recorder-side hold). */
+function startRecord(env, event, extraEnv, label, children) {
+  const { p, taskPath } = env;
+  const child = spawn(process.execPath, [RUNTIME, 'record', taskPath, '--input', eventFile(p, event)],
+    { cwd: p.root, env: { ...p.env, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const run = { label, child, stdout: '', stderr: '', closed: false, code: null, signal: null };
+  child.stdout.setEncoding('utf8').on('data', chunk => { run.stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { run.stderr += chunk; });
+  run.finished = new Promise(resolve => child.on('close', (code, signal) => { run.closed = true; run.code = code; run.signal = signal; resolve(run); }));
+  children.push(run);
+  return run;
+}
+function fullRoute(p, taskPath) {
+  p.write(taskPath + '/decisions/001-escalation.md', 'The fixture needs the full route.\n');
+  const result = recordSync(p, taskPath, { type: 'route', scope: null, route: 'full', source: 'escalation', triggers: ['risk-gate'], reason: 'fixture', evidence_path: 'decisions/001-escalation.md', quote: null });
+  assert.equal(result.status, 0, result.out);
+}
+const dispatchEvent = (p, taskPath, id, worker, { role = 'fixture-writer', ownership = ['src/a'] } = {}) => {
+  p.write(`${taskPath}/agents/${id}-prompt.md`, 'Prompt ' + id + '\n');
+  return { type: 'dispatch', dispatch_id: id, worker_id: worker, mode: 'new', role, ownership, prompt_path: `agents/${id}-prompt.md` };
+};
+/** The dispatch IDs of the task's records (the files under records/). */
+function recordedDispatches(p, taskPath) {
+  const directory = join(p.root, ...taskPath.split('/'), 'records');
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory).filter(name => name.endsWith('.json')).sort().map(name => JSON.parse(readFileSync(join(directory, name), 'utf8')))
+    .filter(record => record.event.type === 'dispatch').map(record => record.event.dispatch_id);
+}
+/** Cleanup shared by the RF2 tests: release every hold, then stop the child processes. */
+function cleanup(t, p, holds, children) {
+  t.after(async () => {
+    for (const hold of holds) { try { writeFileSync(hold, 'go'); } catch { /* the project directory is gone */ } }
+    for (const run of children) { try { run.child.kill('SIGKILL'); } catch { /* already gone */ } }
+    await Promise.race([Promise.all(children.map(run => run.finished)), delay(10000, undefined, { ref: false })]);
+  });
+}
+
+for (const batched of [false, true]) {
+  test(`RF2, verification wins: a writer dispatch recorded ${batched ? 'in a batch ' : ''}while verify run is held in admission is refused or deferred, a READ ONLY dispatch is accepted, and the run completes without a writer`, { timeout: 420000 }, async t => {
+    const env = fixture(t);
+    const { p, taskPath } = env;
+    fullRoute(p, taskPath);
+    const ids = selectV2(p, taskPath, decisions()).out.run.map(item => item.command_id);
+    assert.ok(ids.length >= 3, ids.join());
+    const decisionsFile = scratch(p, 'decisions.json', decisions());
+    const holdPath = join(p.root, '.scratch', 'hold', 'admission');
+    mkdirSync(dirname(holdPath), { recursive: true });
+    const children = [];
+    cleanup(t, p, [holdPath], children);
+    const readOnly = dispatchEvent(p, taskPath, 'D001', 'W-reviewer', { role: 'fixture-reviewer', ownership: ['READ ONLY'] });
+    const writer = dispatchEvent(p, taskPath, 'D002', 'W-writer');
+    const writerInput = batched ? { type: 'batch', batch_id: 'B001', events: [writer] } : writer;
+
+    // Verification is admitted far enough to have passed its writer check, and is held before its claim.
+    const startedA = Date.now();
+    const a = startRun(env, decisionsFile, { [HOLD_VARIABLE]: holdPath }, 'A', children);
+    await waitFor(() => reachedFiles(holdPath).length >= 1 || a.closed, 90000);
+    const aMs = Date.now() - startedA;
+    assert.equal(reachedFiles(holdPath).length, 1, 'A must stop at the admission hold\n' + describe(a));
+    assert.deepEqual(executionIds(p.root), [], 'nothing executes while A is held in admission');
+
+    // A READ ONLY dispatch at the same point is still accepted.
+    const accepted = recordSync(p, taskPath, readOnly);
+    assert.equal(accepted.status, 0, 'a READ ONLY dispatch is accepted while verification is admitted\n' + accepted.out);
+    // The writer: refused or deferred (it may wait for the admission to end, or be refused, e.g. task-locked); never recorded in this window.
+    const w = startRecord(env, writerInput, {}, 'W', children);
+    await waitFor(() => w.closed, Math.max(10000, aMs * 2));
+    assert.deepEqual(recordedDispatches(p, taskPath), ['D001'], 'the writer dispatch was recorded while verification was held between its writer check and its claim (' + describe(w) + ')');
+    if (w.closed) assert.notEqual(w.code, 0, 'a refused writer dispatch exits non-zero\n' + describe(w));
+
+    // Release: the run executes every command and publishes without a writer having been active.
+    writeFileSync(holdPath, 'go');
+    await finish(a, 240000);
+    const a2 = parsed({ status: a.code, stdout: a.stdout, out: describe(a) });
+    assert.equal(a.timedOut, undefined, 'A did not end by itself\n' + describe(a));
+    assert.equal(a2.status, 0, describe(a));
+    assert.equal(a2.out?.status, 'recorded', describe(a));
+    assert.equal(a2.out?.check?.verdict, 'passed', describe(a));
+    assert.deepEqual(executionIds(p.root), ids, 'every command ran once');
+    assert.equal(a2.out?.coordination?.writer_dispatch_during_run, false, 'the printed coordination: ' + JSON.stringify(a2.out?.coordination));
+    const coordinationFile = join(p.root, ...taskPath.split('/'), 'evidence', basename(a2.out.evidence_path).replace(/-verification\.json$/, '-coordination.json'));
+    assert.equal(JSON.parse(readFileSync(coordinationFile, 'utf8')).writer_dispatch_during_run, false, 'the coordination file');
+    assert.equal(checkV2(p, taskPath, inTask(taskPath, a2.out.evidence_path)).status, 0, 'verify check accepts the evidence');
+
+    // A deferred writer may be recorded only after the run; a refused one stays refused.
+    await finish(w, 120000);
+    assert.equal(w.timedOut, undefined, 'the writer record did not end by itself\n' + describe(w));
+    const after = recordedDispatches(p, taskPath);
+    if (w.code === 0) {
+      const finishedAt = Date.parse(JSON.parse(readFileSync(join(p.root, ...taskPath.split('/'), ...inTask(taskPath, a2.out.evidence_path).split('/')), 'utf8')).execution.finished_at);
+      const record = readdirSync(join(p.root, ...taskPath.split('/'), 'records')).map(name => JSON.parse(readFileSync(join(p.root, ...taskPath.split('/'), 'records', name), 'utf8')))
+        .find(item => item.event.type === 'dispatch' && item.event.dispatch_id === 'D002');
+      assert.ok(record && Date.parse(record.recorded_at) >= finishedAt, 'a deferred writer dispatch is recorded only after the run ended');
+    } else {
+      assert.deepEqual(after, ['D001'], 'a refused writer dispatch wrote nothing\n' + describe(w));
+    }
+  });
+}
+
+test('RF2, writer wins: a verify run started while a writer dispatch is between its gate checks and its record is not admitted, and refuses once the writer is recorded', { timeout: 420000 }, async t => {
+  const env = fixture(t);
+  const { p, taskPath } = env;
+  fullRoute(p, taskPath);
+  const decisionsFile = scratch(p, 'decisions.json', decisions());
+  const recordHold = join(p.root, '.scratch', 'hold', 'record'), admissionHold = join(p.root, '.scratch', 'hold', 'admission');
+  mkdirSync(dirname(recordHold), { recursive: true });
+  const children = [];
+  cleanup(t, p, [recordHold, admissionHold], children);
+  const writer = dispatchEvent(p, taskPath, 'D001', 'W-writer');
+
+  // The writer's admission is complete (every gate checked) and it is held before its record is written.
+  const startedW = Date.now();
+  const w = startRecord(env, writer, { [RECORD_HOLD_VARIABLE]: recordHold }, 'W', children);
+  await waitFor(() => reachedFiles(recordHold).length >= 1 || w.closed, 90000);
+  const wMs = Date.now() - startedW;
+  assert.equal(reachedFiles(recordHold).length, 1, 'the writer record must stop at the recorder hold before writing (the test-only hook ' + RECORD_HOLD_VARIABLE
+    + ' is missing or ineffective)\n' + describe(w));
+  assert.equal(w.closed, false, 'the writer record ended before the hold\n' + describe(w));
+  assert.deepEqual(recordedDispatches(p, taskPath), [], 'nothing is recorded while the writer is held');
+
+  // Verification starts now. It must not be admitted (it would not see the writer): it waits, or is refused, but never reaches its own hold.
+  const v = startRun(env, decisionsFile, { [HOLD_VARIABLE]: admissionHold }, 'V', children);
+  await waitFor(() => reachedFiles(admissionHold).length >= 1 || v.closed, Math.max(8000, wMs * 3));
+  assert.equal(reachedFiles(admissionHold).length, 0, 'verify run was admitted while a writer dispatch was between its gate checks and its record\n' + describe(v) + '\n' + describe(w));
+  assert.deepEqual(executionIds(p.root), [], 'nothing executes');
+
+  // Release the writer: it is recorded. Verification then refuses, whether it waited or already refused.
+  writeFileSync(recordHold, 'go');
+  await finish(w, 120000);
+  assert.equal(w.timedOut, undefined, 'the writer record did not end by itself\n' + describe(w));
+  assert.equal(w.code, 0, 'the writer won the admission, so its dispatch is recorded\n' + describe(w));
+  assert.deepEqual(recordedDispatches(p, taskPath), ['D001']);
+  await finish(v, 120000);
+  assert.equal(v.timedOut, undefined, 'verify run did not end by itself\n' + describe(v));
+  const refused = parsed({ status: v.code, stdout: v.stdout, out: describe(v) });
+  assert.equal(refused.status, 3, 'verify run is refused\n' + describe(v));
+  assert.equal(refused.out?.kind, 'kordrun-precondition', describe(v));
+  assert.ok(['writer-dispatch-active', 'run-in-progress', 'task-locked'].includes(refused.out?.code), 'the refusal code: ' + refused.out?.code + '\n' + describe(v));
+  assert.deepEqual(executionIds(p.root), [], 'the refused run executed nothing');
+  // A fresh run, with the writer recorded, is refused for the writer dispatch.
+  const fresh = parsed(p.run(['verify', 'run', taskPath, '--decisions', decisionsFile, '--shell', SHELL]));
+  assert.equal(fresh.status, 3, fresh.raw);
+  assert.equal(fresh.out?.code, 'writer-dispatch-active', fresh.raw);
+  assert.deepEqual(fresh.out?.details?.dispatch_ids, ['D001']);
+  assert.deepEqual(executionIds(p.root), [], 'nothing executed');
 });
 
 test('processAlive: a failed Windows process listing is unknown, never not running (follow-up F001, F3)', async t => {

@@ -10,7 +10,7 @@ import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir, projec
 import { openStore, pathKey } from './audit-store.mjs';
 import { STORE_ERROR_CODES } from './machine-local.mjs';
 import {
-  main as record, readTaskRecords, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
+  main as record, readTaskRecords, outstandingReviewAreas, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
   workerState, OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
@@ -634,6 +634,8 @@ export function consumerDeps(root, cwd = root, command = null) {
     taskConfiguration: (repoRoot, taskPath, options = {}) => taskConfiguration(repoRoot, taskPath, { ...options, files }),
     listBranchTasks: (repoRoot, options = {}) => listBranchTasks(repoRoot, { ...options, files }),
     readTaskRecords: (taskPath, options) => readTaskRecords(files.auditRoot, taskPath, options), workerState,
+    // Follow-up F001 RF3: the recorder's review coverage rule (the ready gate and status.md), for verify stats.
+    reviewOutstanding: records => outstandingReviewAreas(records),
     ...(command === 'dispatch-profile' ? { installedProfiles: ctx.installedProfiles(agentsDirectory()), env: process.env } : {}),
     // Live project agent and skill checks (routing.mjs, detectConfig git pattern) for dispatch-profile --agent and runtime routing.
     ...(command === 'dispatch-profile' || command === 'routing' ? {
@@ -697,6 +699,46 @@ async function verifyLiveness(files, taskPath) {
     list: rel => files.list(taskPath, rel),
     read: rel => files.read(taskPath, rel, { maxBytes: 256 * 1024 }),
     alive: (pid, options) => runner.processAlive(pid, options),
+  };
+}
+/**
+ * The recorder's writer-dispatch admission (follow-up F001 RF2): the verify run admission lock of the task, taken through the
+ * task-file root (repository or central audit tree) for a new writer dispatch. A live holder beyond the short wait refuses
+ * with verify-run-admission (exit 1, nothing written); a dead holder is recovered like verify run recovers it.
+ */
+async function writerAdmission(files, taskPath) {
+  const [runner, verifyRun] = await Promise.all([import('./process-runner.mjs'), import('./verify-run.mjs')]);
+  const deps = {
+    createTaskFile: (tp, rel, data) => files.create(tp, rel, data), removeTaskFile: (tp, rel) => files.remove(tp, rel),
+    moveTaskFile: (tp, from, to) => files.move(tp, from, to), makeTaskDir: (tp, rel, options) => files.mkdir(tp, rel, options),
+    taskFileExists: (tp, rel) => files.exists(tp, rel), readTaskFile: (tp, rel, options) => files.read(tp, rel, options),
+    processAlive: (pid, options) => runner.processAlive(pid, options),
+  };
+  return {
+    acquire() {
+      const result = verifyRun.acquireAdmissionSync(deps, taskPath, process.pid);
+      if (result.token) return result.token;
+      throw new Error('verify-run-admission: a verify run of this task (process ' + (result.refused.holder_pid ?? 'unknown') +
+        ') is being admitted; record writer dispatches after it publishes its evidence, or dispatch READ ONLY. Nothing was written.');
+    },
+    owns: token => verifyRun.ownsAdmission(deps, taskPath, token),
+    release: token => verifyRun.releaseAdmission(deps, taskPath, token),
+  };
+}
+/**
+ * TEST-ONLY recorder hold (follow-up F001 RF2 regression); undefined, and so inert, unless KORDRUN_TEST_RECORD_HOLD names a
+ * file path (relative paths resolve against the working directory). When set, record writes `<path>.<pid>.reached` after every
+ * check and the writer-dispatch admission, immediately before the first record file is written, then polls (synchronously)
+ * about every 50 ms until `<path>` exists, for at most 60 s, and continues either way.
+ */
+function testRecordHold(cwd) {
+  const value = process.env.KORDRUN_TEST_RECORD_HOLD;
+  if (!value) return undefined;
+  const release = resolve(cwd, value);
+  return () => {
+    writeFileSync(release + '.' + process.pid + '.reached', String(process.pid), 'utf8');
+    const deadline = Date.now() + 60_000;
+    while (!existsSync(release) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   };
 }
 async function consumer(command, args, root, cwd) {
@@ -1070,7 +1112,8 @@ async function run(command, args, root, cwd) {
       // Live project agent and skill checks for new and replacement dispatches (routing.mjs, detectConfig git pattern).
       code = await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
         repository: routing.repositoryDeps(root, git), ...(files.central ? { files } : {}),
-        ...(typeof taskPath === 'string' ? { verifyLiveness: await verifyLiveness(files, taskPath) } : {}) });
+        ...(typeof taskPath === 'string' ? { verifyLiveness: await verifyLiveness(files, taskPath), writerAdmission: await writerAdmission(files, taskPath) } : {}),
+        ...(testRecordHold(cwd) ? { recordHold: testRecordHold(cwd) } : {}) });
     } catch (error) {
       if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
       throw error;

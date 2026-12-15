@@ -459,34 +459,15 @@ const diagnostics = (message, code = 'usage') => ({ output: { kind: 'kordrun-dia
 const precondition = (code, message, details = {}) => ({ output: { kind: 'kordrun-precondition', code, message, details }, exitCode: 3 });
 
 /**
- * Review areas outstanding in the scope the recorder's `ready` gate checks (task-record.mjs): the latest started follow-up
- * (or the task when none was started). A review dispatch's areas belong to the follow-up active when it was dispatched (or
- * the task); its result sets their status, and an area without a reported status stays outstanding.
+ * Review areas outstanding (follow-up F001 RF3): the recorder's own rule (task-record.mjs outstandingReviewAreas, the rule of
+ * the ready gate and status.md), injected by the plugin runtime as deps.reviewOutstanding, relative to the latest delivery's
+ * PR (every unbound area before any delivery). null (unknown) without that injection, or when the records cannot be read
+ * (verifyStatsMain) or do not replay; this
+ * module keeps no second copy of the rule.
  */
-function reviewOutstanding(records) {
-  const dispatches = new Map(); // dispatch_id -> { scope, ids }
-  const scopes = new Map(); // scope -> Map(area -> status)
-  let active = null, latest = null;
-  const areasOf = scope => { if (!scopes.has(scope)) scopes.set(scope, new Map()); return scopes.get(scope); };
-  for (const record of records) {
-    const event = isObject(record?.event) ? record.event : record;
-    if (!isObject(event)) continue;
-    if (event.type === 'follow-up') {
-      if (event.action === 'start') { active = typeof event.follow_up_id === 'string' ? event.follow_up_id : null; latest = active; }
-      else if (event.action !== 'continue') active = null;
-      continue;
-    }
-    if (event.type === 'dispatch' && Array.isArray(event.review_areas) && event.review_areas.length) {
-      const ids = event.review_areas.map(item => item?.id).filter(id => typeof id === 'string');
-      dispatches.set(event.dispatch_id, { scope: active, ids });
-      for (const id of ids) areasOf(active).set(id, 'requested');
-    } else if (event.type === 'result' && dispatches.has(event.dispatch_id)) {
-      const { scope, ids } = dispatches.get(event.dispatch_id);
-      const coverage = Array.isArray(event.review_coverage) ? event.review_coverage : [];
-      for (const id of ids) areasOf(scope).set(id, coverage.find(item => item?.area === id)?.status ?? 'not-reported');
-    }
-  }
-  return [...(scopes.get(latest) ?? new Map())].filter(([, status]) => status !== 'covered').map(([id]) => id).sort();
+function reviewOutstanding(records, deps) {
+  if (typeof deps?.reviewOutstanding !== 'function') return null;
+  try { return deps.reviewOutstanding(records); } catch { return null; }
 }
 
 /**
@@ -550,8 +531,9 @@ export async function verifyStatsMain(args, deps) {
     for (const wait of Array.isArray(value.group_waits) ? value.group_waits : []) addQueue(wait?.queued_ms);
     for (const rerun of Array.isArray(value.reruns) ? value.reruns : []) count(reruns, rerun?.code ?? 'unknown');
   }
-  let records = [];
-  try { records = deps.readTaskRecords(taskPath, { tasksRoot: configuration.tasksRoot }) ?? []; } catch { records = []; }
+  // N1: records that cannot be read (or replayed) leave the review coverage unknown (null), never an empty list.
+  let records = [], recordsRead = true;
+  try { records = deps.readTaskRecords(taskPath, { tasksRoot: configuration.tasksRoot }) ?? []; } catch { records = []; recordsRead = false; }
   const repairRounds = {};
   for (const record of records) {
     const event = isObject(record?.event) ? record.event : record;
@@ -560,7 +542,7 @@ export async function verifyStatsMain(args, deps) {
   return { output: { kind: 'kordrun-verification-stats', schema_version: 1, configured: true, runs: runs.length, executions, duplicate_executions: duplicates,
     joined, already_verified: alreadyVerified, refusals: { by_code: refusals }, queue_ms: queue, admission_wait_ms: admissionWait,
     invalidated_runs: { by_cause: invalidated }, reruns: { by_code: reruns }, repair_rounds: { by_scope: repairRounds },
-    review_coverage: { outstanding: reviewOutstanding(records) } }, exitCode: 0 };
+    review_coverage: { outstanding: recordsRead ? reviewOutstanding(records, deps) : null } }, exitCode: 0 };
 }
 
 // ---------------------------------------------------------------------------------------------------------

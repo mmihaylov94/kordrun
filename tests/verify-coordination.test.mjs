@@ -708,3 +708,113 @@ test('AC17: evidence of a run with extra_args never answers or joins a request w
   await owner.done;
   assert.equal(owner.code, 0, shown(owner));
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Follow-up F001 (RF3): `verify stats` reports the same outstanding review areas as the recorder's ready gate, also across a follow-up.
+// The areas of a delivery are those requested since its first publication (see tests/review-coverage.test.mjs for the identity rule).
+
+const PR_ONE = 'https://github.com/example/repo/pull/1', PR_TWO = 'https://github.com/example/repo/pull/2';
+function reviewTask(t, slug) {
+  const { p, taskPath } = fixture(t, slug);
+  fullRoute(p, taskPath);
+  const ok = result => { assert.equal(result.status, 0, result.out); return result; };
+  const api = {
+    p, taskPath, ok,
+    review(id, worker, areas) { ok(dispatchCli(p, taskPath, id, worker, { role: 'fixture-reviewer', ownership: ['READ ONLY'], review_areas: areas.map(name => ({ id: name, description: 'Review of ' + name })) })); },
+    report(id, coverage) {
+      p.write(`${taskPath}/agents/${id}-result.md`, 'Result ' + id + '\n');
+      ok(recordCli(p, taskPath, { type: 'result', dispatch_id: id, outcome: 'completed', result_path: `agents/${id}-result.md`, review_coverage: coverage.map(([area, status]) => ({ area, status, note: status === 'covered' ? null : 'Not fully read.' })) }));
+    },
+    deliver(state, { pr = PR_ONE, head = 'a'.repeat(40) } = {}) {
+      p.write(`${taskPath}/delivery/001.md`, 'Delivery.\n');
+      return recordCli(p, taskPath, { type: 'delivery', state, evidence_path: 'delivery/001.md', head_sha: head, pr_url: pr, open_items: [] });
+    },
+    followUp() {
+      p.write(`${taskPath}/follow-ups/F001/prompt.md`, 'Follow-up request.\n');
+      ok(recordCli(p, taskPath, { type: 'follow-up', action: 'start', follow_up_id: 'F001', session_id: 'session-2', context_mode: 'reconstructed', prompt_path: 'follow-ups/F001/prompt.md' }));
+      // The full route (an escalation) so that a review dispatch is accepted in the follow-up.
+      ok(recordCli(p, taskPath, { type: 'route', scope: 'F001', route: 'full', source: 'escalation', triggers: ['risk-gate'], reason: 'fixture', evidence_path: 'follow-ups/F001/prompt.md', quote: null }));
+    },
+    outstanding() { const stats = parsed(p.run(['verify', 'stats', taskPath])); assert.equal(stats.status, 0, stats.raw); return [].concat(stats.out.review_coverage.outstanding).sort(); },
+    refusedReady(opts) { const result = api.deliver('ready', opts); assert.notEqual(result.status, 0, 'ready is refused\n' + result.out); assert.match(result.out, /review-coverage-outstanding:/); return result; }
+  };
+  return api;
+}
+
+test('RF3: verify stats lists the areas the ready gate refuses, across a follow-up, and shrinks only when a later review covers them', { timeout: 400000 }, t => {
+  const r = reviewTask(t, 'stats-carry');
+  r.review('D001', 'W-rev', ['area-a', 'area-b', 'area-c']);
+  r.report('D001', [['area-a', 'not-covered'], ['area-b', 'partial'], ['area-c', 'covered']]);
+  assert.deepEqual(r.outstanding(), ['area-a', 'area-b'], 'before any follow-up');
+  r.ok(r.deliver('published'));
+  r.refusedReady();
+  // A follow-up that requests no review areas: the outstanding areas carry forward, in the gate and in the statistics.
+  r.followUp();
+  r.ok(r.deliver('published'));
+  assert.deepEqual(r.outstanding(), ['area-a', 'area-b'], 'after a follow-up that requests no areas');
+  assert.match(r.refusedReady().out, /area-a/);
+  assert.match(r.refusedReady({ head: 'b'.repeat(40) }).out, /area-b/, 'a new head of the same PR is the same delivery');
+  // A later explicit review of one area resolves it only.
+  r.review('D002', 'W-rev-2', ['area-a']);
+  r.report('D002', [['area-a', 'covered']]);
+  r.ok(r.deliver('published'));
+  assert.deepEqual(r.outstanding(), ['area-b']);
+  const refused = r.refusedReady();
+  assert.match(refused.out, /area-b/);
+  assert.doesNotMatch(refused.out, /area-a/, 'the covered area is no longer listed by the gate');
+  r.review('D003', 'W-rev-3', ['area-b']);
+  r.report('D003', [['area-b', 'covered']]);
+  r.ok(r.deliver('published'));
+  assert.deepEqual(r.outstanding(), []);
+  r.ok(r.deliver('ready'));
+});
+
+test('RF3: verify stats and the ready gate both ignore an area outstanding for a delivery of another PR', { timeout: 300000 }, t => {
+  const r = reviewTask(t, 'stats-other-pr');
+  r.review('D001', 'W-rev', ['first-pr-area']);
+  r.report('D001', [['first-pr-area', 'not-covered']]);
+  r.ok(r.deliver('published', { pr: PR_ONE }));
+  assert.deepEqual(r.outstanding(), ['first-pr-area']);
+  r.refusedReady({ pr: PR_ONE });
+  r.followUp();
+  r.ok(r.deliver('published', { pr: PR_TWO, head: 'b'.repeat(40) }));
+  assert.deepEqual(r.outstanding(), [], 'the area belongs to the delivery of the first PR');
+  r.ok(r.deliver('ready', { pr: PR_TWO, head: 'b'.repeat(40) }));
+});
+
+// Follow-up F001 (N1): when the task records cannot be read or replayed inside `verify stats`, it cannot tell which review areas are outstanding.
+// It still exits 0 with every count it computes from the evidence, but reports the outstanding list as null (unknown), never as [] (none).
+// Through the CLI a damaged record is refused earlier (taskConfiguration reads the records: task-invalid, exit 3), so the reader that fails inside
+// the command is injected: verifyStatsMain in this process with the runtime's own deps and a readTaskRecords that throws.
+test('N1: verify stats reports review_coverage.outstanding as null, not [], when the task records cannot be read, and keeps its other counts', { timeout: 400000 }, async t => {
+  const { p, taskPath } = fixture(t, 'stats-unreadable');
+  fullRoute(p, taskPath);
+  const ok = result => { assert.equal(result.status, 0, result.out); return result; };
+  ok(dispatchCli(p, taskPath, 'D001', 'W-rev', { role: 'fixture-reviewer', ownership: ['READ ONLY'], review_areas: [{ id: 'unread-area', description: 'Review of unread-area' }] }));
+  p.write(`${taskPath}/agents/D001-result.md`, 'Result D001\n');
+  ok(recordCli(p, taskPath, { type: 'result', dispatch_id: 'D001', outcome: 'completed', result_path: 'agents/D001-result.md', review_coverage: [{ area: 'unread-area', status: 'not-covered', note: 'Not read.' }] }));
+  // Some evidence, so that the other counts are not all zero.
+  const run = runSync(p, taskPath, scratch(p, 'a.json', decisionsV2(['checks'])));
+  assert.equal(run.status, 0, run.raw);
+
+  const { verifyStatsMain } = await coordination();
+  const { consumerDeps } = await import('../tools/workflow/plugin-runtime.mjs');
+  const stats = async overrides => {
+    const saved = process.env;
+    process.env = { ...p.env };
+    try { return await verifyStatsMain([taskPath], { ...consumerDeps(p.root, p.root, 'verify'), ...overrides }); } finally { process.env = saved; }
+  };
+  const withoutReview = out => ({ ...out, review_coverage: undefined });
+
+  const healthy = await stats({});
+  assert.equal(healthy.exitCode, 0);
+  assert.deepEqual(healthy.output.review_coverage.outstanding, ['unread-area'], 'control: readable records list the outstanding area');
+  assert.equal(healthy.output.runs, 1, 'control: the run is counted');
+  assert.ok(healthy.output.executions.total >= 1);
+
+  const unreadable = await stats({ readTaskRecords: () => { throw new Error('the records cannot be replayed'); } });
+  assert.equal(unreadable.exitCode, 0, 'stats still succeeds');
+  assert.equal(unreadable.output.kind, 'kordrun-verification-stats');
+  assert.equal(unreadable.output.review_coverage.outstanding, null, 'the outstanding list is unknown (null), not empty');
+  assert.deepEqual(withoutReview(unreadable.output), withoutReview(healthy.output), 'every other count is still computed from the evidence');
+});

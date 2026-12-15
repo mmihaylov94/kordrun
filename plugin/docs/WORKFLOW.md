@@ -380,7 +380,7 @@ and keeps `verify select` and `verify check`), 3 a precondition: `config-changed
 `failed-evidence-exists` (failed evidence for the same snapshot and inputs; fix the cause or pass `--rerun --reason <text>`) or
 `shell-unavailable` (pwsh or powershell.exe; /bin/sh or Git Bash outside System32; nothing ran) or
 `run-in-progress` (`state.json` of an unfinished run records an owner or a child process that is still alive,
-including an owner that is publishing its evidence, or another call holds the admission lock; nothing ran; retry
+including an owner that is publishing its evidence, or another call or a writer dispatch record holds the admission lock; nothing ran; retry
 after it ends) or `run-status-unknown` (Windows only: the process listing needed to tell whether that
 command is still running failed, so it is not provably stopped; details `run_dir`, `command_id`, `runner_alive`,
 `command_status: "unknown"`; nothing ran). The listing is Windows PowerShell's `Get-CimInstance Win32_Process`;
@@ -404,7 +404,10 @@ exclusively created `evidence/verify-run.lock.break`; under it the lock is read 
 when it is still the lock judged stale (same token), and acquisition is then retried by exclusive creation. A break
 file left by an ended recoverer is removed by the same rule (30 s age limit). Known limit: two calls that judge the
 same leftover break file stale at the same moment can both proceed; that needs a recoverer that died inside its few
-file operations plus concurrent calls. Shell lookup searches only absolute
+file operations plus concurrent calls. As a defensive check against that limit, verify run confirms the lock is still
+its own before its claim, and the runtime recorder, which takes the same lock for a writer dispatch, confirms it
+immediately before writing the records; otherwise the recorder refuses with `verify-run-admission:` and writes
+nothing. Shell lookup searches only absolute
 PATH entries, and on Windows skips a bash.exe in System32 or WindowsApps also when it is reached through a link or
 junction from another PATH directory. When the runtime receives SIGINT, SIGTERM or SIGHUP, or exits, it kills the running
 command's process tree; a hard kill (SIGKILL, or closing the console on Windows) bypasses that and can leave the
@@ -458,7 +461,10 @@ Coordination (issue #22; fixture-tested only; no live Dayflow or Claude acceptan
   unfinished; details list `dispatch_ids` and the recovery (finish, cancel or fail them in the records). It is
   checked after `already-verified`; if the task records cannot be read it refuses (fails closed). At publication
   the recheck only sets `writer_dispatch_during_run` in the coordination file and does not fail the evidence.
-  The recorder refuses a writer dispatch while a run is active (AUDIT.md).
+  The recorder refuses a writer dispatch while a run is active, and holds the same admission lock
+  (`evidence/verify-run.lock`) while it records one, so a writer and a run are never admitted together; a run
+  in admission makes it refuse with `verify-run-admission:` (AUDIT.md, Verification coordination). Such a
+  record creates the task's `evidence/` directory, which holds the lock, when it does not exist yet.
 - Commands with an `exclusive_group` run under a per-worktree lock in the git directory
   (`kordrun/resource-locks`), held only while a command of that group runs. A call that cannot get it within
   `--wait-minutes` is refused `resource-busy`; the completed prefix stays resumable. The lock records the running command's child PID and start
@@ -643,7 +649,8 @@ Used after `--full`, an explicit request for the full workflow, or an escalation
 7. Consolidate findings by owner into a `repair-round` record; resume only those owners and the round's
    independent reviewer for targeted re-review. At most two repair rounds; round 3 only with a recorded
    user authorization, otherwise a checkpoint, not a replacement agent to reset the limit. Record
-   `review_coverage` in each review result; outstanding areas block `ready`.
+   `review_coverage` in each review result; outstanding areas block `ready` of their delivery (the PR), also
+   across follow-ups and new commits, until a later review reports them `covered` (AUDIT.md).
 8. Apply consolidated exact reviewed prose changes. Substantive documentation/instruction changes
    return through affected verification/review. Inspect the final diff and reconcile all open items.
 9. Use commit and CI guidance. Wait for every worker. Never merge automatically.

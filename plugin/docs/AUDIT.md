@@ -172,7 +172,11 @@ A READ ONLY review dispatch may carry `"review_areas": [{"id": "...", "descripti
 refused on writer dispatches). Its result then carries `"review_coverage": [{"area": "...", "status":
 "covered|partial|not-covered", "note": "..."}]` listing exactly the requested areas; `partial` and
 `not-covered` need a note. An area is outstanding when its latest status is not `covered` or its review
-result had no coverage. A later re-review that covers it clears it.
+result had no coverage. A later re-review that covers it clears it. An area belongs to the delivery, identified by
+its PR (`pr_url`), of the first published, ready or merged delivery record after the dispatch that requested it;
+until then it is unbound and belongs to the next PR delivered. The head does not matter, so the area carries
+forward across follow-ups, `continue`, worker replacements, sessions, escalations and new commits of that PR, and
+only a later review result that reports it `covered` resolves it. Records without `review_areas` add nothing.
 
 ### Repair round
 
@@ -320,19 +324,35 @@ evidence_path. These are reported observations, not live approvals. Only record 
 current-head check/acceptance rules in kordrun:ci have passed. Only record merged after explicit user
 authorization and an observed merge. The helper itself grants neither permission.
 
-A `ready` delivery in the latest follow-up scope (or the task) is refused while a review area is outstanding:
-`review-coverage-outstanding: <area> (<status> by <dispatch>)`.
+A `ready` delivery of a PR is refused while an area of that PR, or an area not yet bound to a delivery, is
+outstanding: `review-coverage-outstanding: <area> (<status> by <dispatch>), ... in the delivery of <pr_url>`. Areas
+of another PR do not block it. status.md (Review coverage) and `verify stats` list, by the same rule, only the areas
+outstanding for the latest delivery's PR (every unbound area before any delivery): areas still outstanding for an
+earlier PR are not listed there, but the ready gate of that PR still enforces them. `verify stats` prints null when
+the task records cannot be read or replayed.
 
 ### Verification coordination (issue #22)
 
 Fixture-tested only; no live Dayflow or Claude acceptance. When the plugin runtime records a writer dispatch
 (ownership not exactly `["READ ONLY"]`, including empty ownership) it injects liveness of `verify run`: a live
 run refuses it with `verify-run-active: <run_dir> (<command>)`, and a run whose status cannot be determined with
-`verify-run-status-unknown:`. The runtime's own writer gate (`verify run`) fails closed: when the task records
+`verify-run-status-unknown:`. For such a writer dispatch, single or in a batch, the runtime recorder also takes the
+task's verify run admission lock (`evidence/verify-run.lock`, holder `"record"`) after every event is validated,
+checks run liveness again under it and keeps it until the records are written. Immediately before writing, it
+confirms that the lock is still its own, as verify run does before its claim (a defensive check for the known
+stale-break limit in WORKFLOW.md); otherwise it refuses with `verify-run-admission:` and writes nothing. Such a
+record creates the task's `evidence/` directory, which holds the lock, when it does not exist yet, also in an
+unconfigured task. Writer-dispatch admission and verify
+run admission are therefore mutually exclusive: a writer recorded first makes a later run refuse
+`writer-dispatch-active` (a run that meets the held lock waits up to 60 s, then refuses `run-in-progress`), and a
+run in admission makes the writer wait up to 2 s and then refuse with `verify-run-admission:` (exit 1, nothing
+written; record it after the run publishes, or dispatch READ ONLY). A lock left by an ended recorder or run is
+recovered as stale by the verify run rule. Lock order: the task write lock, then the admission lock; verify run
+never takes the task write lock, so neither waits for the other in the opposite order. The runtime's own writer gate (`verify run`) fails closed: when the task records
 cannot be read it refuses with a precondition instead of passing. At publication the runtime rechecks writers
 and only sets `writer_dispatch_during_run` in the coordination file; it does not fail the evidence.
-READ ONLY dispatches are never gated. The legacy recorder CLI skips the check, and
-replay never applies it. Evidence additions under the task directory: `evidence/requests/NNNNNN.json` (one
+READ ONLY dispatches are never gated and never take the lock. The legacy recorder CLI and a direct `recordTask`
+call without the runtime's injection skip both the check and the lock, and replay never applies them. Evidence additions under the task directory: `evidence/requests/NNNNNN.json` (one
 entry per configured `verify run` or `verify focused` call, including joins and refusals),
 `evidence/NNN-run/joins/<token>.json`, `evidence/NNN-coordination.json` (waits, reruns with their reasons,
 invalidation) and, outside the task, the per-worktree `exclusive_group` locks in the git directory
@@ -530,8 +550,8 @@ PID, and while a command runs its child PID, then `phase: "publishing"` from the
 written; a retry exits 3 `run-in-progress` while the owner or its command is alive, or `run-status-unknown` on Windows
 when the process listing fails and its status cannot be determined; nothing is written then, and the task stays
 refused while the Windows PowerShell `Get-CimInstance` listing keeps failing, with no override; per-command results and output
-files), `evidence/verify-run.lock` only while one call is being admitted or is publishing its evidence (removed
-before any command runs and again after publication; it is
+files), `evidence/verify-run.lock` only while one call is being admitted or is publishing its evidence, or while
+the runtime recorder records a writer dispatch (removed before any command runs and again after publication; it is
 never part of the evidence; a stale one is recovered under an exclusive `evidence/verify-run.lock.break`, which exists
 only during that recovery; both can remain after a hard kill and are recovered by the next call once their holder has
 ended), `evidence/NNN-after-content.json` only when content changed during the run (status

@@ -299,6 +299,9 @@ function allocate(deps, taskPath, names) {
 // runs the completed-evidence recheck, the active-run and run-status-unknown checks, scanRuns and the claim of a new or
 // interrupted run. It is removed before the first command starts and on every return or throw inside admission; commands
 // never run under it. A second call waits (polling) while the holder is alive and then refuses run-in-progress.
+// Follow-up F001 RF2: the runtime `record` command takes the same lock for a new writer dispatch (acquireAdmissionSync), so
+// writer-dispatch admission and verify run admission are mutually exclusive. Lock order: the task write lock, then this lock;
+// verify run never takes the task write lock.
 
 const LOCK_REL = 'evidence/verify-run.lock';
 const LOCK_KIND = 'kordrun-verify-run-admission-lock';
@@ -334,7 +337,8 @@ function invalidLongEnough(seen, rel) {
   seen[rel] ??= Date.now();
   return Date.now() - seen[rel] >= LOCK_INVALID_STALE_MS;
 }
-const marker = (kind, pid, token) => { const ms = Date.now(); return json({ schema_version: 1, kind, pid, token, acquired_ms: ms, acquired_at: iso(ms) }); };
+/** A lock marker; the recorder's admission adds holder: "record" (readers ignore it; liveness is by PID and age). */
+const marker = (kind, pid, token, extra = {}) => { const ms = Date.now(); return json({ schema_version: 1, kind, pid, token, acquired_ms: ms, acquired_at: iso(ms), ...extra }); };
 
 /**
  * Recover the stale lock that was judged stale (`judged`: its content, or 'invalid'). Recoverers are serialized by an
@@ -390,39 +394,80 @@ async function acquireAdmission(deps, taskPath, ownPid, { waitMs = deps.admissio
   const platform = deps.platform ?? process.platform;
   const busyLimitMs = deps.publishBusyLimitMs ?? LOCK_WAIT_MS;
   for (;;) {
-    try {
-      deps.createTaskFile(taskPath, LOCK_REL, marker(LOCK_KIND, ownPid, token));
-      return { token };
-    } catch (error) {
-      if (error?.code !== 'EEXIST') {
-        // F002 m2: at publication (unbounded wait, every command already ran) a Windows lock file that is briefly busy or
-        // delete-pending (EPERM, EACCES, EBUSY) is polled instead of failing the owner, but only on Windows and only while
-        // these errors have lasted less than LOCK_WAIT_MS (deps.publishBusyLimitMs in tests); then the original error is
-        // thrown. The claim stays with the owner's PID, so once the owner has exited a retry resumes and publishes with
-        // nothing executed again. Admission (bounded wait) fails on these errors at once, before anything ran.
-        const busy = waitMs === Infinity && platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code);
-        if (busy) {
-          busySince ??= Date.now();
-          if (Date.now() - busySince < busyLimitMs) { await sleep(pollMs); continue; }
-        }
-        throw error;
+    const attempt = admissionAttempt(deps, taskPath, ownPid, token, seen);
+    if (attempt.acquired) return { token };
+    if (attempt.error) {
+      // F002 m2: at publication (unbounded wait, every command already ran) a Windows lock file that is briefly busy or
+      // delete-pending (EPERM, EACCES, EBUSY) is polled instead of failing the owner, but only on Windows and only while
+      // these errors have lasted less than LOCK_WAIT_MS (deps.publishBusyLimitMs in tests); then the original error is
+      // thrown. The claim stays with the owner's PID, so once the owner has exited a retry resumes and publishes with
+      // nothing executed again. Admission (bounded wait) fails on these errors at once, before anything ran.
+      const busy = waitMs === Infinity && platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(attempt.error?.code);
+      if (busy) {
+        busySince ??= Date.now();
+        if (Date.now() - busySince < busyLimitMs) { await sleep(pollMs); continue; }
       }
-      busySince = null;
+      throw attempt.error;
     }
-    const lock = readLock(deps, taskPath);
-    if (lock === null) { delete seen[LOCK_REL]; continue; }
-    let stale;
-    if (lock === 'invalid') stale = invalidLongEnough(seen, LOCK_REL);
-    else { delete seen[LOCK_REL]; holder = lock.pid; stale = lockStale(deps, lock, ownPid); }
-    if (stale && breakStaleLock(deps, taskPath, ownPid, lock, seen)) { delete seen[LOCK_REL]; continue; }
+    busySince = null;
+    if (attempt.holder !== undefined) holder = attempt.holder;
+    if (attempt.retry) continue;
     if (Date.now() - started >= waitMs) return { refused: { admission: true, holder_pid: holder, waited_ms: Date.now() - started } };
     await sleep(pollMs);
   }
 }
-/** True while the lock file is still ours (a defensive check before the claim; recovery only moves a lock judged stale). */
-const ownsAdmission = (deps, taskPath, token) => { const lock = readLock(deps, taskPath); return lock !== null && lock !== 'invalid' && lock.token === token; };
-/** Remove the lock if it is still ours. */
-function releaseAdmission(deps, taskPath, token) {
+/**
+ * One admission attempt, shared by verify run (acquireAdmission) and the recorder's writer-dispatch admission
+ * (acquireAdmissionSync): create the lock exclusively, or read the existing one and recover it when it is stale.
+ * Returns { acquired: true }, { error } for a creation error other than EEXIST, or { retry, holder } (retry: try again at once).
+ */
+function admissionAttempt(deps, taskPath, ownPid, token, seen, extra = {}) {
+  try {
+    deps.createTaskFile(taskPath, LOCK_REL, marker(LOCK_KIND, ownPid, token, extra));
+    return { acquired: true };
+  } catch (error) {
+    if (error?.code !== 'EEXIST') return { error };
+  }
+  const lock = readLock(deps, taskPath);
+  if (lock === null) { delete seen[LOCK_REL]; return { retry: true }; }
+  let stale, holder;
+  if (lock === 'invalid') stale = invalidLongEnough(seen, LOCK_REL);
+  else { delete seen[LOCK_REL]; holder = lock.pid; stale = lockStale(deps, lock, ownPid); }
+  if (stale && breakStaleLock(deps, taskPath, ownPid, lock, seen)) { delete seen[LOCK_REL]; return { retry: true, holder }; }
+  return { retry: false, holder };
+}
+/**
+ * The recorder's side of the admission lock (follow-up F001 RF2). Writer-dispatch admission and verify run admission are
+ * mutually exclusive through this one lock file: the runtime `record` command takes it, while it holds the task write lock,
+ * for a new writer dispatch (ownership other than exactly ["READ ONLY"]), single or batched, from its verify-run check until
+ * the record is written. Lock order: task write lock, then admission lock; verify run never takes the task write lock, so the
+ * two never wait for each other in opposite orders. Synchronous (the recorder is synchronous): polls every pollMs (default 50)
+ * for at most waitMs (default 2 s), recovering a stale lock (a dead recorder or verify run) by the same rule as verify run.
+ * Returns { token } or { refused: { holder_pid, waited_ms } }; a creation error other than EEXIST is thrown.
+ */
+export function acquireAdmissionSync(deps, taskPath, ownPid, { waitMs = 2_000, pollMs = 50 } = {}) {
+  const started = Date.now();
+  const token = ownPid + '-record-' + started.toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  const seen = {};
+  let holder = null;
+  deps.makeTaskDir(taskPath, 'evidence');
+  for (;;) {
+    const attempt = admissionAttempt(deps, taskPath, ownPid, token, seen, { holder: 'record' });
+    if (attempt.acquired) return { token };
+    if (attempt.error) throw attempt.error;
+    if (attempt.holder !== undefined) holder = attempt.holder;
+    if (attempt.retry) continue;
+    if (Date.now() - started >= waitMs) return { refused: { holder_pid: holder, waited_ms: Date.now() - started } };
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pollMs);
+  }
+}
+/**
+ * True while the lock file is still ours: a defensive check before verify run's claim and before the recorder writes a writer
+ * dispatch (follow-up F001 N5); recovery only moves a lock judged stale.
+ */
+export const ownsAdmission = (deps, taskPath, token) => { const lock = readLock(deps, taskPath); return lock !== null && lock !== 'invalid' && lock.token === token; };
+/** Remove the lock if it is still ours (verify run, and the recorder's writer-dispatch admission). */
+export function releaseAdmission(deps, taskPath, token) {
   if (!ownsAdmission(deps, taskPath, token)) return;
   try { deps.removeTaskFile(taskPath, LOCK_REL); } catch { /* a later call recovers it once this process has ended */ }
 }
@@ -637,7 +682,7 @@ export async function verifyRunMain(args, deps) {
     const admission = await acquireAdmission(deps, taskPath, ownPid);
     coordination.waited_ms = Date.now() - callStartedMs;
     if (admission.refused) {
-      return finish(precondition('run-in-progress', 'another verify run (process ' + (admission.refused.holder_pid ?? 'unknown') + ') is admitting a run for this task; wait for it, then run verify run again',
+      return finish(precondition('run-in-progress', 'another verify run or a writer dispatch record (process ' + (admission.refused.holder_pid ?? 'unknown') + ') holds the admission lock of this task; wait for it, then run verify run again',
         { ...admission.refused, request_key: key, same_request: null }));
     }
     let step;
@@ -899,8 +944,9 @@ export async function verifyRunMain(args, deps) {
   };
   const evidencePath = 'evidence/' + number + '-verification.json';
   const text = json(evidence);
-  // Writer dispatches recorded while this run was active (the recorder refuses them when it can see the run; this recheck
-  // covers the window between the recorder's task lock and the admission lock). Content changes are caught by the fingerprint.
+  // Writer dispatches recorded while this run was active (the recorder refuses them under the shared admission lock while the
+  // run is admitted or active; this recheck stays as a second line, for example for records written without the runtime).
+  // Content changes are caught by the fingerprint.
   // Unreadable records at publication: null (unknown); the evidence itself is not changed by this recheck.
   try { coordination.writer_dispatch_during_run = writerDispatches().length > 0 || writerDispatchSince(startedMs); } catch { coordination.writer_dispatch_during_run = null; }
   const coordinationPath = 'evidence/' + number + '-coordination.json';

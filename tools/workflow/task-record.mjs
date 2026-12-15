@@ -657,7 +657,7 @@ function evidence(task, event) {
 }
 function stateFor(records) {
   const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [],
-    config_records: [], overrides: [], progress: { phase: null, open: new Map(), states: [] }, routes: [], repair_rounds: [], review: new Map() };
+    config_records: [], overrides: [], progress: { phase: null, open: new Map(), states: [] }, routes: [], repair_rounds: [], review: newReviewState() };
   // Repair rounds stay open until a later overlapping round, an outcome or a delivery in their scope (decision 002 item 2).
   const closeRounds = scope => { for (const round of state.repair_rounds) if (round.scope === scope) round.open = false; };
   for (const record of records) {
@@ -773,10 +773,7 @@ function stateFor(records) {
       const round = Object.hasOwn(event, 'repair_round') ? state.repair_rounds.filter(item => item.open && item.scope === scope && item.event.round === event.repair_round &&
         (Object.hasOwn(item.event.findings_by_owner, event.worker_id) || item.event.reviewer === event.worker_id)).at(-1) ?? null : null;
       state.dispatches.set(event.dispatch_id, { event, result: null, scope, agent: agentState, skills: skillsState, round_sequence: round?.sequence ?? null });
-      if (event.review_areas) {
-        if (!state.review.has(scope)) state.review.set(scope, new Map());
-        for (const area of event.review_areas) state.review.get(scope).set(area.id, { status: 'requested', dispatch_id: event.dispatch_id, note: null });
-      }
+      if (event.review_areas) reviewRequested(state.review, event);
       state.delivery = null;
     } else if (event.type === 'result') {
       const dispatch = state.dispatches.get(event.dispatch_id);
@@ -794,13 +791,7 @@ function stateFor(records) {
       worker.active = false; worker.outcome = event.outcome;
       dispatch.result = event;
       // Only a review dispatch's result sets coverage; a result without coverage leaves its areas outstanding.
-      if (dispatch.event.review_areas) {
-        if (!state.review.has(dispatch.scope)) state.review.set(dispatch.scope, new Map());
-        for (const area of dispatch.event.review_areas) {
-          const entry = event.review_coverage?.find(item => item.area === area.id);
-          state.review.get(dispatch.scope).set(area.id, { status: entry?.status ?? 'not-reported', dispatch_id: event.dispatch_id, note: entry?.note ?? null });
-        }
-      }
+      if (dispatch.event.review_areas) reviewReported(state.review, dispatch.event, event);
     } else if (event.type === 'outcome') {
       if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before recording a final outcome.');
       const scope = state.follow_ups.at(-1)?.id ?? null;
@@ -837,6 +828,7 @@ function stateFor(records) {
       } else if (state.delivery?.state === 'merged') throw new Error('A merged task cannot reopen delivery.');
       if (event.state === 'local-complete' && state.delivery && state.delivery.state !== 'local-complete') throw new Error('Published work cannot be described as unpublished local completion.');
       state.delivery = event;
+      reviewDelivered(state.review, event);
       closeRounds(state.follow_ups.at(-1)?.id ?? null);
       state.reconciled = Object.hasOwn(event, 'open_items');
       if (state.reconciled) state.open_items = event.open_items;
@@ -1137,11 +1129,10 @@ function enforceRepair(task, records, event) {
   }
   if (event.type === 'delivery') {
     if (event.state !== 'ready') return;
-    const deliveryScope = state.follow_ups.at(-1)?.id ?? null;
-    const outstanding = [...(state.review.get(deliveryScope) ?? new Map())].filter(([, entry]) => entry.status !== 'covered');
+    const outstanding = reviewOutstandingFor(state.review, event.pr_url);
     if (outstanding.length) {
       throw new Error('review-coverage-outstanding: ' + outstanding.map(([area, entry]) => area + ' (' + entry.status + ' by ' + entry.dispatch_id + ')').join(', ') + ' in ' +
-        (deliveryScope ?? 'the task') + '; dispatch a READ ONLY re-review with review_areas and record its review_coverage before ready.');
+        'the delivery of ' + event.pr_url + '; dispatch a READ ONLY re-review with review_areas and record its review_coverage before ready.');
     }
     return;
   }
@@ -1176,6 +1167,56 @@ function enforceRepair(task, records, event) {
       '); each worker gets one dispatch per round, plus one replacement after a failed or cancelled result.');
   }
 }
+// ---------------------------------------------------------------------------------------------------------
+// Review coverage (issue #22; follow-up F001 RF3). One rule for the ready gate, status.md and `verify stats` (through the
+// runtime's injected reviewOutstanding): a requested area belongs to the delivery, identified by its PR (pr_url), of the first
+// delivery record (published, ready or merged) after the dispatch that requested it; until then it is unbound and belongs to
+// the next PR delivered. The head does not matter, so new commits of the same PR are the same delivery. Areas therefore
+// carry forward across follow-ups, `continue`, worker replacements, sessions and escalations. The latest reported status of
+// an area decides, and only a later review result that reports it `covered` resolves it. Ready of PR X is blocked by the
+// areas of X, unbound areas included; areas of another PR never block it. Records without review_areas add nothing.
+
+function newReviewState() {
+  return { unbound: new Map(), bound: new Map(), requests: new Map(), latest_pr: null };
+}
+/** A review dispatch requests its areas again: they become unbound (requested) until the next delivery. */
+function reviewRequested(review, dispatch) {
+  for (const area of dispatch.review_areas) review.unbound.set(area.id, { status: 'requested', dispatch_id: dispatch.dispatch_id, note: null });
+  review.requests.set(dispatch.dispatch_id, null);
+}
+/** A review result sets the status of each requested area where it now lives (unbound, or bound to its PR). */
+function reviewReported(review, dispatch, result) {
+  const pr = review.requests.get(dispatch.dispatch_id) ?? null;
+  const target = pr === null ? review.unbound : review.bound.get(pr);
+  for (const area of dispatch.review_areas) {
+    const entry = result.review_coverage?.find(item => item.area === area.id);
+    target.set(area.id, { status: entry?.status ?? 'not-reported', dispatch_id: result.dispatch_id, note: entry?.note ?? null });
+  }
+}
+/** A published, ready or merged delivery binds every unbound area (and its requesting dispatches) to its PR. */
+function reviewDelivered(review, delivery) {
+  if (!['published', 'ready', 'merged'].includes(delivery.state) || typeof delivery.pr_url !== 'string') return;
+  const pr = delivery.pr_url;
+  if (!review.bound.has(pr)) review.bound.set(pr, new Map());
+  for (const [id, entry] of review.unbound) review.bound.get(pr).set(id, entry);
+  review.unbound.clear();
+  for (const [id, bound] of review.requests) if (bound === null) review.requests.set(id, pr);
+  review.latest_pr = pr;
+}
+/** [area, entry] pairs outstanding for PR `pr` (null: unbound areas only): its bound areas, then the unbound ones, latest first. */
+function reviewOutstandingFor(review, pr) {
+  const areas = new Map(pr === null ? [] : review.bound.get(pr) ?? []);
+  for (const [id, entry] of review.unbound) areas.set(id, entry);
+  return [...areas].filter(([, entry]) => entry.status !== 'covered');
+}
+/**
+ * The review areas outstanding for the task's latest delivery PR (all unbound areas before any delivery), sorted: the rule the
+ * ready gate and status.md use, for `verify stats`. Replays the records; structural errors throw like every other reader.
+ */
+export function outstandingReviewAreas(records) {
+  const review = stateFor(records).review;
+  return reviewOutstandingFor(review, review.latest_pr).map(([id]) => id).sort();
+}
 /**
  * New-event-only writer-dispatch gate (live state outside the records; never applied on replay): with the plugin runtime's injected
  * verifyLiveness {list(rel), read(rel), alive(pid, opts)}, relative to the task directory, a writer dispatch (ownership not exactly
@@ -1194,6 +1235,39 @@ function enforceVerifyRun(event, verifyLiveness) {
     throw new Error('verify-run-status-unknown: ' + where + ' may still be running (its command status could not be determined); make sure it has ended before recording a writer dispatch, or dispatch READ ONLY.');
   }
   throw new Error('verify-run-active: ' + where + ' is running; record writer dispatches after it publishes its evidence, or dispatch READ ONLY.');
+}
+/**
+ * Writer-dispatch admission (follow-up F001 RF2). With the plugin runtime's injected writerAdmission {acquire(), owns(token), release(token)}
+ * (the verify run admission lock, evidence/verify-run.lock), a batch or single record that adds a writer dispatch takes that
+ * lock after every event is validated, checks verify run liveness again under it, and keeps it until its records are
+ * written, so no verify run can pass its writer check in between. acquire() returns a token or throws (the lock is held by
+ * a live verify run beyond the short wait). READ ONLY dispatches and other events never take it. Lock order: the task write
+ * lock (already held here), then the admission lock; verify run never takes the task write lock. Without injection (the legacy
+ * CLI or a direct recordTask call) nothing is taken, as before. Returns { confirm, release } (no-ops when nothing was taken):
+ * confirm() is called immediately before the record files are written and refuses with verify-run-admission when the lock is no
+ * longer ours (follow-up F001 N5, mirroring verify run's check before its claim), so nothing is written then.
+ */
+function admitWriters(events, { writerAdmission, verifyLiveness }) {
+  const writers = events.filter(event => event.type === 'dispatch' && !readOnly(event));
+  if (!writers.length || writerAdmission === undefined || writerAdmission === null) return { confirm: () => {}, release: () => {} };
+  if (!object(writerAdmission) || ['acquire', 'owns', 'release'].some(key => typeof writerAdmission[key] !== 'function')) {
+    throw new Error('writerAdmission must supply acquire, owns and release functions.');
+  }
+  const token = writerAdmission.acquire();
+  try {
+    for (const event of writers) enforceVerifyRun(event, verifyLiveness);
+  } catch (error) {
+    writerAdmission.release(token);
+    throw error;
+  }
+  return {
+    confirm() {
+      if (!writerAdmission.owns(token)) {
+        throw new Error('verify-run-admission: the admission lock of this task was taken over while this writer dispatch was being recorded; nothing was written. Record it again.');
+      }
+    },
+    release: () => writerAdmission.release(token),
+  };
 }
 const PROFILE_ROLE = new RegExp('^kordrun:(' + PROFILE_ROLES.join('|') + ')$');
 /**
@@ -1466,13 +1540,14 @@ function repairStatus(state) {
   }
   return lines;
 }
-/** Status section: requested review areas of the current scope that are not covered by the latest review result. */
+/** Status section: the review areas outstanding for the latest delivery's PR (or all unbound areas before any delivery). */
 function reviewStatus(state) {
-  const scope = state.follow_ups.at(-1)?.id ?? null;
-  const outstanding = [...(state.review.get(scope) ?? new Map())].filter(([, entry]) => entry.status !== 'covered');
+  const pr = state.review.latest_pr;
+  const outstanding = reviewOutstandingFor(state.review, pr);
+  const label = pr === null ? 'not yet delivered' : 'delivery ' + pr;
   const lines = ['', '## Review coverage', ''];
-  if (!outstanding.length) return [...lines, 'Outstanding review areas (' + (scope ?? 'task') + '): none.'];
-  lines.push('Outstanding review areas (' + (scope ?? 'task') + '; a ready delivery is refused until a review covers them):');
+  if (!outstanding.length) return [...lines, 'Outstanding review areas (' + label + '): none.'];
+  lines.push('Outstanding review areas (' + label + '; a ready delivery is refused until a review covers them):');
   for (const [area, entry] of outstanding) lines.push('- ' + md(area) + ': ' + md(entry.status) + ' (' + md(entry.dispatch_id) + ')' + (entry.note ? ' — ' + md(entry.note) : ''));
   return lines;
 }
@@ -1591,7 +1666,7 @@ function views(records) {
   if (records.some(record => record.event.type === 'progress' || record.event.type === 'progress-state')) status.push(...progressStatus(state));
   // Only tasks with repair-round records or requested review areas get these sections, so every other status view stays byte-identical.
   if (state.repair_rounds.length) status.push(...repairStatus(state));
-  if (state.review.size) status.push(...reviewStatus(state));
+  if (state.review.requests.size) status.push(...reviewStatus(state));
   status.push('', 'Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.', '');
   return { ledger: ledger.join('\n') + '\n', status: status.join('\n') };
 }
@@ -1669,13 +1744,21 @@ function newRecord(task, records, input, { installedProfiles, workflow, fixedTim
   stateFor([...records, record]);
   return record;
 }
-function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness } = {}) {
+function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness, writerAdmission, recordHold } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
   const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository, verifyLiveness });
   const targets = viewTargets(task, adoptLegacy);
-  directory(task, 'records', true);
-  writeNewFile(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
+  const admission = admitWriters([record.event], { writerAdmission, verifyLiveness });
+  try {
+    // TEST-ONLY (KORDRUN_TEST_RECORD_HOLD through the runtime; inert otherwise): after every check, before the first write.
+    if (typeof recordHold === 'function') recordHold();
+    admission.confirm();
+    directory(task, 'records', true);
+    writeNewFile(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
+  } finally {
+    admission.release();
+  }
   records.push(record);
   // If a generated view write is interrupted, --render rebuilds from the durable record.
   return { record, records, ...writeViews(task, records, targets) };
@@ -1685,7 +1768,7 @@ function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoo
  * must be the next sequential one), then every remaining event validated in order against the accumulated records before
  * the first record is written. Interrupted writes are completed by retrying the same input.
  */
-function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness } = {}) {
+function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness, writerAdmission, recordHold } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
   const fail = message => { throw new Error('Invalid batch: ' + message + '.'); };
@@ -1745,8 +1828,16 @@ function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRo
     appended.push(record);
   }
   const targets = viewTargets(task, adoptLegacy);
-  const folder = directory(task, 'records', true);
-  for (const record of appended) writeNewFile(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
+  const admission = admitWriters(appended.map(record => record.event), { writerAdmission, verifyLiveness });
+  try {
+    // TEST-ONLY (KORDRUN_TEST_RECORD_HOLD through the runtime; inert otherwise): after every check, before the first write.
+    if (typeof recordHold === 'function') recordHold();
+    admission.confirm();
+    const folder = directory(task, 'records', true);
+    for (const record of appended) writeNewFile(join(folder, recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
+  } finally {
+    admission.release();
+  }
   const output = { kind: 'kordrun-record-batch', batch_id: id, status: existing.length ? 'completed-retry' : 'recorded', appended: appended.map(path), existing: existing.map(path) };
   return { batch: output, appended, records: accumulated, ...writeViews(task, accumulated, targets) };
 }
@@ -2257,7 +2348,7 @@ export function latestConfigResolution(root, taskPath, { tasksRoot } = {}) {
  * CLI (also the runtime `record` command). `repository` ({agent(name), skill(name)} from routing.repositoryDeps) is passed only by the
  * plugin runtime; without it, dispatches with a project agent or non-empty skills are refused (fail closed).
  */
-export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow, repository, files, verifyLiveness } = {}) {
+export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow, repository, files, verifyLiveness, writerAdmission, recordHold } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     input: { type: 'string' }, render: { type: 'boolean' }, 'adopt-legacy': { type: 'boolean' }, help: { type: 'boolean' },
   } });
@@ -2276,7 +2367,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');
   // The runtime passes its task-file root (task-files.mjs): the repository, or a central audit tree for opted-in projects.
   const root = files ? files.auditRoot : execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
-  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow, repository, verifyLiveness };
+  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow, repository, verifyLiveness, writerAdmission, recordHold };
   if (values.render) renderTask(root, positionals[0], options);
   else {
     const source = resolve(cwd, values.input), stat = lstatSync(source);
