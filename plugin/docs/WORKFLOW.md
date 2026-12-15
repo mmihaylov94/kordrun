@@ -343,7 +343,28 @@ a live pilot must show how often). Scrubbing also replaces the user name as a wh
 runners every word `runner` becomes `<user>`) and redacts the value (6 or more characters) of any environment
 variable whose name contains KEY, TOKEN, SECRET or PASSWORD wherever it appears; both are fail-safe but can make
 output harder to read. Evidence records the shell only by label (`pwsh`, `powershell.exe`,
-`bash.exe` or `sh` for the Linux `/bin/sh`, which is resolved through symbolic links).
+`bash.exe` or `sh` for the Linux `/bin/sh`, which is resolved through symbolic links). Independently of the tail and
+its withholding, each command's output is streamed through a structured digest
+(`tools/workflow/output-diagnostics.mjs`): every line is scrubbed, and only validated facts are kept in the
+per-command result's `diagnostics` field, `{schema: 1, formats, counts: {tests, passed, failed, cancelled, skipped,
+todo} | null, duration_ms, summaries, summaries_truncated, failures: [{format, category, location, frame}] (at most
+50), failures_truncated, lines_skipped}`. Counts and the duration are summed over complete summary blocks (a node `ℹ`
+or TAP `#` summary line counts only at the start of a line, so indented copies inside failure details are ignored); at
+most 1000 blocks are kept per command, the sums cover the kept blocks only, and `summaries_truncated` reports the
+rest. `counts` is null when no complete summary block was seen. `results[].counts` in the evidence copies `counts`
+(null without a digest, for example a command resumed from an older run). The printed `commands[]` entries carry
+`diagnostics` (`counts`, `duration_ms`, `failures`) for the commands this call executed; it is null for joined, reused
+and already-verified results, whose digests stay in the per-command entries of the run that executed them. `category`
+is one of `assertion`, `timeout`, `cancelled`, `uncaught-exception`, `unhandled-rejection`, `hook`, `subtests`,
+`error` and `unknown`. `location` and `frame` (the first stack frame inside the repository) are `{file, line, column}`
+only when the path is repository-relative (after removing a leading `<repo>`), matches a plain path pattern without
+`..` and is at most 200 characters, is a regular file inside the repository, and fails no leak check; otherwise null.
+Test titles, messages, stack text, actual and expected values, absolute paths, environment values and any other free
+text are never stored, so a withheld stream still yields counts and failure locations. Built-in extractors:
+`node-test` (spec reporter), `tap`, `pytest` (failing files only, no line) and `junit-summary` (Maven Surefire and
+Gradle totals, counts only); another build system is supported by adding an extractor to `DEFAULT_EXTRACTORS`; the
+extractor contract (state, `blocks`, `failures` with `frames`, and the optional `extra` counters) is documented in the
+header of `tools/workflow/output-diagnostics.mjs`. The digest is advisory: it never decides a verdict or an exit code.
 
 Its JSON (`kordrun-verification-run`) has `configured`, `status`, `evidence_path`, `evidence_sha256`, `check`
 (`status`, `verdict`, `device_status`, `route_summary`, `pending`), `commands` (`command_id`, `action`,

@@ -8,11 +8,13 @@
 // (run identity), evidence/NNN-run/SS-<id>.json (per-command result, written when it finishes), .stdout.txt/.stderr.txt
 // (scrubbed tails), evidence/NNN-after-content.json (only when content changed), evidence/NNN-verification.json (last).
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { homedir, hostname, tmpdir, userInfo } from 'node:os';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { EXECUTION_RUNNER, checkEvidence, decodeText, evidenceSha256, evidenceShapeDiagnostics, inputErrorCode, isV2Family, leakPointers, planVerification,
   readJsonInput } from './verification.mjs';
+import { createOutputDiagnostics } from './output-diagnostics.mjs';
 import { acquireResource, activeRun, activeWriterDispatches, parseWaitMinutes, localHostHash, releaseResource, requestKey, updateResource, writeRequest } from './verify-coordination.mjs';
 
 const KIND = 'kordrun-verification-run';
@@ -438,17 +440,44 @@ function completedEvidence(deps, taskPath, fingerprint, known) {
 // ---------------------------------------------------------------------------------------------------------
 // Output
 
-function commandsOutput(route, execution, results, reused) {
+/** The printed part of a command's output digest (output-diagnostics.mjs): counts, duration and failures; null without one. */
+const compactDiagnostics = digest => (isObject(digest) ? { counts: digest.counts ?? null, duration_ms: digest.duration_ms ?? null, failures: Array.isArray(digest.failures) ? digest.failures : [] } : null);
+/** digests: Map command_id -> output digest of the commands this call has the per-command entries of (absent: null). */
+function commandsOutput(route, execution, results, reused, digests = new Map()) {
   return route.map(item => {
     if (item.action === 'run') {
       const ran = execution.find(entry => entry.command_id === item.command_id);
       const result = results.find(entry => entry.command_id === item.command_id);
       return { command_id: item.command_id, action: 'run', outcome: result?.outcome ?? null, duration_ms: ran?.duration_ms ?? null,
-        stdout_path: ran?.stdout.path ?? null, stderr_path: ran?.stderr.path ?? null };
+        stdout_path: ran?.stdout.path ?? null, stderr_path: ran?.stderr.path ?? null, diagnostics: compactDiagnostics(digests.get(item.command_id)) };
     }
     const result = item.action === 'reused' ? reused.find(entry => entry.command_id === item.command_id)?.result : null;
-    return { command_id: item.command_id, action: item.action, outcome: result?.outcome ?? null, duration_ms: null, stdout_path: null, stderr_path: null };
+    return { command_id: item.command_id, action: item.action, outcome: result?.outcome ?? null, duration_ms: null, stdout_path: null, stderr_path: null, diagnostics: null };
   });
+}
+/** The finished digest of one command, or null when there is none or it fails (the digest never affects the run). */
+function digestOf(digest) {
+  if (!digest) return null;
+  try { return digest.finish(); } catch { return null; }
+}
+/** results[].counts: the digest's counts (an object) or null; entries resumed from an older run have no digest. */
+const countsOf = digest => (isObject(digest) && isObject(digest.counts) ? { ...digest.counts } : null);
+/**
+ * isRepoFile for the output digest: a regular file whose real path is inside the real repository root (deps.isRepoFile
+ * replaces it in tests).
+ */
+function repoFileCheck(root) {
+  let realRoot = null;
+  try { realRoot = realpathSync.native(root); } catch { realRoot = null; }
+  return rel => {
+    if (realRoot === null) return false;
+    try {
+      const full = resolve(root, rel);
+      if (!statSync(full).isFile()) return false;
+      const inside = relative(realRoot, realpathSync.native(full));
+      return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside);
+    } catch { return false; }
+  };
 }
 function checkSummary(check) {
   if (check?.kind !== 'kordrun-verification-check') {
@@ -773,6 +802,7 @@ export async function verifyRunMain(args, deps) {
   // Execute only the remaining run lines, one after another. A command of an exclusive_group runs under that group's
   // resource lock (per worktree); after each command that is not the last, a changed manifest stops the run (early stop).
   const scrubber = makeScrubber(deps.root, deps.machine ?? {});
+  const isRepoFile = typeof deps.isRepoFile === 'function' ? deps.isRepoFile : repoFileCheck(deps.root);
   const executed = [...done];
   const resolvedCommands = plan.effective.resolved_commands ?? {};
   const remaining = plan.run.slice(done.length);
@@ -793,7 +823,7 @@ export async function verifyRunMain(args, deps) {
       coordination.group_waits.push({ command_id: item.command_id, group, queued_ms: lock.queued_ms });
       coordination.queued_ms += lock.queued_ms;
     }
-    let ran;
+    let ran, digest = null;
     try {
       const expected = resolvedCommands[item.command_id]?.expected_minutes;
       const minutes = Number.isFinite(expected) && expected > 0 ? expected * 3 : timeoutMinutes;
@@ -802,7 +832,11 @@ export async function verifyRunMain(args, deps) {
         // S1: the group lock names the running command too, so a hard-killed runner's live command keeps its lock.
         if (lock?.token) updateResource({ dir: deps.resourceLockDir, group, token: lock.token, childPid: pid, startedMs: Date.now() });
       };
-      ran = await deps.runLine({ shell: resolved, line: item.line, cwd: deps.root, timeoutMs: minutes * 60_000, tailBytes: CAPTURE_BYTES, onStart });
+      // R1: an independent structured digest of the whole output (output-diagnostics.mjs); advisory, never a verdict.
+      digest = createOutputDiagnostics({ root: deps.root, scrub: text => scrubber.scrub(text), residual: text => scrubber.residual(text),
+        leaks: text => leakPointers(text, deps.root), isRepoFile });
+      const onOutput = (stream, chunk) => digest.push(stream, chunk);
+      ran = await deps.runLine({ shell: resolved, line: item.line, cwd: deps.root, timeoutMs: minutes * 60_000, tailBytes: CAPTURE_BYTES, onStart, onOutput });
     } finally {
       if (lock?.token) releaseResource({ dir: deps.resourceLockDir, group, token: lock.token });
     }
@@ -818,6 +852,7 @@ export async function verifyRunMain(args, deps) {
       exit_status: ran.timed_out ? null : (Number.isInteger(ran.exit_status) ? ran.exit_status : null), timed_out: Boolean(ran.timed_out),
       stdout: { path: base + '.stdout.txt', ...out.entry }, stderr: { path: base + '.stderr.txt', ...err.entry },
       summary: summaryOf([out, err], deps.root, scrubber), error: ran.error ?? null,
+      diagnostics: digestOf(digest),
     };
     deps.writeTaskFile(taskPath, base + '.json', json(entry));
     executed.push(entry);
@@ -852,7 +887,7 @@ export async function verifyRunMain(args, deps) {
   const commands = executed.map(entry => ({ command_id: entry.command_id, sequence: entry.sequence, started_at: entry.started_at, finished_at: entry.finished_at,
     duration_ms: entry.duration_ms, exit_status: entry.exit_status, timed_out: entry.timed_out, stdout: entry.stdout, stderr: entry.stderr }));
   const results = executed.map(entry => ({ command_id: entry.command_id, sequence: entry.sequence, exit_status: entry.exit_status,
-    outcome: entry.exit_status === 0 && !entry.timed_out ? 'passed' : 'failed', summary: entry.summary, counts: null }));
+    outcome: entry.exit_status === 0 && !entry.timed_out ? 'passed' : 'failed', summary: entry.summary, counts: countsOf(entry.diagnostics) }));
   const firstStart = commands.length ? Date.parse(commands[0].started_at) : startedMs;
   const lastEnd = commands.length ? Date.parse(commands.at(-1).finished_at) : startedMs;
   const evidence = {
@@ -885,7 +920,7 @@ export async function verifyRunMain(args, deps) {
   } finally {
     releaseAdmission(deps, taskPath, publication.token);
   }
-  const commandList = commandsOutput(plan.route, commands, results, plan.reused_results);
+  const commandList = commandsOutput(plan.route, commands, results, plan.reused_results, new Map(executed.map(entry => [entry.command_id, entry.diagnostics ?? null])));
   const base = { kind: KIND, configured: true, evidence_path: evidencePath, evidence_sha256: evidenceSha256(text), commands: commandList, abandoned_runs: scan.abandoned, warnings };
   if (afterPath) {
     return finish({ output: { ...base, status: 'changed-during-run', after_manifest_path: afterPath,

@@ -45,6 +45,7 @@ export const SHARDS = Object.freeze([
     ['tests/audit-sync.test.mjs', 60, 'estimated'], ['tests/audit-optout.test.mjs', 90, 'estimated'], ['tests/audit-config.test.mjs', 5, 'estimated'],
     ['tests/audit-invariants.test.mjs', 20, 'estimated'], ['tests/audit-service-unit.test.mjs', 5, 'estimated'], ['tests/audit-review.test.mjs', 3, 'estimated'],
     ['tests/repair-rounds.test.mjs', 30, 'estimated'], ['tests/review-coverage.test.mjs', 20, 'estimated'],
+    ['tests/verify-diagnostics.test.mjs', 150, 'estimated'],
   ] },
   { id: 2, validate: false, packaging: false, files: [
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],

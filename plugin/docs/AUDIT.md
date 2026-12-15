@@ -519,8 +519,11 @@ section: `runner`, `shell_executable` (a label: `pwsh`, `powershell.exe`, `bash.
 `exit_status` (null on a timeout), `timed_out` and `stdout`/`stderr` entries (`path`, `sha256` of the committed
 file with CRLF read as LF, `raw_sha256` and `bytes` of the raw output, `truncated` to the last 64 KiB, and
 `withheld`). A withheld stream's file holds only `<withheld: leak check>`; on Windows any drive path left after
-scrubbing withholds the stream (fail-closed). Evidence is read as schema 3 only when it has an `execution`
-section. Scrubbing also turns the user name into `<user>` as a whole word (`runner` on hosted GitHub runners) and
+scrubbing withholds the stream (fail-closed). Each per-command result file (`evidence/NNN-run/NN-<id>.json`) also
+carries `diagnostics`, the structured output digest described in WORKFLOW.md (counts, rounded duration, closed-set failure
+categories and validated repository-relative locations only; no free text); `results[].counts` copies its `counts`, null for
+older results. The schema is unchanged, older evidence stays valid, and the digest never decides a verdict. Evidence is read as
+schema 3 only when it has an `execution` section. Scrubbing also turns the user name into `<user>` as a whole word (`runner` on hosted GitHub runners) and
 redacts values of environment variables named like KEY, TOKEN, SECRET or PASSWORD anywhere. Its layout is
 `evidence/NNN-content.json`, `evidence/NNN-run/` (`state.json`, which holds the owner's claim in `active`: the runner
 PID, and while a command runs its child PID, then `phase: "publishing"` from the last command until the evidence is

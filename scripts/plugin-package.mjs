@@ -15,6 +15,8 @@ const runtimeFiles = ['start-task.mjs', 'task-record.mjs', 'fingerprint.mjs', 'a
   'process-runner.mjs', 'verify-run.mjs', 'ci-wait.mjs', 'frontmatter.mjs', 'routing.mjs',
   // Verification coordination (issue #22): imported by verify-run.mjs and task-record.mjs.
   'verify-coordination.mjs',
+  // Structured output digest of verify run (issue #22 repair round 4).
+  'output-diagnostics.mjs',
   // Central audit storage (config version 3): task-file root, central settings, shared hashes and the offline sync.
   'task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs'];
 // Loader assets, read through the loader's relative URLs; the artifact keeps the source layout.

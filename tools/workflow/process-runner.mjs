@@ -228,8 +228,11 @@ export function processAlive(pid, { tree = false, sinceMs = null, platform = pro
  * where capture = { raw_sha256, bytes, tail: Buffer, truncated }. stdin is ignored; the working directory is `cwd` (the
  * line changes to its own directory). On timeout the process tree is killed and exit_status is null. onStart(pid) is called
  * once the process has started (verify run records the PID); interrupts of the runtime kill the tree (guardInterrupts).
+ * onOutput(stream, chunk), when given, also receives every stdout ('stdout') and stderr ('stderr') chunk as it arrives, in
+ * addition to the capture (verify run's structured output digest); an error it throws is ignored and never affects the run.
  */
-export function runLine({ shell, line, cwd, timeoutMs, env = process.env, tailBytes = DEFAULT_TAIL, platform = process.platform, now = Date.now, onStart = null }) {
+export function runLine({ shell, line, cwd, timeoutMs, env = process.env, tailBytes = DEFAULT_TAIL, platform = process.platform, now = Date.now, onStart = null,
+  onOutput = null }) {
   return new Promise(resolvePromise => {
     const out = capture(tailBytes), err = capture(tailBytes);
     const startedMs = now();
@@ -254,8 +257,9 @@ export function runLine({ shell, line, cwd, timeoutMs, env = process.env, tailBy
     }
     release = guardInterrupts(child, platform, env);
     if (typeof onStart === 'function' && child.pid) onStart(child.pid);
-    child.stdout.on('data', chunk => out.push(chunk));
-    child.stderr.on('data', chunk => err.push(chunk));
+    const observe = (stream, chunk) => { if (typeof onOutput === 'function') { try { onOutput(stream, chunk); } catch { /* advisory only */ } } };
+    child.stdout.on('data', chunk => { out.push(chunk); observe('stdout', chunk); });
+    child.stderr.on('data', chunk => { err.push(chunk); observe('stderr', chunk); });
     child.on('error', error => { spawnError = typeof error?.code === 'string' ? error.code : 'spawn-failed'; finish(null); });
     let exitCode = null;
     child.on('exit', code => {
