@@ -46,7 +46,7 @@ it; for config-changed-unresolved or config-not-adopted run runtime resume <task
 
 Version 2 configurations: prefer `verify run`. After step 1, run once, in the foreground:
 `verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>]
-[--annotations <file>] [--timeout-minutes <n>] [--rerun]`. It computes the same selection, route and run lines as
+[--annotations <file>] [--timeout-minutes <n>] [--wait-minutes <n>] [--rerun --reason <text>]`. It computes the same selection, route and run lines as
 verify select, executes only the `run` lines of the committed configuration, one after another, through the
 declared shell (stdin closed; a per-command limit of expected_minutes x3, otherwise --timeout-minutes, default 60;
 a timed-out command's process tree is killed), saves scrubbed output tails (last 64 KiB per stream, raw SHA-256
@@ -57,7 +57,8 @@ remaining commands; other interrupted runs this call abandons are listed in `aba
 untouched on disk; an abandoned run is never resumed or checked again), `already-verified`
 (current passed evidence for the same snapshot and inputs; nothing ran) or `changed-during-run` (never passes;
 fix the cause and run again). Existing failed evidence for the same inputs is refused (exit 3
-`failed-evidence-exists`) until the cause is fixed or `--rerun` is given. Exit 3 `shell-unavailable` means the
+`failed-evidence-exists`) until the cause is fixed or `--rerun --reason <text>` is given (one explicit rerun per
+request; another without new evidence is refused `rerun-without-new-evidence`: checkpoint). Exit 3 `shell-unavailable` means the
 declared shell (pwsh or powershell.exe; /bin/sh or Git Bash) is missing and nothing ran. Interrupting verify run
 (Ctrl+C, SIGTERM, SIGHUP, Ctrl+Break, or the runtime exiting) kills the running command's process tree first; on a
 signal during a command the runtime then exits 128 + the signal number: 130 (SIGINT), 143 (SIGTERM), 129 (SIGHUP)
@@ -86,6 +87,16 @@ reuse is impossible (`tools-unrecorded`) and the commands would run again. The r
 nothing executes, and the new evidence carries the device section. Quote `evidence_sha256`, the route
 summary and `device_status` in the result. Version 1 configurations get exit 2 `usage.v2-only` and keep steps 2-5;
 steps 2-5 also stay the manual fallback for version 2.
+
+Coordination (fixture-tested only). Only the coordinator calls `verify run`, after the writers have finished; make
+no repository edits while it runs. `--wait-minutes <n>` (default 0) lets an identical request join the active run
+(`status: joined`) and a different one queue; at 0 a busy run is refused `run-in-progress` at once, an identical
+request included. Do not
+retry-poll after `run-in-progress`: pass `--wait-minutes` or wait for the run to end. `writer-dispatch-active`
+means a writer dispatch is unfinished: finish, cancel or fail it first. `resource-busy` means an
+`exclusive_group` lock is held. Workers run only the focused command from their brief, or `verify focused
+<task-dir> --command <id> [--arg <a>]... --shell powershell|posix [--wait-minutes <n>]`; it writes no evidence
+and satisfies no gate. `verify stats <task-dir>` prints read-only coordination counts.
 
 For a version 2 configuration, step 2 may add `[--prior <evidence>] [--context <file>]`; quote the printed
 `route` and explanations in the result and execute only the `run` lines (`reused` and `covered` commands do not

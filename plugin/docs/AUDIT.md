@@ -85,6 +85,11 @@ Route records, batch envelope fields and schema 3 verification evidence are addi
 any of them, an older runtime cannot read the whole task: resume, render, report and token export refuse
 it. Use the runtime version named in the user workflows guide, as for progress records.
 
+The `repair-round` event, the dispatch `repair_round` and `review_areas` fields and the result
+`review_coverage` field (issue #22) need a runtime whose `runtime help` lists `verify focused`; one such record
+makes an older runtime fail verification for the whole task. The stricter `verify run --rerun` (it needs
+`--reason`) also needs this runtime.
+
 The dispatch `agent` and `skills` fields and the result `reported_application` field need a runtime whose
 `runtime help` lists `routing`. One record with any of them makes an older runtime fail verification for the
 whole task: resume, report, dispatch-profile (`task-invalid`) and the hook's profile lookup.
@@ -162,6 +167,53 @@ rewritten.
 
 Outcome is completed, partial, failed or cancelled. A completed call is not a passed acceptance gate.
 Save actual results without rewriting them as a coordinator summary.
+
+A READ ONLY review dispatch may carry `"review_areas": [{"id": "...", "description": "..."}]` (1 to 30 areas;
+refused on writer dispatches). Its result then carries `"review_coverage": [{"area": "...", "status":
+"covered|partial|not-covered", "note": "..."}]` listing exactly the requested areas; `partial` and
+`not-covered` need a note. An area is outstanding when its latest status is not `covered` or its review
+result had no coverage. A later re-review that covers it clears it.
+
+### Repair round
+
+    {
+      "type": "repair-round",
+      "scope": null,
+      "round": 1,
+      "findings_path": "reviews/002-findings.md",
+      "finding_ids": ["F1", "F2"],
+      "findings_by_owner": { "W-impl": ["F1", "F2"] },
+      "reviewer": "W-reviewer"
+    }
+
+`scope` is `null` for the task or a follow-up ID. Optional fields, omitted unless used (never null):
+`prior_rounds`, `prior_evidence_path` (required when `prior_rounds` is above 0) and `authorization`
+(`{"evidence_path": "...", "quote": "..."}`, only for a round beyond the budget). Consolidate
+the findings by owner into one record, then resume only the owners and the reviewer.
+Rules (new records only; replay never enforces):
+
+- `findings_path` is hashed like other evidence. `findings_by_owner` names at least one owner, each with a
+  non-empty subset of `finding_ids`, and every finding has an owner (`repair-owner-invalid:`).
+- Rounds are counted per set of overlapping `finding_ids` across all scopes, plus `prior_rounds` declared on
+  the first round of that set (with `prior_evidence_path`, an existing task file, required when above 0).
+  Worker identity, mode, session, follow-up and escalation never reset the count, so a follow-up carrying the
+  same findings continues the count. The budget is 2 rounds: more needs `authorization`
+  (`repair-budget-exhausted:` otherwise), a verbatim quote from a recorded prompt, follow-up prompt or
+  question/answer file, used once (`authorization-invalid:`). The authorization file is hashed only if cited as
+  other evidence; it is not re-hashed on replay.
+- Identical findings content to the latest overlapping round is refused (`repair-no-new-evidence:`). This
+  check is advisory: any byte change to the findings file passes it, so a repeated failure without new evidence
+  still needs the coordinator's checkpoint. The reviewer must not be an owner and must never have had a writer dispatch (`repair-reviewer-not-independent:`).
+  A wrong round number or a second dispatch to one worker in a round is `repair-round-mismatch:`.
+- A round stays open until a later overlapping round, an outcome or a delivery in its scope; checkpoints do not
+  close it. A writer dispatch to an owner of an open round carries `repair_round` (`repair-round-required:`);
+  it must match an open round naming that worker (`repair-round-mismatch:`). Each worker gets one dispatch per
+  round, plus one replacement after a `failed` or `cancelled` result. A reviewer dispatch carrying
+  `repair_round` must be READ ONLY.
+- A `repair-exhausted` escalation in a scope with rounds but no round 2 is refused (`repair-not-exhausted:`).
+
+status.md gains `## Repair rounds` (n/2, owners, reviewer, open or closed, findings link) and `## Review
+coverage` only when such records exist; ledger detail appears only when the new fields are present.
 
 ### Agent, skills and reported application (optional fields)
 
@@ -267,6 +319,24 @@ Other states are published, ready and merged. Remote states require head_sha, pr
 evidence_path. These are reported observations, not live approvals. Only record ready after the
 current-head check/acceptance rules in kordrun:ci have passed. Only record merged after explicit user
 authorization and an observed merge. The helper itself grants neither permission.
+
+A `ready` delivery in the latest follow-up scope (or the task) is refused while a review area is outstanding:
+`review-coverage-outstanding: <area> (<status> by <dispatch>)`.
+
+### Verification coordination (issue #22)
+
+Fixture-tested only; no live Dayflow or Claude acceptance. When the plugin runtime records a writer dispatch
+(ownership not exactly `["READ ONLY"]`, including empty ownership) it injects liveness of `verify run`: a live
+run refuses it with `verify-run-active: <run_dir> (<command>)`, and a run whose status cannot be determined with
+`verify-run-status-unknown:`. The runtime's own writer gate (`verify run`) fails closed: when the task records
+cannot be read it refuses with a precondition instead of passing. At publication the runtime rechecks writers
+and only sets `writer_dispatch_during_run` in the coordination file; it does not fail the evidence.
+READ ONLY dispatches are never gated. The legacy recorder CLI skips the check, and
+replay never applies it. Evidence additions under the task directory: `evidence/requests/NNNNNN.json` (one
+entry per configured `verify run` or `verify focused` call, including joins and refusals),
+`evidence/NNN-run/joins/<token>.json`, `evidence/NNN-coordination.json` (waits, reruns with their reasons,
+invalidation) and, outside the task, the per-worktree `exclusive_group` locks in the git directory
+(`kordrun/resource-locks`). See WORKFLOW.md (verify run).
 
 Join all recorded workers before delivery. Record published before ready, and ready before merged,
 using the same PR URL and source-head SHA. head_sha is the PR source head, not the merge commit.

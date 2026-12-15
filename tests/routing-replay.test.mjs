@@ -290,7 +290,10 @@ function after(t) {
   let skillsChecked = false;
   for (const item of ITEMS) {
     r.enter(item.scope);
-    if (item.check_runner) { verifyRun(r, item); continue; }
+    // Revised protocol (issue #22): verify run refuses while a writer dispatch has no result (writer-dispatch-active), so the pending result of the
+    // last writer is recorded (joined) before the check runner's verification. The recorded results are the same ones the old pattern queued; only
+    // their batch moves ahead of the verify call. The `before` replay keeps the recorded pattern unchanged.
+    if (item.check_runner) { r.flush(); verifyRun(r, item); continue; }
     const role = bare(item.role);
     let worker = item.worker_id, target = role;
     if (!LIGHTWEIGHT.has(item.role) || (role === 'implementer' && r.scopeImplementers.size > 0 && !r.scopeImplementers.has(worker))) {

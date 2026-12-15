@@ -680,6 +680,25 @@ function testAdmissionHold(cwd, variable = 'KORDRUN_TEST_VERIFY_ADMISSION_HOLD')
     while (!existsSync(release) && Date.now() < deadline) await new Promise(done => setTimeout(done, 50));
   };
 }
+/**
+ * exclusive_group resource locks (issue #22): <git-dir of this worktree>/kordrun/resource-locks. Linked worktrees have their
+ * own git directory, so their locks are independent; tasks that share one checkout share its locks. null outside Git.
+ */
+function resourceLockDir(root) {
+  try { return join(git(root, 'rev-parse', '--absolute-git-dir'), 'kordrun', 'resource-locks'); } catch { return null; }
+}
+/**
+ * The recorder's verify-run liveness view (issue #22 writer gate): task-relative list/read through the task-file root and
+ * process-runner's processAlive. The recorder refuses a writer dispatch while a verify run of the task is active.
+ */
+async function verifyLiveness(files, taskPath) {
+  const runner = await import('./process-runner.mjs');
+  return {
+    list: rel => files.list(taskPath, rel),
+    read: rel => files.read(taskPath, rel, { maxBytes: 256 * 1024 }),
+    alive: (pid, options) => runner.processAlive(pid, options),
+  };
+}
 async function consumer(command, args, root, cwd) {
   try {
     const deps = consumerDeps(root, cwd, command);
@@ -689,7 +708,15 @@ async function consumer(command, args, root, cwd) {
       const runner = await import('./process-runner.mjs');
       result = await (await import('./verify-run.mjs')).verifyRunMain(args.slice(1), { ...deps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell),
         processAlive: (pid, options) => runner.processAlive(pid, options), admissionHold: testAdmissionHold(cwd),
-        publishHold: testAdmissionHold(cwd, 'KORDRUN_TEST_VERIFY_PUBLISH_HOLD') });
+        publishHold: testAdmissionHold(cwd, 'KORDRUN_TEST_VERIFY_PUBLISH_HOLD'), resourceLockDir: resourceLockDir(root) });
+    } else if (command === 'verify' && args[0] === 'focused') {
+      // verify focused (issue #22): one configured command under its exclusive_group lock; never evidence, never a gate.
+      const runner = await import('./process-runner.mjs');
+      const { makeScrubber, scrubStream } = await import('./verify-run.mjs');
+      result = await (await import('./verify-coordination.mjs')).verifyFocusedMain(args.slice(1), { ...deps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell),
+        processAlive: (pid, options) => runner.processAlive(pid, options), resourceLockDir: resourceLockDir(root), makeScrubber, scrubStream });
+    } else if (command === 'verify' && args[0] === 'stats') {
+      result = await (await import('./verify-coordination.mjs')).verifyStatsMain(args.slice(1), deps);
     } else if (command === 'ci') {
       if (args[0] !== 'wait') result = { output: { kind: 'kordrun-diagnostics', diagnostics: [{ code: 'usage', pointer: '', message: 'usage: ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes <n>] [--interval-seconds <n>] [--settle-minutes <n>] [--once]' }] }, exitCode: 2 };
       else {
@@ -994,7 +1021,9 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('Kordrun runtime: prepare | start <slug> --prompt-file <file> [--workflow feature|bug] [--branch <name>] [--base <ref>]');
     console.log('resume <task-dir> [--workflow feature|bug] | bind <task-dir> --session <actual-id> | record <task-dir> --input <event.json> | report <task-dir> | fingerprint [--manifest]');
     console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] | verify check <task-dir> --evidence <file>');
-    console.log('verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--rerun]');
+    console.log('verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--wait-minutes <n>] [--rerun --reason <text>]');
+    console.log('verify focused <task-dir> --command <id> [--arg <a>]... --shell powershell|posix [--wait-minutes <n>]   (one configured command; no evidence, no gate)');
+    console.log('verify stats <task-dir>   (read-only coordination counts: executions, duplicates, joins, queues, reruns, repair rounds, review coverage)');
     console.log('  (version 2 configurations: select, execute the run lines, capture scrubbed output, write schema 3 evidence and check it;');
     console.log('  JSON on stdout; exit 0 current and passed, 1 not passed, 2 invalid input, 3 precondition)');
     console.log('ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes 30] [--interval-seconds 60] [--settle-minutes 5] [--once]');
@@ -1040,7 +1069,8 @@ async function run(command, args, root, cwd) {
     try {
       // Live project agent and skill checks for new and replacement dispatches (routing.mjs, detectConfig git pattern).
       code = await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
-        repository: routing.repositoryDeps(root, git), ...(files.central ? { files } : {}) });
+        repository: routing.repositoryDeps(root, git), ...(files.central ? { files } : {}),
+        ...(typeof taskPath === 'string' ? { verifyLiveness: await verifyLiveness(files, taskPath) } : {}) });
     } catch (error) {
       if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
       throw error;

@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { evaluateProfile, evaluationInput, agentChangeReason, anchorInstalled, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
 import { pathOK, sha256Utf8Lf, EVIDENCE_ALGORITHM } from './audit-hash.mjs';
+import { activeRun } from './verify-coordination.mjs';
 
 const MARKER = '<!-- dayflow-generated-task-record:1 -->';
 const MAX = 2 * 1024 * 1024;
@@ -173,6 +174,100 @@ const BATCH_ID = /^B[0-9]{3,6}$/;
 const MAX_BATCH_EVENTS = 50;
 const RUNTIME_ONLY_TYPES = ['config-resolution', 'task-override', 'progress-state'];
 const batchId = ordinal => 'B' + String(ordinal).padStart(3, '0');
+// Repair rounds and review coverage (issue #22; record-time rules only, replay never rejects on them).
+const REPAIR_BUDGET = 2;
+const MAX_FINDINGS = 50;
+const MAX_REVIEW_AREAS = 30;
+const COVERAGE_STATUSES = ['covered', 'partial', 'not-covered'];
+// A recorded user decision: the task or follow-up prompts, or a question/answer file.
+const AUTHORIZATION_PATH = /^(?:follow-ups\/F[0-9]{3,6}\/)?(?:prompt|question|answer)[^/]*(?:\/[^/]+)*$/;
+const readOnly = event => event.ownership.length === 1 && event.ownership[0] === 'READ ONLY';
+const overlaps = (a, b) => a.some(item => b.includes(item));
+/** Input repair-round record, normalized; the optional fields are stored only when supplied. */
+function repairRoundEvent(input) {
+  const fields = ['type', 'scope', 'round', 'findings_path', 'finding_ids', 'findings_by_owner', 'reviewer', 'prior_rounds', 'prior_evidence_path', 'authorization'];
+  keys(input, fields, ['type', 'scope', 'round', 'findings_path', 'finding_ids', 'findings_by_owner', 'reviewer']);
+  const fail = message => { throw new Error('Invalid repair-round: ' + message + '.'); };
+  if (input.scope !== null && (typeof input.scope !== 'string' || !FOLLOW_UP_ID.test(input.scope))) fail('scope must be null (the task) or a follow-up ID');
+  if (!positiveInt(input.round)) fail('round must be a positive integer');
+  if (!pathOK(input.findings_path)) fail('findings_path must be a task-relative file');
+  if (!Array.isArray(input.finding_ids) || input.finding_ids.length < 1 || input.finding_ids.length > MAX_FINDINGS || !input.finding_ids.every(id) ||
+      new Set(input.finding_ids).size !== input.finding_ids.length) fail('finding_ids must list 1 to ' + MAX_FINDINGS + ' distinct finding IDs');
+  if (!id(input.reviewer)) fail('reviewer must be a worker ID');
+  const owners = input.findings_by_owner;
+  const ownerFail = message => { throw new Error('repair-owner-invalid: ' + message + '.'); };
+  if (!object(owners) || !Object.keys(owners).length || Object.keys(owners).length > MAX_FINDINGS) ownerFail('findings_by_owner maps 1 to ' + MAX_FINDINGS + ' owner worker IDs to their finding IDs');
+  const findingsByOwner = {};
+  for (const [owner, list] of Object.entries(owners)) {
+    if (!id(owner)) ownerFail('owner ' + JSON.stringify(owner) + ' is not a worker ID');
+    if (!Array.isArray(list) || !list.length || new Set(list).size !== list.length || list.some(item => !input.finding_ids.includes(item))) {
+      ownerFail('owner ' + owner + ' needs a non-empty list of distinct finding IDs from finding_ids');
+    }
+    findingsByOwner[owner] = [...list];
+  }
+  const unowned = input.finding_ids.filter(item => !Object.values(findingsByOwner).some(list => list.includes(item)));
+  if (unowned.length) ownerFail('every finding needs an owner; unowned: ' + unowned.join(', '));
+  if (Object.hasOwn(findingsByOwner, input.reviewer)) {
+    throw new Error('repair-reviewer-not-independent: reviewer ' + input.reviewer + ' is also an owner of this round.');
+  }
+  const event = { type: 'repair-round', scope: input.scope, round: input.round, findings_path: input.findings_path, finding_ids: [...input.finding_ids],
+    findings_by_owner: findingsByOwner, reviewer: input.reviewer };
+  if (Object.hasOwn(input, 'prior_rounds')) {
+    if (!Number.isSafeInteger(input.prior_rounds) || input.prior_rounds < 0 || input.prior_rounds > REPAIR_BUDGET) fail('prior_rounds must be an integer from 0 to ' + REPAIR_BUDGET);
+    event.prior_rounds = input.prior_rounds;
+  }
+  if (Object.hasOwn(input, 'prior_evidence_path')) {
+    if (!Object.hasOwn(event, 'prior_rounds')) fail('prior_evidence_path is recorded only with prior_rounds');
+    if (!pathOK(input.prior_evidence_path)) fail('prior_evidence_path must be a task-relative file');
+    event.prior_evidence_path = input.prior_evidence_path;
+  }
+  if (event.prior_rounds > 0 && !Object.hasOwn(event, 'prior_evidence_path')) fail('prior_rounds above 0 needs prior_evidence_path');
+  if (Object.hasOwn(input, 'authorization')) {
+    const authorization = input.authorization;
+    const authFail = message => { throw new Error('authorization-invalid: ' + message + '.'); };
+    if (!object(authorization) || Object.keys(authorization).some(key => !['evidence_path', 'quote'].includes(key)) ||
+        !Object.hasOwn(authorization, 'evidence_path') || !Object.hasOwn(authorization, 'quote')) authFail('use exactly {evidence_path, quote}');
+    if (!pathOK(authorization.evidence_path) || !AUTHORIZATION_PATH.test(authorization.evidence_path)) {
+      authFail('evidence_path must be a task prompt, follow-up prompt or question/answer file');
+    }
+    if (!text(authorization.quote, 500)) authFail('quote must be text of 1 to 500 characters');
+    event.authorization = { evidence_path: authorization.evidence_path, quote: authorization.quote };
+  }
+  return event;
+}
+/** The dispatch `review_areas`: 1 to 30 {id, description}; READ ONLY dispatches only. */
+function reviewAreas(value, event) {
+  const fail = message => { throw new Error('Invalid review_areas: ' + message + '.'); };
+  if (!readOnly(event)) fail('review areas are requested only from a READ ONLY dispatch (ownership exactly ["READ ONLY"])');
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_REVIEW_AREAS) fail('list 1 to ' + MAX_REVIEW_AREAS + ' areas');
+  const areas = value.map(item => {
+    if (!object(item) || Object.keys(item).some(key => !['id', 'description'].includes(key)) || !Object.hasOwn(item, 'id') || !Object.hasOwn(item, 'description')) {
+      fail('each area is exactly {id, description}');
+    }
+    if (!id(item.id)) fail('area id must match ' + /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.source);
+    if (!text(item.description, 500)) fail('area ' + item.id + ' needs a description of at most 500 characters');
+    return { id: item.id, description: item.description };
+  });
+  if (new Set(areas.map(area => area.id)).size !== areas.length) fail('area ids must be unique');
+  return areas;
+}
+/** The result `review_coverage`: {area, status: covered|partial|not-covered, note}; partial and not-covered need a note. */
+function reviewCoverage(value) {
+  const fail = message => { throw new Error('Invalid review_coverage: ' + message + '.'); };
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_REVIEW_AREAS) fail('list 1 to ' + MAX_REVIEW_AREAS + ' areas');
+  const entries = value.map(item => {
+    if (!object(item) || Object.keys(item).some(key => !['area', 'status', 'note'].includes(key)) || ['area', 'status', 'note'].some(key => !Object.hasOwn(item, key))) {
+      fail('each entry is exactly {area, status, note}');
+    }
+    if (!id(item.area)) fail('area must be a requested area id');
+    if (!COVERAGE_STATUSES.includes(item.status)) fail('status is ' + COVERAGE_STATUSES.join(', '));
+    if (item.note !== null && !text(item.note, 500)) fail('note is null or text of at most 500 characters');
+    if (item.status !== 'covered' && item.note === null) fail('area ' + item.area + ' is ' + item.status + ' and needs a note');
+    return { area: item.area, status: item.status, note: item.note };
+  });
+  if (new Set(entries.map(entry => entry.area)).size !== entries.length) fail('each area is reported once');
+  return entries;
+}
 /** Input route record: { type, scope, route, source, triggers?, reason?, evidence_path, quote? } normalized with explicit values. */
 function routeEvent(input) {
   keys(input, ['type', 'scope', 'route', 'source', 'triggers', 'reason', 'evidence_path', 'quote'], ['type', 'scope', 'route', 'source', 'evidence_path']);
@@ -442,7 +537,7 @@ function normalize(input, mode = 'input') {
     }
   } else if (type === 'dispatch') {
     keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'profile_evidence', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason',
-      'agent', 'skills'], ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
+      'agent', 'skills', 'repair_round', 'review_areas'], ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
     event = { type, dispatch_id: input.dispatch_id, worker_id: input.worker_id, mode: input.mode, role: input.role,
       runtime_id: optionalText(input.runtime_id), profile: input.profile ?? null, phase: optionalText(input.phase), group: optionalText(input.group),
       dependencies: strings(input.dependencies), ownership: strings(input.ownership), snapshot: optionalText(input.snapshot), prompt_path: input.prompt_path, reason: optionalText(input.reason) };
@@ -463,12 +558,21 @@ function normalize(input, mode = 'input') {
     // Optional agent routing fields (plan revision 2 section 3.4); omitted when absent so records without them keep their exact shape.
     if (Object.hasOwn(input, 'agent')) event.agent = agentField(input.agent, event);
     if (Object.hasOwn(input, 'skills')) event.skills = skillsField(input.skills);
+    // Optional repair-round and review fields (issue #22); omitted when absent so other records keep their exact shape.
+    if (Object.hasOwn(input, 'repair_round')) {
+      if (!positiveInt(input.repair_round)) throw new Error('Invalid dispatch: repair_round must be a positive round number.');
+      event.repair_round = input.repair_round;
+    }
+    if (Object.hasOwn(input, 'review_areas')) event.review_areas = reviewAreas(input.review_areas, event);
+  } else if (type === 'repair-round') {
+    event = repairRoundEvent(input);
   } else if (type === 'result') {
-    keys(input, ['type', 'dispatch_id', 'outcome', 'result_path', 'runtime_id', 'reported_application'], ['type', 'dispatch_id', 'outcome', 'result_path']);
+    keys(input, ['type', 'dispatch_id', 'outcome', 'result_path', 'runtime_id', 'reported_application', 'review_coverage'], ['type', 'dispatch_id', 'outcome', 'result_path']);
     event = { type, dispatch_id: input.dispatch_id, outcome: input.outcome, result_path: input.result_path, runtime_id: optionalText(input.runtime_id) };
     if (!id(event.dispatch_id) || !['completed', 'partial', 'failed', 'cancelled'].includes(event.outcome) || !pathOK(event.result_path) ||
         (event.runtime_id !== null && !text(event.runtime_id))) throw new Error('Invalid result.');
     if (Object.hasOwn(input, 'reported_application')) event.reported_application = reportedApplication(input.reported_application);
+    if (Object.hasOwn(input, 'review_coverage')) event.review_coverage = reviewCoverage(input.review_coverage);
   } else if (type === 'follow-up') {
     const starting = input.action === 'start' || input.action === 'continue';
     const allowed = starting
@@ -519,7 +623,7 @@ function normalize(input, mode = 'input') {
   } else throw new Error('Unknown audit event type.');
   return event;
 }
-function evidencePath(event) { return event.prompt_path ?? event.result_path ?? event.evidence_path ?? event.resolution_path ?? null; }
+function evidencePath(event) { return event.prompt_path ?? event.result_path ?? event.evidence_path ?? event.resolution_path ?? event.findings_path ?? null; }
 function filesystemKey(path) {
   // Native realpath expands Windows 8.3 aliases; case folding is Windows-only.
   const canonical = realpathSync.native(path);
@@ -553,9 +657,18 @@ function evidence(task, event) {
 }
 function stateFor(records) {
   const state = { workers: new Map(), dispatches: new Map(), checkpoint: null, delivery: null, open_items: [], reconciled: true, follow_ups: [], active_follow_up: null, outcomes: [],
-    config_records: [], overrides: [], progress: { phase: null, open: new Map(), states: [] }, routes: [] };
+    config_records: [], overrides: [], progress: { phase: null, open: new Map(), states: [] }, routes: [], repair_rounds: [], review: new Map() };
+  // Repair rounds stay open until a later overlapping round, an outcome or a delivery in their scope (decision 002 item 2).
+  const closeRounds = scope => { for (const round of state.repair_rounds) if (round.scope === scope) round.open = false; };
   for (const record of records) {
     const event = record.event;
+    if (event.type === 'repair-round') {
+      // Repair-round evidence only (no worker, follow-up, checkpoint or delivery transition). Its budget, owner, reviewer and
+      // authorization rules are enforced when a record is written (enforceRepair), never on replay.
+      for (const round of state.repair_rounds) if (overlaps(round.event.finding_ids, event.finding_ids)) round.open = false;
+      state.repair_rounds.push({ sequence: record.sequence, recorded_at: record.recorded_at, scope: event.scope, event, sha256: record.evidence?.sha256 ?? null, open: true });
+      continue;
+    }
     if (event.type === 'route') {
       // Route only (no worker, follow-up, checkpoint or delivery transition; valid during active work). Its transition and
       // dispatch rules are enforced when a record is written (enforceRoute), never on replay.
@@ -655,7 +768,15 @@ function stateFor(records) {
       const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor, retired_runtime_ids: retired,
         agent_state: agentState, skills_state: skillsState };
       state.workers.set(event.worker_id, worker);
-      state.dispatches.set(event.dispatch_id, { event, result: null, scope: state.active_follow_up?.id ?? null, agent: agentState, skills: skillsState });
+      const scope = state.active_follow_up?.id ?? null;
+      // Attribution only (never rejects): the latest open round of this number in the scope that names the worker.
+      const round = Object.hasOwn(event, 'repair_round') ? state.repair_rounds.filter(item => item.open && item.scope === scope && item.event.round === event.repair_round &&
+        (Object.hasOwn(item.event.findings_by_owner, event.worker_id) || item.event.reviewer === event.worker_id)).at(-1) ?? null : null;
+      state.dispatches.set(event.dispatch_id, { event, result: null, scope, agent: agentState, skills: skillsState, round_sequence: round?.sequence ?? null });
+      if (event.review_areas) {
+        if (!state.review.has(scope)) state.review.set(scope, new Map());
+        for (const area of event.review_areas) state.review.get(scope).set(area.id, { status: 'requested', dispatch_id: event.dispatch_id, note: null });
+      }
       state.delivery = null;
     } else if (event.type === 'result') {
       const dispatch = state.dispatches.get(event.dispatch_id);
@@ -672,6 +793,14 @@ function stateFor(records) {
       worker.runtime_id = event.runtime_id ?? worker.runtime_id;
       worker.active = false; worker.outcome = event.outcome;
       dispatch.result = event;
+      // Only a review dispatch's result sets coverage; a result without coverage leaves its areas outstanding.
+      if (dispatch.event.review_areas) {
+        if (!state.review.has(dispatch.scope)) state.review.set(dispatch.scope, new Map());
+        for (const area of dispatch.event.review_areas) {
+          const entry = event.review_coverage?.find(item => item.area === area.id);
+          state.review.get(dispatch.scope).set(area.id, { status: entry?.status ?? 'not-reported', dispatch_id: event.dispatch_id, note: entry?.note ?? null });
+        }
+      }
     } else if (event.type === 'outcome') {
       if ([...state.workers.values()].some(worker => worker.active)) throw new Error('Join active dispatches before recording a final outcome.');
       const scope = state.follow_ups.at(-1)?.id ?? null;
@@ -682,6 +811,7 @@ function stateFor(records) {
         throw new Error('Final outcomes must be sequential, immutable reports within their scope.');
       }
       state.outcomes.push(event); // Evidence only: does not confer completion, CI readiness or merge permission.
+      closeRounds(scope);
     } else if (event.type === 'checkpoint') {
       state.checkpoint = event;
       state.open_items = event.open_items;
@@ -707,6 +837,7 @@ function stateFor(records) {
       } else if (state.delivery?.state === 'merged') throw new Error('A merged task cannot reopen delivery.');
       if (event.state === 'local-complete' && state.delivery && state.delivery.state !== 'local-complete') throw new Error('Published work cannot be described as unpublished local completion.');
       state.delivery = event;
+      closeRounds(state.follow_ups.at(-1)?.id ?? null);
       state.reconciled = Object.hasOwn(event, 'open_items');
       if (state.reconciled) state.open_items = event.open_items;
     }
@@ -929,6 +1060,140 @@ function enforceRoute(task, records, event, workflow) {
   const identities = new Set([...state.dispatches.values()].filter(item => item.scope === scope && item.event.role === event.role).map(item => item.event.worker_id));
   identities.add(event.worker_id);
   if (identities.size > limits[event.role]) refuse();
+}
+const roundLabel = round => 'round ' + round.event.round + ' (record ' + round.sequence + ', ' + (round.scope ?? 'task') + ')';
+const lf = value => value.replaceAll('\r\n', '\n');
+/**
+ * New-event-only repair-round and review-coverage rules (issue #22; never applied on replay, so historical records stay readable).
+ * Repair rounds are counted per overlapping finding set across all scopes plus declared prior_rounds; worker identity, mode,
+ * session, follow-up and escalation never reset the count. A round beyond the budget of two needs its own verbatim user
+ * authorization. While a round is open, a writer dispatch to one of its owners names it in repair_round. A `ready` delivery
+ * needs every requested review area of its scope covered by the latest review result.
+ */
+function enforceRepair(task, records, event) {
+  if (!['repair-round', 'dispatch', 'result', 'delivery', 'route'].includes(event.type)) return;
+  const state = stateFor(records);
+  const scope = state.active_follow_up?.id ?? null;
+  if (event.type === 'repair-round') {
+    if (state.follow_ups.length && !state.active_follow_up) throw new Error('Start the next follow-up before recording a repair round.');
+    if (event.scope !== scope) {
+      throw new Error('Invalid repair-round: scope must name ' + (scope === null ? 'the task (null) before any follow-up starts' : 'the active follow-up ' + scope) + '.');
+    }
+    const writer = [...state.dispatches.values()].find(item => item.event.worker_id === event.reviewer && !readOnly(item.event));
+    if (writer) {
+      throw new Error('repair-reviewer-not-independent: reviewer ' + event.reviewer + ' had a writer dispatch (' + writer.event.dispatch_id + '); name a reviewer that never wrote in this task.');
+    }
+    const earlier = state.repair_rounds.filter(round => overlaps(round.event.finding_ids, event.finding_ids));
+    if (Object.hasOwn(event, 'prior_rounds') && earlier.length) {
+      throw new Error('Invalid repair-round: prior_rounds is declared only on the first round of a finding set; these findings already have ' + earlier.map(roundLabel).join(', ') + '.');
+    }
+    if (Object.hasOwn(event, 'prior_evidence_path')) {
+      try { file(task, event.prior_evidence_path); } catch { throw new Error('Invalid repair-round: prior_evidence_path must name an existing task file (' + event.prior_evidence_path + ').'); }
+    }
+    const used = (event.prior_rounds ?? 0) + earlier.length + earlier.reduce((sum, round) => sum + (round.event.prior_rounds ?? 0), 0);
+    const expected = used + 1;
+    const history = earlier.length ? ' (overlapping ' + earlier.map(roundLabel).join(', ') + ')' : '';
+    if (expected > REPAIR_BUDGET && !Object.hasOwn(event, 'authorization')) {
+      throw new Error('repair-budget-exhausted: these findings have used ' + used + ' of ' + REPAIR_BUDGET + ' repair rounds' + history +
+        '; record a checkpoint with the unresolved evidence and ask the user. Another round needs authorization {evidence_path, quote} citing the user\'s recorded decision verbatim.');
+    }
+    if (event.round !== expected) throw new Error('repair-round-mismatch: the next round of these findings is ' + expected + ', not ' + event.round + history + '.');
+    if (Object.hasOwn(event, 'authorization')) {
+      const { evidence_path: path, quote } = event.authorization;
+      if (expected <= REPAIR_BUDGET) throw new Error('authorization-invalid: an authorization is recorded only for a round beyond the budget of ' + REPAIR_BUDGET + '.');
+      let content;
+      try { content = utf8.decode(readFileSync(file(task, path))); } catch { throw new Error('authorization-invalid: ' + path + ' is not a readable UTF-8 task file.'); }
+      if (!lf(content).includes(lf(quote))) throw new Error('authorization-invalid: the quote does not occur verbatim in ' + path + '.');
+      const reused = state.repair_rounds.find(round => round.event.authorization?.evidence_path === path && lf(round.event.authorization.quote) === lf(quote));
+      if (reused) {
+        throw new Error('authorization-invalid: this authorization already allowed ' + roundLabel(reused) + '; each round beyond the budget needs its own recorded user decision.');
+      }
+    }
+    const latest = earlier.at(-1);
+    if (latest?.sha256 && latest.sha256 === evidence(task, event)?.sha256) {
+      throw new Error('repair-no-new-evidence: ' + event.findings_path + ' has the same content as the findings of ' + roundLabel(latest) + '; record the new review findings first.');
+    }
+    return;
+  }
+  if (event.type === 'route') {
+    if (event.source !== 'escalation' || !event.triggers.includes('repair-exhausted')) return;
+    const rounds = state.repair_rounds.filter(round => round.scope === scope);
+    if (rounds.length && !rounds.some(round => round.event.round >= REPAIR_BUDGET)) {
+      throw new Error('repair-not-exhausted: ' + (scope ?? 'the task') + ' records repair rounds but no round ' + REPAIR_BUDGET + ' (' + rounds.map(roundLabel).join(', ') +
+        '); record the repair rounds actually run. An escalation adds no repair budget.');
+    }
+    return;
+  }
+  if (event.type === 'result') {
+    const dispatch = state.dispatches.get(event.dispatch_id);
+    if (!dispatch || dispatch.result || !event.review_coverage) return; // the replay reports structural errors
+    const requested = dispatch.event.review_areas?.map(area => area.id);
+    if (!requested) throw new Error('Invalid review_coverage: dispatch ' + event.dispatch_id + ' requested no review_areas.');
+    const reported = event.review_coverage.map(entry => entry.area);
+    if (requested.length !== reported.length || requested.some(area => !reported.includes(area))) {
+      throw new Error('Invalid review_coverage: list exactly the areas requested by dispatch ' + event.dispatch_id + ' (' + requested.join(', ') + '); reported: ' + reported.join(', ') + '.');
+    }
+    return;
+  }
+  if (event.type === 'delivery') {
+    if (event.state !== 'ready') return;
+    const deliveryScope = state.follow_ups.at(-1)?.id ?? null;
+    const outstanding = [...(state.review.get(deliveryScope) ?? new Map())].filter(([, entry]) => entry.status !== 'covered');
+    if (outstanding.length) {
+      throw new Error('review-coverage-outstanding: ' + outstanding.map(([area, entry]) => area + ' (' + entry.status + ' by ' + entry.dispatch_id + ')').join(', ') + ' in ' +
+        (deliveryScope ?? 'the task') + '; dispatch a READ ONLY re-review with review_areas and record its review_coverage before ready.');
+    }
+    return;
+  }
+  // Dispatch. The replay reports structural errors (duplicate IDs, invalid creation, resume or replacement) with its own messages.
+  if (state.dispatches.has(event.dispatch_id)) return;
+  const prior = state.workers.get(event.worker_id);
+  if (event.mode === 'new' ? Boolean(prior) : !prior || prior.active) return;
+  const open = state.repair_rounds.filter(round => round.open && round.scope === scope);
+  const owning = open.filter(round => Object.hasOwn(round.event.findings_by_owner, event.worker_id));
+  if (!Object.hasOwn(event, 'repair_round')) {
+    if (owning.length && !readOnly(event)) {
+      const round = owning.at(-1);
+      throw new Error('repair-round-required: ' + event.worker_id + ' owns findings of open repair ' + roundLabel(round) + '; record this dispatch with repair_round ' + round.event.round + '.');
+    }
+    return;
+  }
+  const candidate = open.filter(round => round.event.round === event.repair_round &&
+    (Object.hasOwn(round.event.findings_by_owner, event.worker_id) || round.event.reviewer === event.worker_id)).at(-1);
+  if (!candidate) {
+    throw new Error('repair-round-mismatch: no open repair round ' + event.repair_round + ' in ' + (scope ?? 'the task') + ' names ' + event.worker_id + ' as an owner or its reviewer' +
+      (open.length ? ' (open: ' + open.map(roundLabel).join(', ') + ').' : ' (no round is open).'));
+  }
+  if (owning.length) {
+    if (owning.at(-1) !== candidate) throw new Error('repair-round-mismatch: ' + event.worker_id + ' owns findings of open repair ' + roundLabel(owning.at(-1)) + '; use repair_round ' + owning.at(-1).event.round + '.');
+  } else if (!readOnly(event)) {
+    throw new Error('repair-round-mismatch: ' + event.worker_id + ' is the reviewer of ' + roundLabel(candidate) + '; a reviewer dispatch is READ ONLY.');
+  }
+  const earlier = [...state.dispatches.values()].filter(item => item.round_sequence === candidate.sequence && item.event.worker_id === event.worker_id);
+  const replacing = earlier.length === 1 && event.mode === 'replacement' && ['failed', 'cancelled'].includes(earlier[0].result?.outcome);
+  if (earlier.length && !replacing) {
+    throw new Error('repair-round-mismatch: ' + event.worker_id + ' already has a dispatch in ' + roundLabel(candidate) + ' (' + earlier.map(item => item.event.dispatch_id).join(', ') +
+      '); each worker gets one dispatch per round, plus one replacement after a failed or cancelled result.');
+  }
+}
+/**
+ * New-event-only writer-dispatch gate (live state outside the records; never applied on replay): with the plugin runtime's injected
+ * verifyLiveness {list(rel), read(rel), alive(pid, opts)}, relative to the task directory, a writer dispatch (ownership not exactly
+ * ["READ ONLY"]) is refused while a verify run of the task is active or its status is unknown. Without injection (the legacy CLI or a
+ * direct recordTask call) the check is skipped.
+ */
+function enforceVerifyRun(event, verifyLiveness) {
+  if (event.type !== 'dispatch' || readOnly(event) || verifyLiveness === undefined || verifyLiveness === null) return;
+  if (!object(verifyLiveness) || ['list', 'read', 'alive'].some(key => typeof verifyLiveness[key] !== 'function')) {
+    throw new Error('verifyLiveness must supply list, read and alive functions.');
+  }
+  const run = activeRun({ list: verifyLiveness.list, read: verifyLiveness.read }, verifyLiveness.alive);
+  if (!run) return;
+  const where = run.run_dir + (run.command_id ? ' (' + run.command_id + ')' : '');
+  if (run.unknown) {
+    throw new Error('verify-run-status-unknown: ' + where + ' may still be running (its command status could not be determined); make sure it has ended before recording a writer dispatch, or dispatch READ ONLY.');
+  }
+  throw new Error('verify-run-active: ' + where + ' is running; record writer dispatches after it publishes its evidence, or dispatch READ ONLY.');
 }
 const PROFILE_ROLE = new RegExp('^kordrun:(' + PROFILE_ROLES.join('|') + ')$');
 /**
@@ -1176,6 +1441,41 @@ function progressStateDetail(e) {
   return e.state + ' / ' + e.reason_code + (e.detected_after_fact ? ' / after the fact ' + e.interval.from + ' to ' + e.interval.to : '') +
     (e.supersedes ? ' / supersedes record ' + e.supersedes : '');
 }
+/** Ledger dispatch detail for the repair-round and review fields; empty without them, so other ledgers stay byte-identical. */
+function reviewDispatchDetail(e) {
+  return [...(Object.hasOwn(e, 'repair_round') ? ['repair round ' + e.repair_round] : []),
+    ...(e.review_areas ? ['review areas: ' + e.review_areas.map(area => area.id).join(', ')] : [])];
+}
+function coverageDetail(e) {
+  return e.review_coverage ? ['coverage: ' + e.review_coverage.map(entry => entry.area + ' ' + entry.status).join(', ')] : [];
+}
+function repairRoundDetail(e) {
+  return [e.scope ?? 'task', 'round ' + e.round + '/' + REPAIR_BUDGET, 'findings: ' + e.finding_ids.join(', '), 'owners: ' + Object.keys(e.findings_by_owner).join(', '),
+    'reviewer: ' + e.reviewer, ...(e.prior_rounds ? ['prior rounds: ' + e.prior_rounds] : []), ...(e.authorization ? ['authorized: ' + e.authorization.evidence_path] : [])].join(' / ');
+}
+/** Status section: repair rounds per scope (recorded, n of the budget), owners, reviewer and findings. */
+function repairStatus(state) {
+  const lines = ['', '## Repair rounds', '', 'Budget: ' + REPAIR_BUDGET + ' rounds per set of findings, counted across follow-ups; a further round needs a recorded user authorization.', '',
+    '| Scope | Round | Findings | Owners | Reviewer | State | Record |', '| --- | --- | --- | --- | --- | --- | --- |'];
+  for (const round of state.repair_rounds) {
+    const e = round.event;
+    const owners = Object.entries(e.findings_by_owner).map(([owner, list]) => owner + ': ' + list.join(', ')).join('; ');
+    const label = e.round + '/' + REPAIR_BUDGET + (e.prior_rounds ? ' (' + e.prior_rounds + ' prior)' : '') + (e.authorization ? ' (authorized)' : '');
+    lines.push('| ' + [e.scope ?? 'task', label, e.finding_ids.join(', '), owners, e.reviewer, round.open ? 'open' : 'closed', String(round.sequence)].map(md).join(' | ') +
+      ' ' + link(e.findings_path) + ' |');
+  }
+  return lines;
+}
+/** Status section: requested review areas of the current scope that are not covered by the latest review result. */
+function reviewStatus(state) {
+  const scope = state.follow_ups.at(-1)?.id ?? null;
+  const outstanding = [...(state.review.get(scope) ?? new Map())].filter(([, entry]) => entry.status !== 'covered');
+  const lines = ['', '## Review coverage', ''];
+  if (!outstanding.length) return [...lines, 'Outstanding review areas (' + (scope ?? 'task') + '): none.'];
+  lines.push('Outstanding review areas (' + (scope ?? 'task') + '; a ready delivery is refused until a review covers them):');
+  for (const [area, entry] of outstanding) lines.push('- ' + md(area) + ': ' + md(entry.status) + ' (' + md(entry.dispatch_id) + ')' + (entry.note ? ' — ' + md(entry.note) : ''));
+  return lines;
+}
 function routeDetail(e) {
   return [e.scope ?? 'task', e.route, e.source, ...(e.triggers.length ? ['triggers: ' + e.triggers.join(', ')] : []), ...(e.reason ? ['reason: ' + e.reason] : [])].join(' / ');
 }
@@ -1224,10 +1524,11 @@ function views(records) {
   for (const record of records) {
     const e = record.event, reference = evidencePath(e);
     let detail = e.type === 'dispatch' ? [e.mode + ' / ' + e.role + ' / runtime ' + (e.runtime_id ?? 'unavailable'), ...(configured ? profileDetail(e) : []),
-      ...routingDetail(e, state.dispatches.get(e.dispatch_id))].join(' · ')
-      : e.type === 'result' ? [e.outcome, ...applicationDetail(e)].join(' · ') : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
+      ...routingDetail(e, state.dispatches.get(e.dispatch_id)), ...reviewDispatchDetail(e)].join(' · ')
+      : e.type === 'result' ? [e.outcome, ...applicationDetail(e), ...coverageDetail(e)].join(' · ') : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
         : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
         : e.type === 'progress' ? progressDetail(e) : e.type === 'progress-state' ? progressStateDetail(e) : e.type === 'route' ? routeDetail(e)
+        : e.type === 'repair-round' ? repairRoundDetail(e)
         : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none')
           : e.type === 'task-override' ? e.override_id + ' / ' + e.pointer + ' / user instruction' + (e.supersedes ? ' / supersedes ' + e.supersedes : '') : e.state;
     // Batched records only, so single-record ledgers stay byte-identical.
@@ -1288,6 +1589,9 @@ function views(records) {
   }
   // Only tasks with progress records get this section, so every other status view stays byte-identical.
   if (records.some(record => record.event.type === 'progress' || record.event.type === 'progress-state')) status.push(...progressStatus(state));
+  // Only tasks with repair-round records or requested review areas get these sections, so every other status view stays byte-identical.
+  if (state.repair_rounds.length) status.push(...repairStatus(state));
+  if (state.review.size) status.push(...reviewStatus(state));
   status.push('', 'Full history: [execution ledger](agents/execution.md). Token/runtime measurements are separate; missing telemetry is unavailable.', '');
   return { ledger: ledger.join('\n') + '\n', status: status.join('\n') };
 }
@@ -1348,7 +1652,7 @@ export function recordTask(root, taskPath, input, options = {}) {
   }
 }
 /** Validate one input event against the accumulated records (every record-time rule) and build its record; writes nothing. */
-function newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository }, batch = null) {
+function newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository, verifyLiveness }, batch = null) {
   const event = normalize(input);
   if (event.type === 'delivery' && !Object.hasOwn(event, 'open_items')) {
     throw new Error('New delivery records require explicit open_items; use [] only when no gates remain.');
@@ -1358,15 +1662,17 @@ function newRecord(task, records, input, { installedProfiles, workflow, fixedTim
   enforceRouting(task, records, event, repository);
   if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles, repository);
   enforceConfiguredRules(task, records, event);
+  enforceRepair(task, records, event);
+  enforceVerifyRun(event, verifyLiveness);
   const record = { schema_version: 1, sequence: records.length + 1, recorded_at: fixedTime ?? new Date().toISOString(), event, evidence: evidence(task, event) };
   if (batch) record.batch = batch;
   stateFor([...records, record]);
   return record;
 }
-function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository } = {}) {
+function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
-  const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository });
+  const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository, verifyLiveness });
   const targets = viewTargets(task, adoptLegacy);
   directory(task, 'records', true);
   writeNewFile(join(task, 'records', recordName(record.sequence)), JSON.stringify(record, null, 2) + '\n');
@@ -1379,7 +1685,7 @@ function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoo
  * must be the next sequential one), then every remaining event validated in order against the accumulated records before
  * the first record is written. Interrupted writes are completed by retrying the same input.
  */
-function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository } = {}) {
+function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
   const fail = message => { throw new Error('Invalid batch: ' + message + '.'); };
@@ -1430,7 +1736,7 @@ function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRo
   for (let index = existing.length; index < count; index++) {
     let record;
     try {
-      record = newRecord(task, accumulated, events[index], { installedProfiles, workflow, fixedTime, repository }, { id, index: index + 1, count, sha256 });
+      record = newRecord(task, accumulated, events[index], { installedProfiles, workflow, fixedTime, repository, verifyLiveness }, { id, index: index + 1, count, sha256 });
     } catch (error) {
       if (error && typeof error.message === 'string') error.message = 'Batch ' + id + ' event ' + (index + 1) + ': ' + error.message + ' Nothing was written.';
       throw error;
@@ -1951,13 +2257,13 @@ export function latestConfigResolution(root, taskPath, { tasksRoot } = {}) {
  * CLI (also the runtime `record` command). `repository` ({agent(name), skill(name)} from routing.repositoryDeps) is passed only by the
  * plugin runtime; without it, dispatches with a project agent or non-empty skills are refused (fail closed).
  */
-export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow, repository, files } = {}) {
+export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksRoot, installedProfiles, workflow, repository, files, verifyLiveness } = {}) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     input: { type: 'string' }, render: { type: 'boolean' }, 'adopt-legacy': { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (values.help) {
     console.log('node tools/workflow/task-record.mjs <docs/tasks/task-id> (--input <event.json> | --render) [--adopt-legacy]');
-    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome, progress, route. Clock times are recording times, not execution measurements.');
+    console.log('Event types: dispatch, result, checkpoint, delivery, follow-up, outcome, progress, route, repair-round. Clock times are recording times, not execution measurements.');
     console.log('A batch input {"type":"batch","batch_id":"B001","events":[1..50 events]} appends one record per event, all validated first; it prints');
     console.log('  kordrun-record-batch JSON (status recorded, completed-retry or already-recorded). Retrying the same batch input is safe.');
     console.log('route records: lightweight/default, full/user-opt-in (verbatim quote) or full/escalation (trigger codes and a reason); the runtime');
@@ -1970,7 +2276,7 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd(), { tasksR
   if (positionals.length !== 1 || Boolean(values.input) === Boolean(values.render)) throw new Error('Supply one task and exactly one of --input or --render.');
   // The runtime passes its task-file root (task-files.mjs): the repository, or a central audit tree for opted-in projects.
   const root = files ? files.auditRoot : execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
-  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow, repository };
+  const options = { adoptLegacy: Boolean(values['adopt-legacy']), tasksRoot, installedProfiles, workflow, repository, verifyLiveness };
   if (values.render) renderTask(root, positionals[0], options);
   else {
     const source = resolve(cwd, values.input), stat = lstatSync(source);

@@ -71,6 +71,8 @@ Layers: S = shared defaults, P = project, T = task, M = machine-local (never all
 | `commands.<id>.platforms.windows` / `.linux` | `{argv?, cwd?}`, at least one key | `argv` or `platforms` | none | P | overrides the base field by field on that OS (section 7) | no |
 | `commands.<id>.exclusive_group` | ID | no | none | P | replace | no |
 | `commands.<id>.extra_args` | boolean | no | `false` | P | replace | no |
+
+`exclusive_group` lock (`verify run` and `verify focused`; fixture-tested only): a command in a group runs while holding a lock file in the worktree's own git directory (`kordrun/resource-locks`), held only while a command of that group runs. It is per worktree, not machine-wide: two worktrees sharing a device, adb server, port or Gradle daemon are not serialized. A lock is stale when its holder runner and the running command's process tree (child PID and start time recorded in the lock) have ended on the same platform and host; an unknown status, or a holder from another host or platform, counts as live. Recovery for a lock that cannot be judged (foreign host or platform, reused PID): remove `<git-dir>/kordrun/resource-locks/<group>.lock` by hand only after confirming its holder ended. A call that cannot take the lock within `--wait-minutes` is refused `resource-busy`. No schema change.
 | `commands.<id>.description` | non-empty string | no | none | P | replace | no |
 | `verification.rules[]` | `{id, applies_when, commands[]}`; empty `commands` means review only; no globs | `rules` if `verification` present | `[]` | P | replace array | no; use `extra_verification` |
 | `ci.required_checks` | unique, non-empty array of exact names | if `ci` present | none declared | P | replace array | no |

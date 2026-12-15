@@ -23,7 +23,9 @@ Context reuse does not guarantee a cache hit; report observed input/output/cache
    `follow-ups/F001/prompt.md` (next unused sequential ID). Record follow-up start per AUDIT.md.
    Save `context.md`: parent task/PR, observed head, dirty-file disposition, installed artifact/version,
    previous checkpoint, original runtime worker IDs, which are actually resumable, missing evidence,
-   and repair rounds already spent on these findings. Never rewrite task.json or earlier evidence.
+   and repair rounds already spent on these findings (record the first `repair-round` of a set with
+   `prior_rounds` and `prior_evidence_path` when earlier rounds are not in the records). Never rewrite
+   task.json or earlier evidence.
    An interrupted active round uses continue with a new immutable prompt file; do not start a new
    round to erase history. Join/reconcile recorded workers first; do not invent completed results.
 3. Coordinator writes a short `plan.md`: requested delta, finding IDs, acceptance, affected files,
@@ -52,7 +54,8 @@ Context reuse does not guarantee a cache hit; report observed input/output/cache
   configuration was adopted, or by an older recorder) cannot be shown to honor the profile and is
   replaced, so the first follow-up after the upgrade costs a replacement per reused worker. A blocked
   role gets a checkpoint, not a dispatch. Keep requested/observed profiles separate. Do not replace
-  agents to reset repair limits; profile-driven replacements do not reset them either.
+  agents to reset repair limits; profile-driven replacements do not reset them either, and neither does
+  a new identity or session (rounds are recorded per finding set across scopes).
 - Handoffs contain parent/round/plan links, changed facts/files, precise assignment, ownership,
   acceptance, previous evidence, blockers and join condition. Do not resend unchanged background.
 - For a newly reported defect, establish reproduction/root cause before a fix; prefer an independent
@@ -71,8 +74,10 @@ Context reuse does not guarantee a cache hit; report observed input/output/cache
   actual test evidence. Resume that reviewer for targeted closure. Keep reviewer separate from the
   author. Choose roles needed for the delta; documentation-only work need not spawn a test writer.
   Record omitted phases with justification; no self-awarded independent review.
-- Two repair rounds per set of findings, counting prior attempts at those findings. If exhausted,
-  checkpoint with unresolved evidence and a user decision; a new follow-up command is not a reset.
+- Two repair rounds per set of findings, counting prior attempts at those findings (recorded as
+  `repair-round` events across scopes, with `prior_rounds`/`prior_evidence_path` for earlier attempts). If
+  exhausted, checkpoint with unresolved evidence and a user decision; a new follow-up command is not a
+  reset. A third round needs the user's recorded authorization.
 
 ## Audit and delivery
 

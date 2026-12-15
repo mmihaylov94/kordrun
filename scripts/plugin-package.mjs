@@ -13,6 +13,8 @@ const runtimeFiles = ['start-task.mjs', 'task-record.mjs', 'fingerprint.mjs', 'a
   'config-loader.mjs', 'config-schema.mjs', 'config-json.mjs', 'project-context.mjs', 'command-render.mjs', 'verification.mjs', 'delivery.mjs', 'ci-readiness.mjs',
   'dispatch-profile.mjs', 'machine-local.mjs', 'ci-inventory.mjs', 'verification-route.mjs', 'device-scope.mjs', 'progress.mjs',
   'process-runner.mjs', 'verify-run.mjs', 'ci-wait.mjs', 'frontmatter.mjs', 'routing.mjs',
+  // Verification coordination (issue #22): imported by verify-run.mjs and task-record.mjs.
+  'verify-coordination.mjs',
   // Central audit storage (config version 3): task-file root, central settings, shared hashes and the offline sync.
   'task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs'];
 // Loader assets, read through the loader's relative URLs; the artifact keeps the source layout.
