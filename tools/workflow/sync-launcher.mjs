@@ -3,19 +3,43 @@
 // One `run` probes the audit service (GET /v1/health on the loopback service URL from the machine-local
 // audit-central.json), diagnoses an unhealthy WSL user unit read-only, may start that unit without root (the only automated
 // action, under every condition of serviceAction), runs `runtime sync --all --deadline-seconds D` for every configured
-// project (legacy per-task mode for runtimes that refuse the flag), classifies the outcome, advances the incident state
-// machine and sends at most one deduplicated local notification. A single-instance launcher.lock (owner-lock.mjs, wait 0)
-// makes an overlapping run record `overlap` in its own run log only (state.json, sync-latest.json and history.jsonl untouched).
+// project (legacy per-task mode for runtimes that refuse the flag), classifies every listed task, keeps per-task
+// conditions, advances the incident state machine and sends deduplicated local notifications.
 //
-// Pure functions: parseLauncherConfig, classifyProject, classifyRun, serviceAction, advanceIncident, recordNotification,
-// legacyPlan, renderTaskXml and their helpers. runLauncher performs every effect through `deps`; it never falls back to a
-// real process, network, WSL or notification effect when one is missing (only createDefaultDeps builds real effects).
+// Monitoring rules (follow-up F001, decisions 001 and 002):
+// - Conditions (DC1, M1, M3, M4): every listed task has one outcome (resolved, progressing = acknowledged uploads only,
+//   held, waiting, unresolved). Unresolved tasks, blocked documents, project-level failures, vanished tasks with unsent
+//   data, a listing that shrank to empty, the service and a corrupt state.json are conditions in state.conditions; only an
+//   observation clears one, so a resolved task, project or probe never masks another. A progressing task that has not been
+//   seen synced for reminder_hours is a slow-drain condition.
+// - Incident (DC2, B1, M2): it tracks the condition set, accumulates observed time (a gap neither counts nor resets),
+//   opens after incident_after_minutes of observed time (less a jitter slack S = min(interval / 2, 60 s); each run adds at
+//   most a cap that follows the real cadence, decision 003 R1), min_consecutive observed runs and the boot grace, and
+//   closes only when the set is empty (one recovery notice if notified; silently only when the set was emptied by
+//   removing projects from the configuration and nothing was cleared by observation in that run, R3). After a rebuild (upgrade or corrupt state) it cannot close before every listed task was
+//   observed resolved or progressing.
+// - Before launcher.lock (DC3, M5, M6, m1 to m5; decision 003 R2, R5, K1): a live, recent holder is harmless overlap
+//   (exit 0; its own run log plus log retention that keeps the live holder's log). A stuck holder's condition dates
+//   from the lock's creation; a lock token reaches a notice only when it is a safe code.
+//   Any other failed acquisition, or a live holder older than stuckThresholdMs, never probes, syncs or starts the unit and
+//   never writes state.json, sync-latest.json or history.jsonl; it logs the ledger key, applies log retention, keeps the
+//   alerts/ ledger (exclusive creation only) and notifies once at the threshold, then every reminder period; exit 5. The
+//   next holder merges notified markers into the incident (one recovery notice, or one "lock cleared" notice when sync
+//   conditions remain) and clears the ledger. The lock is never taken over; `kordrun sync-launcher unlock --token`
+//   removes one named non-live instance.
+// - Blocked documents (DC4): counted apart from uploadable pending, a stalled `blocked` condition, never retried.
+//
+// Pure functions: parseLauncherConfig, classifyProject, classifyRun, updateConditions, serviceAction, advanceIncident,
+// recordNotification, mergePrelockIncident, legacyPlan, stuckThresholdMs, classifyLockReport, prelockKey, renderTaskXml and
+// their helpers. runLauncher performs every effect through `deps`; it never falls back to a real process, network, WSL or
+// notification effect when one is missing (only createDefaultDeps builds real effects).
 // Files under the state folder never contain the service URL, a credential or a project path.
 //
 // Pinned closure (decision 003, C-3): this module imports only node: builtins, owner-lock.mjs, audit-central-config.mjs,
 // config-json.mjs and machine-local.mjs. Do not import collector-windows.mjs, process-runner.mjs or audit-sync.mjs here.
 import { execFile, spawn as spawnChild } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
@@ -25,10 +49,12 @@ import { performance } from 'node:perf_hooks';
 import { resolveAuditCentral } from './audit-central-config.mjs';
 import { decodeUtf8, parseJson } from './config-json.mjs';
 import { nativeAbsolute, requireOverridesGuard } from './machine-local.mjs';
-import { acquireOwnerLock } from './owner-lock.mjs';
+import { acquireOwnerLock, removeJudgedLock } from './owner-lock.mjs';
 
 export const LAUNCHER_LOCK_KIND = 'kordrun-sync-launcher-lock';
 export const LAUNCHER_LOCK_LABEL = 'sync-launcher/launcher.lock';
+export const ALERT_CLAIM_KIND = 'kordrun-sync-launcher-alert-claim';
+export const ALERT_CLAIM_LABEL = 'sync-launcher/alerts/prelock.notifying';
 export const STATE_KIND = 'kordrun-sync-launcher-state';
 export const LATEST_KIND = 'kordrun-sync-launcher-latest';
 export const STATUS_KIND = 'kordrun-sync-launcher-status';
@@ -44,7 +70,11 @@ export const LEGACY_TASK_SECONDS = 120;
 export const LEGACY_REPROBE_MS = 24 * 3600 * 1000;
 export const KILL_WAIT_MS = 30000;
 export const MAINTENANCE_MAX_MS = 24 * 3600 * 1000;
-export const HEALTH_RANK = Object.freeze({ neutral: 0, healthy: 1, stalled: 2, failed: 3 });
+export const TOAST_TIMEOUT_MS = 30000;
+/** Run and project health ranking (decision 001 DC1): failed > stalled > neutral > progressing > healthy. */
+export const HEALTH_RANK = Object.freeze({ healthy: 0, progressing: 1, neutral: 2, stalled: 3, failed: 4 });
+/** Condition kinds shown as stalled; every other kind (the runtime failure categories, service) is failed. */
+export const STALLED_KINDS = Object.freeze(['budget', 'busy', 'journal-busy', 'backoff', 'blocked', 'slow-drain', 'task-missing', 'listing-empty', 'not-reached', 'state-corrupt']);
 export const NETWORK_CATEGORIES = Object.freeze(['service-unreachable', 'connect-timeout', 'request-timeout', 'network', 'tls-failed', 'http-5xx']);
 /** Substates that get no automated action: the notification carries the manual steps instead. */
 export const MANUAL_SUBSTATES = Object.freeze(['user-manager-inactive', 'wsl-unavailable']);
@@ -95,7 +125,7 @@ const RANGES = { deadline_seconds: [1, 3600], request_timeout_seconds: [60, 600]
 /**
  * Strict machine-local launcher config (`sync-launcher.json`). Returns `{ config }` with defaults applied, or
  * `{ problems: [{ pointer, code }] }`. Codes: parse, duplicate-key, not-object, unknown-key, schema-version, required, type,
- * range, not-absolute, duplicate-name, incomplete-wsl. `distro` and `uid` are optional together (no WSL diagnosis without them).
+ * range, not-absolute, duplicate-name, incomplete-wsl, exceeds-max-runs (min_consecutive above retention.max_runs). `distro` and `uid` are optional together (no WSL diagnosis without them).
  */
 export function parseLauncherConfig(text, { platform = process.platform } = {}) {
   const problems = [];
@@ -163,6 +193,10 @@ export function parseLauncherConfig(text, { platform = process.platform } = {}) 
       check('days', 1, 365);
       check('max_runs', 10, 100000);
     }
+  }
+  // M6: the pre-lock ledger counts runs from the retained run logs, so min_consecutive may not exceed max_runs.
+  if (Number.isSafeInteger(config.min_consecutive) && Number.isSafeInteger(config.retention.max_runs) && config.min_consecutive > config.retention.max_runs) {
+    add('/min_consecutive', 'exceeds-max-runs');
   }
   // service policy
   config.service = { auto_start: true };
@@ -338,9 +372,17 @@ export function serviceAction(serviceState, diagnosis, nowMs, { autoStart = true
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Classification
+// Classification (F001 decision 001 DC1 and DC4; decision 002 M1, M3 and m6)
+//
+// Every listed task gets one outcome: resolved (synced and not rejected), progressing (acknowledged uploads: the task's
+// own runtime progress above 0, or last_success_at later than at its previous observation), held (a failure category
+// with acknowledged uploads: the condition is neither cleared nor observed), waiting (not reached, or a legacy task
+// that was listed but not attempted with uploadable pending) or unresolved(kind). The check order is rejected, blocked
+// (a separate condition), failure categories, progressing, resolved. Busy and journal-busy are unresolved from the
+// first observation. A task with uploadable pending that has not been seen synced for reminder_hours is unresolved
+// (slow-drain) even while it progresses.
 
-/** Pending count of a runtime pending object or status task (documents + revisions + requests + outbox), or null. */
+/** Uploadable pending of a runtime pending object or status task (documents + revisions + requests + outbox), or null. Blocked documents are not counted. */
 export function pendingSum(value) {
   if (Number.isFinite(value)) return value;
   if (!isObject(value)) return null;
@@ -348,12 +390,20 @@ export function pendingSum(value) {
   return n(value.documents ?? value.pending_documents) + n(value.revisions ?? value.pending_revisions) + n(value.requests ?? value.pending_requests)
     + n(value.outbox ?? value.outbox_batches);
 }
+const countOf = item => (Array.isArray(item) ? item.length : Number.isFinite(item) && item > 0 ? item : 0);
+/** Blocked documents (never uploadable): the new format's `blocked` count or the legacy status's `blocked` list; 0 when absent. */
+export function blockedSum(value) {
+  return isObject(value) ? countOf(value.blocked) : 0;
+}
 const emptyProgress = () => ({ batches: 0, documents: 0, revisions: 0, requests: 0 });
 /** Sum of batches, documents, revisions and requests of a progress object. */
 export const progressCount = progress => (isObject(progress)
   ? finite(progress.batches) + finite(progress.documents) + finite(progress.revisions) + finite(progress.requests) : 0);
-const worst = items => items.reduce((best, item) => (best === null || HEALTH_RANK[item.health] > HEALTH_RANK[best.health] ? item : best), null);
-const laterTime = (a, b) => (typeof b === 'string' && (!a || b > a) ? b : a);
+const rankOf = health => (Object.hasOwn(HEALTH_RANK, health) ? HEALTH_RANK[health] : -1);
+const worst = items => items.reduce((best, item) => (best === null || rankOf(item.health) > rankOf(best.health) ? item : best), null);
+const laterTime = (a, b) => (typeof b === 'string' && Number.isFinite(parseTime(b)) && (!a || parseTime(b) > parseTime(a)) ? b : a);
+/** Display health of a condition kind: the stalled kinds, everything else (runtime failure categories) failed. */
+export const healthOfKind = kind => (STALLED_KINDS.includes(kind) ? 'stalled' : 'failed');
 
 /** Fallback category of a runtime task result that has no `category` field. */
 function categoryOfStatus(task) {
@@ -368,103 +418,138 @@ function categoryOfStatus(task) {
     default: return 'error';
   }
 }
-function busyTracking(token, previous, nowMs, { incidentAfterMinutes, minConsecutive }) {
-  const same = previous && previous.busy_token === token && typeof previous.busy_since === 'string';
-  const busySince = same ? previous.busy_since : iso(nowMs);
-  const busyCount = same && Number.isSafeInteger(previous.busy_count) ? previous.busy_count + 1 : 1;
-  const stalled = busyCount >= minConsecutive && nowMs - parseTime(busySince) >= incidentAfterMinutes * MIN;
-  return { busy_since: busySince, busy_count: busyCount, stalled };
+/** The outcome of one observed task from its category and whether uploads were acknowledged (M1 check order). */
+function resolveOutcome(category, ack) {
+  if (category === 'rejected') return { outcome: 'unresolved', kind: 'rejected' };
+  if (category === 'synced') return { outcome: 'resolved', kind: null };
+  if (healthOfKind(category) === 'failed') return { outcome: ack ? 'held' : 'unresolved', kind: category };
+  return { outcome: ack ? 'progressing' : 'unresolved', kind: category };
 }
-const failedResult = (category, reason, extra = {}) => ({ category, health: 'failed', reason: safeCode(reason ?? category), pending_before: null, pending_after: null,
-  progress: emptyProgress(), last_success_at: null, busy_token: null, busy_since: null, busy_count: 0, ...extra });
+const OUTCOME_HEALTH = { resolved: 'healthy', progressing: 'progressing', held: 'progressing', waiting: 'neutral' };
+const outcomeHealth = item => OUTCOME_HEALTH[item.outcome] ?? healthOfKind(item.kind);
+/** A task memory entry after a counted observation (state.projects[name].tasks[task]). */
+function observedMemory(memory, { pending, blocked, success, synced, nowMs }) {
+  const prev = isObject(memory) ? memory : {};
+  return { ...prev, pending, blocked, last_success_at: laterTime(typeof prev.last_success_at === 'string' ? prev.last_success_at : null, success),
+    seen_at: iso(nowMs), synced_at: synced ? iso(nowMs) : (typeof prev.synced_at === 'string' ? prev.synced_at : null),
+    first_seen_at: typeof prev.first_seen_at === 'string' ? prev.first_seen_at : iso(nowMs) };
+}
+/** M1 slow-drain cap: uploadable pending above 0 and no synced observation (or first sighting) for reminder_hours. */
+function slowDrainDue(memory, pending, nowMs, reminderHours) {
+  if (!(pending > 0)) return false;
+  const base = parseTime(memory?.synced_at ?? memory?.first_seen_at);
+  return Number.isFinite(base) && nowMs - base >= reminderHours * HOUR;
+}
+const failedResult = (category, reason, extra = {}) => ({ category: safeCode(category), health: 'failed', reason: safeCode(reason ?? category), pending_before: null, pending_after: null,
+  blocked: null, journal_set_aside: null, progress: emptyProgress(), last_success_at: null, listed: null, tasks: [], not_reached: false, acknowledged: false,
+  project_failure: { kind: safeCode(category), reason: safeCode(reason ?? category) }, ...extra });
+/** Project summary from its task items: the worst task decides health and category; no task is healthy (synced). */
+function summarize(items) {
+  const chosen = worst(items.map(item => ({ health: outcomeHealth(item), category: item.outcome === 'unresolved' ? item.kind : item.category, reason: item.reason })));
+  return chosen ?? { health: 'healthy', category: 'synced', reason: null };
+}
 
 /**
- * Classify one project's run. New mode: `output` is the parsed `runtime sync --all --deadline-seconds` JSON. Legacy mode
- * (`legacy: true`): `output = { status_before, status_after, runs: [{ task, output, exitCode, watchdogKilled, spawnError,
- * attempted_at }], status_error: null | { category, reason } }`. Options: `{ exitCode, watchdogKilled, spawnError, legacy,
- * previous, nowMs, incidentAfterMinutes, minConsecutive }` where `previous` is `state.projects[name]`.
- * Returns `{ category, health, reason, pending_before, pending_after, progress, last_success_at, busy_token, busy_since,
- * busy_count }` plus `task_states` in legacy mode.
+ * Classify one project's run into task outcomes. New mode: `output` is the parsed `runtime sync --all --deadline-seconds`
+ * JSON. Legacy mode (`legacy: true`): `output = { status_before, status_after, runs: [{ task, output, exitCode,
+ * watchdogKilled, spawnError, attempted_at }], status_error: null | { category, reason } }`. Options: `{ exitCode,
+ * watchdogKilled, spawnError, legacy, previous, nowMs, intervalMinutes, reminderHours }` where `previous` is
+ * `state.projects[name]` (its `tasks` hold the per-task memory of earlier observations).
+ * Returns `{ category, health, reason, pending_before, pending_after, blocked, journal_set_aside, progress, last_success_at,
+ * listed, tasks: [{ task, outcome, kind, category, reason, counted, pending, blocked }], not_reached, acknowledged,
+ * project_failure, task_states }`. `health` is this run's own view; carried conditions are added by updateConditions.
  */
 export function classifyProject(output, { exitCode = null, watchdogKilled = false, spawnError = null, legacy = false, previous = {}, nowMs = Date.now(),
-  incidentAfterMinutes = DEFAULTS.incident_after_minutes, minConsecutive = DEFAULTS.min_consecutive } = {}) {
+  intervalMinutes = DEFAULTS.interval_minutes, reminderHours = DEFAULTS.reminder_hours } = {}) {
   const prev = isObject(previous) ? previous : {};
-  const limits = { incidentAfterMinutes, minConsecutive };
-  if (legacy) return classifyLegacy(output, prev, nowMs, limits);
-  const keep = { last_success_at: typeof prev.last_success_at === 'string' ? prev.last_success_at : null };
+  const memory = isObject(prev.tasks) ? clone(prev.tasks) : {};
+  const limits = { nowMs, intervalMs: intervalMinutes * MIN, reminderHours };
+  if (legacy) return classifyLegacy(output, prev, memory, limits);
+  const keep = { last_success_at: typeof prev.last_success_at === 'string' ? prev.last_success_at : null, task_states: memory };
   if (spawnError) return failedResult('spawn-failed', spawnError, keep);
   if (watchdogKilled) return failedResult('watchdog-killed', 'watchdog', keep);
   if (exitCode === 3) return failedResult('not-configured', isObject(output) ? output.code : null, keep);
   if (!isObject(output) || !Array.isArray(output.tasks)) return failedResult('invalid-output', exitCode === null ? 'no-exit-code' : 'exit-' + exitCode, keep);
   if (exitCode !== 0 && exitCode !== 1) return failedResult('error', 'exit-' + exitCode, keep);
   const progress = emptyProgress();
-  let pendingBefore = null, pendingAfter = null, lastSuccess = keep.last_success_at;
-  const failed = [], budget = [], busy = [], other = [];
+  let pendingBefore = null, pendingAfter = null, lastSuccess = keep.last_success_at, blocked = 0, setAside = null, acknowledged = false;
+  const items = [];
   for (const task of output.tasks) {
-    if (!isObject(task)) { failed.push({ category: 'invalid-output', reason: 'task-not-object' }); continue; }
+    if (!isObject(task) || typeof task.task !== 'string') { items.push({ task: null, outcome: 'unresolved', kind: 'invalid-output', category: 'invalid-output', reason: 'task-not-object', counted: false }); continue; }
+    lastSuccess = laterTime(lastSuccess, task.last_success_at);
+    if (task.journal_set_aside !== undefined && task.journal_set_aside !== null) setAside = (setAside ?? 0) + countOf(task.journal_set_aside);
+    if (task.not_reached === true) {
+      items.push({ task: task.task, outcome: 'waiting', kind: null, category: 'budget', reason: 'not-reached', counted: false, pending: null, blocked: null });
+      continue;
+    }
     if (isObject(task.progress)) for (const key of Object.keys(progress)) progress[key] += finite(task.progress[key]);
     const before = pendingSum(task.pending_before);
     if (before !== null) pendingBefore = (pendingBefore ?? 0) + before;
-    const after = pendingSum(task.pending);
-    if (after !== null) pendingAfter = (pendingAfter ?? 0) + after;
-    lastSuccess = laterTime(lastSuccess, task.last_success_at);
-    const category = typeof task.category === 'string' ? task.category : categoryOfStatus(task);
-    const reason = task.reason ?? task.last_error ?? null;
-    if (category === 'synced') other.push({ category, health: 'healthy', reason: null });
-    else if (category === 'budget') budget.push({ category, reason: reason ?? 'deadline' });
-    else if (category === 'busy' || category === 'journal-busy') busy.push({ category, reason, token: (typeof task.task === 'string' ? task.task : '') + '#' + (typeof task.lock?.token === 'string' ? task.lock.token : '') });
-    else if (category === 'backoff') other.push({ category, health: 'neutral', reason });
-    else failed.push({ category, reason });
+    const after = pendingSum(task.pending) ?? 0;
+    pendingAfter = (pendingAfter ?? 0) + after;
+    const taskBlocked = blockedSum(task.pending);
+    blocked += taskBlocked;
+    const mem = isObject(memory[task.task]) ? memory[task.task] : null;
+    const success = typeof task.last_success_at === 'string' && Number.isFinite(parseTime(task.last_success_at)) ? task.last_success_at : null;
+    // M1: acknowledged uploads only; a first sighting counts a success within the last interval.
+    const firstSighting = !(mem && typeof mem.seen_at === 'string');
+    const ack = progressCount(task.progress) > 0 || (success !== null && (!firstSighting
+      ? typeof mem.last_success_at !== 'string' || parseTime(success) > parseTime(mem.last_success_at)
+      : parseTime(success) >= nowMs - limits.intervalMs));
+    let category = typeof task.category === 'string' ? task.category : categoryOfStatus(task);
+    if (category === 'synced' && task.rejected !== undefined && task.rejected !== null) category = 'rejected';
+    let resolved = resolveOutcome(category, ack);
+    if ((resolved.outcome === 'progressing' || resolved.outcome === 'held') && slowDrainDue(mem, after, nowMs, reminderHours)) resolved = { outcome: 'unresolved', kind: 'slow-drain' };
+    if (resolved.outcome === 'progressing' || resolved.outcome === 'held') acknowledged = true;
+    // R4: progress that rests only on the first-sighting rule (no progress counts) is marked; it never completes a rebuild.
+    const onlyFirstSighting = ack && firstSighting && progressCount(task.progress) === 0;
+    items.push({ task: task.task, ...resolved, category: safeCode(category), reason: safeCode(task.reason ?? task.last_error ?? null), counted: true, pending: after, blocked: taskBlocked,
+      ...(onlyFirstSighting ? { first_sighting: true } : {}) });
+    memory[task.task] = observedMemory(mem, { pending: after, blocked: taskBlocked, success, synced: resolved.outcome === 'resolved', nowMs });
   }
-  const candidates = [...other];
-  for (const item of failed) candidates.push({ ...item, health: 'failed' });
-  if (budget.length) candidates.push({ category: 'budget', health: progressCount(progress) > 0 ? 'healthy' : 'stalled', reason: budget[0].reason });
-  let busyInfo = { busy_token: null, busy_since: null, busy_count: 0 };
-  if (busy.length) {
-    const tracked = busyTracking(busy[0].token, prev, nowMs, limits);
-    busyInfo = { busy_token: busy[0].token, busy_since: tracked.busy_since, busy_count: tracked.busy_count };
-    candidates.push({ category: busy[0].category, health: tracked.stalled ? 'stalled' : 'neutral', reason: busy[0].reason });
-  }
-  const chosen = worst(candidates) ?? { category: 'synced', health: 'healthy', reason: null };
-  return { category: safeCode(chosen.category), health: chosen.health, reason: safeCode(chosen.reason), pending_before: pendingBefore, pending_after: pendingAfter,
-    progress, last_success_at: lastSuccess, ...busyInfo };
+  const summaryItems = [...items];
+  for (const item of items) if (item.counted && item.blocked > 0) summaryItems.push({ outcome: 'unresolved', kind: 'blocked', category: 'blocked', reason: 'blocked' });
+  const chosen = summarize(summaryItems);
+  const listedItems = items.filter(item => item.task !== null);
+  return { category: safeCode(chosen.category), health: chosen.health, reason: safeCode(chosen.reason), pending_before: pendingBefore, pending_after: pendingAfter, blocked,
+    journal_set_aside: setAside, progress, last_success_at: lastSuccess, listed: listedItems.length, tasks: listedItems,
+    not_reached: listedItems.length > 0 && listedItems.every(item => item.outcome === 'waiting'), acknowledged: acknowledged || progressCount(progress) > 0,
+    project_failure: items.some(item => item.task === null) ? { kind: 'invalid-output', reason: 'task-not-object' } : null, task_states: memory };
 }
 
 const statusTasks = output => (isObject(output) && Array.isArray(output.tasks) ? output.tasks.filter(task => isObject(task) && typeof task.task === 'string') : []);
-function legacyTaskOutcome(run, fell) {
-  if (run.spawnError) return { category: 'spawn-failed', health: 'failed', reason: run.spawnError };
-  if (run.watchdogKilled) return fell ? { category: 'budget', health: 'healthy', reason: 'watchdog' } : { category: 'watchdog-killed', health: 'failed', reason: 'watchdog' };
+/** The category of one legacy `sync <task>` run; `ack` means acknowledged uploads (pending fell and last_success_at advanced). */
+function legacyTaskCategory(run, ack) {
+  if (run.spawnError) return { category: 'spawn-failed', reason: run.spawnError };
+  if (run.watchdogKilled) return ack ? { category: 'budget', reason: 'watchdog' } : { category: 'watchdog-killed', reason: 'watchdog' };
   const out = run.output;
-  if (run.exitCode === 3) return { category: 'not-configured', health: 'failed', reason: isObject(out) ? out.code : null };
-  if (!isObject(out) || typeof out.status !== 'string') return { category: 'invalid-output', health: 'failed', reason: run.exitCode === null ? 'no-exit-code' : 'exit-' + run.exitCode };
-  if (![0, 1, 75].includes(run.exitCode)) return { category: 'error', health: 'failed', reason: 'exit-' + run.exitCode };
+  if (run.exitCode === 3) return { category: 'not-configured', reason: isObject(out) ? out.code : null };
+  if (!isObject(out) || typeof out.status !== 'string') return { category: 'invalid-output', reason: run.exitCode === null ? 'no-exit-code' : 'exit-' + run.exitCode };
+  if (![0, 1, 75].includes(run.exitCode)) return { category: 'error', reason: 'exit-' + run.exitCode };
   switch (out.status) {
-    case 'synced': return { category: 'synced', health: 'healthy', reason: null };
-    case 'pending':
-      if (out.reason === 'journal-busy') return { category: 'journal-busy', health: 'busy', reason: 'journal-busy' };
-      return { category: 'budget', health: fell ? 'healthy' : 'stalled', reason: out.reason ?? 'pending' };
-    case 'offline':
-      if (out.last_error === 'timeout' && fell) return { category: 'budget', health: 'healthy', reason: 'timeout' };
-      return { category: 'network', health: 'failed', reason: out.last_error ?? 'offline' };
-    case 'busy': return { category: 'busy', health: 'busy', reason: 'busy' };
-    case 'backoff': return { category: 'backoff', health: 'neutral', reason: 'backoff' };
-    case 'rejected': return { category: 'rejected', health: 'failed', reason: isObject(out.rejected) ? out.rejected.code : out.last_error };
-    case 'not-configured': return { category: 'not-configured', health: 'failed', reason: out.reason };
-    case 'error': return { category: 'error', health: 'failed', reason: out.error };
-    default: return { category: 'invalid-output', health: 'failed', reason: 'unknown-status' };
+    case 'synced': return { category: 'synced', reason: null };
+    case 'pending': return out.reason === 'journal-busy' ? { category: 'journal-busy', reason: 'journal-busy' } : { category: 'budget', reason: out.reason ?? 'pending' };
+    case 'offline': return out.last_error === 'timeout' && ack ? { category: 'budget', reason: 'timeout' } : { category: 'network', reason: out.last_error ?? 'offline' };
+    case 'busy': return { category: 'busy', reason: 'busy' };
+    case 'backoff': return { category: 'backoff', reason: 'backoff' };
+    case 'rejected': return { category: 'rejected', reason: isObject(out.rejected) ? out.rejected.code : out.last_error };
+    case 'not-configured': return { category: 'not-configured', reason: out.reason };
+    case 'error': return { category: 'error', reason: out.error };
+    default: return { category: 'invalid-output', reason: 'unknown-status' };
   }
 }
-function classifyLegacy(output, prev, nowMs, limits) {
+function classifyLegacy(output, prev, memory, { nowMs, reminderHours }) {
   const lastKnown = typeof prev.last_success_at === 'string' ? prev.last_success_at : null;
-  const previousTasks = isObject(prev.tasks) ? prev.tasks : {};
   if (!isObject(output) || output.status_error) {
     const error = isObject(output?.status_error) ? output.status_error : { category: 'invalid-output', reason: 'status' };
-    return { ...failedResult(error.category, error.reason, { last_success_at: lastKnown }), task_states: clone(previousTasks) };
+    return failedResult(error.category, error.reason, { last_success_at: lastKnown, task_states: memory });
   }
   const before = new Map(statusTasks(output.status_before).map(task => [task.task, task]));
   const after = output.status_after ? new Map(statusTasks(output.status_after).map(task => [task.task, task])) : null;
+  const listing = after ?? before;
+  const runs = new Map((Array.isArray(output.runs) ? output.runs : []).filter(run => isObject(run) && typeof run.task === 'string').map(run => [run.task, run]));
   const progress = emptyProgress();
-  let pendingBefore = 0, pendingAfter = after ? 0 : null, lastSuccess = lastKnown;
+  let pendingBefore = 0, pendingAfter = after ? 0 : null, lastSuccess = lastKnown, blocked = 0, setAside = null, acknowledged = false;
   for (const [task, entry] of before) {
     pendingBefore += pendingSum(entry) ?? 0;
     lastSuccess = laterTime(lastSuccess, entry.last_success_at);
@@ -478,36 +563,56 @@ function classifyLegacy(output, prev, nowMs, limits) {
     progress.batches += drop(finite(entry.outbox_batches), finite(later.outbox_batches));
   }
   if (after) for (const entry of after.values()) { pendingAfter += pendingSum(entry) ?? 0; lastSuccess = laterTime(lastSuccess, entry.last_success_at); }
-  const taskStates = clone(previousTasks);
-  const candidates = [];
-  for (const run of Array.isArray(output.runs) ? output.runs : []) {
-    const pb = before.has(run.task) ? pendingSum(before.get(run.task)) : null;
-    const pa = after ? (after.has(run.task) ? pendingSum(after.get(run.task)) : 0) : null;
-    const fell = pb !== null && pa !== null && pa < pb;
-    const outcome = legacyTaskOutcome(run, fell);
-    if (isObject(run.output)) lastSuccess = laterTime(lastSuccess, run.output.last_success_at);
-    const previousTask = isObject(previousTasks[run.task]) ? previousTasks[run.task] : {};
-    const next = { last_attempt_at: run.attempted_at ?? iso(nowMs), last_category: safeCode(outcome.category), busy_since: null, busy_count: 0, busy_token: null };
-    let health = outcome.health;
-    if (health === 'busy') {
-      const tracked = busyTracking('legacy-busy', previousTask, nowMs, limits);
-      next.busy_token = 'legacy-busy';
-      next.busy_since = tracked.busy_since;
-      next.busy_count = tracked.busy_count;
-      health = tracked.stalled ? 'stalled' : 'neutral';
+  const names = [...new Set([...listing.keys(), ...runs.keys()])];
+  const items = [];
+  for (const task of names) {
+    const b = before.get(task) ?? null;
+    const a = after ? (after.get(task) ?? null) : b;
+    const run = runs.get(task) ?? null;
+    const counts = a ?? b;
+    const pending = counts ? (pendingSum(counts) ?? 0) : 0;
+    const taskBlocked = counts ? blockedSum(counts) : 0;
+    if (counts && counts.journal_set_aside !== undefined && counts.journal_set_aside !== null) setAside = (setAside ?? 0) + countOf(counts.journal_set_aside);
+    blocked += taskBlocked;
+    const mem = isObject(memory[task]) ? memory[task] : null;
+    let item;
+    let success = laterTime(a?.last_success_at ?? null, run && isObject(run.output) ? run.output.last_success_at : null);
+    if (run) {
+      if (isObject(run.output)) lastSuccess = laterTime(lastSuccess, run.output.last_success_at);
+      const successBefore = typeof b?.last_success_at === 'string' ? b.last_success_at : (typeof mem?.last_success_at === 'string' ? mem.last_success_at : null);
+      const ack = typeof success === 'string' && (!successBefore || parseTime(success) > parseTime(successBefore));
+      const { category, reason } = legacyTaskCategory(run, ack);
+      let resolved = category === 'budget' && ack && (run.watchdogKilled || reason === 'timeout') ? { outcome: 'progressing', kind: 'budget' } : resolveOutcome(category, ack);
+      if ((resolved.outcome === 'progressing' || resolved.outcome === 'held') && slowDrainDue(mem, pending, nowMs, reminderHours)) resolved = { outcome: 'unresolved', kind: 'slow-drain' };
+      if (resolved.outcome === 'progressing' || resolved.outcome === 'held') acknowledged = true;
+      item = { task, ...resolved, category: safeCode(category), reason: safeCode(reason), counted: Boolean(counts), pending, blocked: taskBlocked };
+    } else if (isObject(counts?.rejected)) {
+      item = { task, outcome: 'unresolved', kind: 'rejected', category: 'rejected', reason: safeCode(counts.rejected.code ?? 'rejected'), counted: true, pending, blocked: taskBlocked };
+    } else if (pending > 0) {
+      // m6: listed with uploadable pending but not attempted in this run: waiting (its condition is carried).
+      item = { task, outcome: 'waiting', kind: null, category: 'budget', reason: 'not-reached', counted: true, pending, blocked: taskBlocked };
+    } else {
+      item = { task, outcome: 'resolved', kind: null, category: 'synced', reason: null, counted: Boolean(counts), pending, blocked: taskBlocked };
     }
-    taskStates[run.task] = next;
-    candidates.push({ category: outcome.category, health, reason: outcome.reason });
+    items.push(item);
+    if (counts) {
+      success = laterTime(success, b?.last_success_at ?? null);
+      memory[task] = observedMemory(mem, { pending, blocked: taskBlocked, success, synced: item.outcome === 'resolved', nowMs });
+    }
+    if (run) memory[task] = { ...(isObject(memory[task]) ? memory[task] : {}), last_attempt_at: run.attempted_at ?? iso(nowMs), last_category: item.category };
   }
-  let chosen = worst(candidates);
-  if (!chosen) chosen = pendingBefore > 0 ? { category: 'budget', health: 'neutral', reason: 'not-reached' } : { category: 'synced', health: 'healthy', reason: null };
-  return { category: safeCode(chosen.category), health: chosen.health, reason: safeCode(chosen.reason), pending_before: pendingBefore, pending_after: pendingAfter,
-    progress, last_success_at: lastSuccess, busy_token: null, busy_since: null, busy_count: 0, task_states: taskStates };
+  const summaryItems = [...items];
+  for (const item of items) if (item.counted && item.blocked > 0) summaryItems.push({ outcome: 'unresolved', kind: 'blocked', category: 'blocked', reason: 'blocked' });
+  const chosen = summarize(summaryItems);
+  return { category: safeCode(chosen.category), health: chosen.health, reason: safeCode(chosen.reason), pending_before: pendingBefore, pending_after: pendingAfter, blocked,
+    journal_set_aside: setAside, progress, last_success_at: lastSuccess, listed: listing.size, tasks: items,
+    not_reached: runs.size === 0 && pendingBefore > 0, acknowledged, project_failure: null, task_states: memory };
 }
 
 /**
- * Legacy-mode order: the tasks of a `sync status` output with anything pending, least recently attempted first (never
- * attempted first, then by `projectState.tasks[task].last_attempt_at`, then by task path). Returns `[{ task, pending }]`.
+ * Legacy-mode order: the tasks of a `sync status` output with uploadable pending (blocked documents are never counted,
+ * so blocked-only tasks are never spawned), least recently attempted first (never attempted first, then by
+ * `projectState.tasks[task].last_attempt_at`, then by task path). Returns `[{ task, pending }]`.
  */
 export function legacyPlan(statusOutput, projectState, nowMs) {
   void nowMs;
@@ -527,8 +632,9 @@ export function legacyPlan(statusOutput, projectState, nowMs) {
 }
 
 /**
- * Run health: `overlap` when the launcher lock was busy; `failed` when the probe was unhealthy and no project made
- * progress; otherwise the worst project health (failed > stalled > healthy > neutral), all-neutral (or none) is neutral.
+ * Run health: `overlap` when the launcher lock was held by a live, recent launcher; `failed` when the probe was
+ * unhealthy and no project made progress; otherwise the worst project health, ranked failed > stalled > neutral >
+ * progressing > healthy (decision 001 DC1), so a healthy project never masks a waiting one. No project is neutral.
  */
 export function classifyRun({ service = null, projects = [], overlap = false } = {}) {
   if (overlap) return { health: 'overlap' };
@@ -540,31 +646,192 @@ export function classifyRun({ service = null, projects = [], overlap = false } =
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Incident and notification state machine
+// Conditions (decision 001 DC1; decision 002 M3 and M4)
 
-const freshIncident = () => ({ status: 'ok', since: null, consecutive_non_healthy: 0, incident_id: null, notified_at: null, last_reminder_at: null });
-/** A complete launcher state with defaults; tolerant to an absent, older or malformed state.json. */
+const conditionKey = (...parts) => parts.join('\t');
+/** Decision 003 R1: the jitter slack S = min(interval / 2, 60 s). */
+export const slackMs = intervalMs => Math.min(intervalMs / 2, 60000);
+/**
+ * Decision 003 R1: the most one observation adds, cap = I × max(1, ceil((D + S) / I)) + S, where D is the previous holder
+ * run's duration (state.last_run_duration_ms, 0 when unknown). A run longer than the interval makes Task Scheduler skip
+ * triggers (IgnoreNew), so the cap covers the real cadence; a longer gap (sleep, shutdown) still counts at most the cap.
+ */
+export function observationCapMs(intervalMs, durationMs = 0) {
+  const S = slackMs(intervalMs);
+  const D = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  return intervalMs * Math.max(1, Math.ceil((D + S) / intervalMs)) + S;
+}
+const observedDelta = (lastIso, nowMs, capMs) => {
+  const last = parseTime(lastIso);
+  return Number.isFinite(last) ? Math.max(0, Math.min(nowMs - last, capMs)) : 0;
+};
+/** Counts of condition kinds: `{ kind: n }`. */
+export function conditionSummary(conditions) {
+  const summary = {};
+  for (const value of Object.values(isObject(conditions) ? conditions : {})) if (isObject(value) && typeof value.kind === 'string') summary[value.kind] = (summary[value.kind] ?? 0) + 1;
+  return summary;
+}
+/** The conditions of one project (`<project>\t...` keys). */
+const projectConditions = (conditions, name) => Object.entries(isObject(conditions) ? conditions : {})
+  .filter(([key]) => key.startsWith(name + '\t')).map(([key, value]) => ({ key, ...value }));
+
+/**
+ * Advance `state.conditions` by one holder run (pure). `projects = [{ name, result, previous }]` where `result` is
+ * classifyProject's and `previous` is the project's earlier state; `configured` lists the configured project names;
+ * `service = { healthy, progressed }`; `corrupt` marks a run whose state.json could not be parsed.
+ * Keys: `<project>\t<task>` (sync), `<project>\t<task>\tblocked`, `<project>\t*` (project level) and `*` (service or
+ * state-corrupt). Each value is `{ kind, since, last_seen, runs, observed_ms }`; an observation adds
+ * min(time since the previous observation, observationCapMs) to observed_ms (R1) and keeps `since` across kind changes.
+ * `cleared` counts the conditions cleared by observation in this run (R3); items marked `first_sighting` never count
+ * as seen for a rebuild (R4).
+ * Returns `{ conditions, observed, cleared, events, dropped, task_states, listed, rebuild, closable }`.
+ */
+export function updateConditions(state, { projects = [], configured = [], service = null, corrupt = false, nowMs = Date.now(), intervalMinutes = DEFAULTS.interval_minutes } = {}) {
+  const at = iso(nowMs);
+  const capMs = observationCapMs(intervalMinutes * MIN, finite(state?.last_run_duration_ms));
+  const next = clone(isObject(state?.conditions) ? state.conditions : {});
+  const observed = new Set();
+  const events = [];
+  const observe = (key, kind) => {
+    const prev = isObject(next[key]) ? next[key] : null;
+    if (observed.has(key)) { next[key].kind = kind; return; }
+    next[key] = prev
+      ? { kind, since: typeof prev.since === 'string' ? prev.since : at, last_seen: at, runs: (Number.isSafeInteger(prev.runs) ? prev.runs : 0) + 1,
+        observed_ms: finite(prev.observed_ms) + observedDelta(prev.last_seen, nowMs, capMs) }
+      : { kind, since: at, last_seen: at, runs: 1, observed_ms: 0 };
+    observed.add(key);
+  };
+  let cleared = 0;
+  const clear = key => { if (Object.hasOwn(next, key)) { delete next[key]; cleared++; } };
+  // M3: conditions of projects that are no longer configured are dropped.
+  let dropped = 0;
+  for (const key of Object.keys(next)) {
+    if (key !== '*' && !configured.includes(key.split('\t')[0])) { delete next[key]; dropped++; }
+  }
+  if (dropped) events.push({ event: 'conditions_dropped_config', count: dropped });
+  // M4: a rebuilt state is complete once every listed task was observed resolved or progressing since the rebuild.
+  let rebuild = isObject(state?.rebuild) ? { ...state.rebuild, seen: Array.isArray(state.rebuild.seen) ? [...state.rebuild.seen] : [] } : null;
+  if (rebuild) {
+    const seen = new Set(rebuild.seen);
+    let complete = true;
+    for (const name of configured) {
+      const project = projects.find(item => item.name === name);
+      if (!project || project.result?.project_failure || !Array.isArray(project.result?.tasks)) { complete = false; continue; }
+      for (const item of project.result.tasks) {
+        const key = conditionKey(name, item.task);
+        if (item.outcome === 'resolved' || (item.outcome === 'progressing' && item.first_sighting !== true)) seen.add(key);
+        else if (!seen.has(key)) complete = false;
+      }
+    }
+    if (complete) { events.push({ event: 'rebuild_complete', reason: safeCode(rebuild.reason) }); rebuild = null; }
+    else rebuild.seen = [...seen].sort();
+  }
+  const taskStates = {}, listed = {};
+  for (const project of projects) {
+    const { name, result } = project;
+    const previous = isObject(project.previous) ? project.previous : {};
+    const memory = isObject(result?.task_states) ? clone(result.task_states) : (isObject(previous.tasks) ? clone(previous.tasks) : {});
+    const projectKey = conditionKey(name, '*');
+    taskStates[name] = memory;
+    listed[name] = Number.isSafeInteger(previous.listed) ? previous.listed : null;
+    if (!result || result.project_failure || !Array.isArray(result.tasks)) {
+      // Spawn errors, invalid output, a sync status error, a new-mode watchdog kill, exit 3: project level; task conditions are carried.
+      observe(projectKey, safeCode(result?.project_failure?.kind ?? result?.category ?? 'error'));
+      continue;
+    }
+    listed[name] = result.tasks.length;
+    if (result.tasks.length === 0 && ((listed[name] === 0 && next[projectKey]?.kind === 'listing-empty') || (Number.isSafeInteger(previous.listed) && previous.listed > 0))) observe(projectKey, 'listing-empty');
+    else if (result.not_reached) observe(projectKey, 'not-reached');
+    else clear(projectKey);
+    const names = new Set();
+    for (const item of result.tasks) {
+      names.add(item.task);
+      const key = conditionKey(name, item.task);
+      if (item.outcome === 'resolved' || item.outcome === 'progressing') clear(key);
+      else if (item.outcome === 'unresolved') observe(key, safeCode(item.kind));
+      // held and waiting: the condition is carried unchanged.
+      if (item.counted) { if (item.blocked > 0) observe(conditionKey(key, 'blocked'), 'blocked'); else clear(conditionKey(key, 'blocked')); }
+    }
+    // M3: a task that vanished from a valid listing is task-missing while it had a condition or unsent or blocked data.
+    const known = new Set([...Object.keys(memory), ...Object.keys(next).filter(key => key.startsWith(name + '\t') && key !== projectKey).map(key => key.split('\t')[1])]);
+    for (const task of known) {
+      if (names.has(task)) continue;
+      const key = conditionKey(name, task);
+      const mem = isObject(memory[task]) ? memory[task] : {};
+      if (next[key] || next[conditionKey(key, 'blocked')] || finite(mem.pending) > 0 || finite(mem.blocked) > 0) observe(key, 'task-missing');
+      else delete memory[task];
+    }
+  }
+  // The run level: state-corrupt in the run that found it; the service when the probe failed and nothing was uploaded.
+  if (corrupt) observe('*', 'state-corrupt');
+  else if (service?.healthy === false && !service.progressed) observe('*', 'service');
+  else if (isObject(next['*'])) {
+    if (next['*'].kind === 'state-corrupt' ? rebuild === null : service?.healthy === true) clear('*');
+  }
+  return { conditions: next, observed, cleared, events, dropped, task_states: taskStates, listed, rebuild, closable: rebuild === null };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Incident and notification state machine (decision 001 DC2; decision 002 B1 and M2)
+
+const freshIncident = () => ({ status: 'ok', since: null, consecutive_non_healthy: 0, observed_ms: 0, last_observed_at: null, incident_id: null, notified_at: null, last_reminder_at: null });
+function normalizeSummary(value) {
+  if (!isObject(value)) return null;
+  const out = {};
+  for (const [kind, n] of Object.entries(value)) if (Number.isSafeInteger(n) && n > 0 && safeCode(kind) === kind) out[kind] = n;
+  return Object.keys(out).length ? out : null;
+}
+function normalizeConditions(value) {
+  const out = {};
+  if (!isObject(value)) return out;
+  for (const [key, item] of Object.entries(value)) {
+    if (!isObject(item) || typeof item.kind !== 'string' || typeof key !== 'string' || !key) continue;
+    out[key] = { kind: safeCode(item.kind), since: typeof item.since === 'string' ? item.since : null, last_seen: typeof item.last_seen === 'string' ? item.last_seen : null,
+      runs: Number.isSafeInteger(item.runs) && item.runs >= 0 ? item.runs : 0, observed_ms: Number.isFinite(item.observed_ms) && item.observed_ms >= 0 ? item.observed_ms : 0 };
+  }
+  return out;
+}
+const LEGACY_PROJECT_FIELDS = ['busy_token', 'busy_since', 'busy_count'];
+/**
+ * A complete launcher state with defaults; tolerant to an absent, older or malformed state.json. The old per-project
+ * busy_* fields are accepted and dropped. `schema_version` stays 1; conditions, rebuild and the incident's observed_ms
+ * and last_observed_at are additive.
+ */
 export function normalizeState(value) {
   const raw = isObject(value) ? value : {};
   const incident = freshIncident();
   if (isObject(raw.incident)) {
     if (['ok', 'degraded', 'open'].includes(raw.incident.status)) incident.status = raw.incident.status;
-    for (const key of ['since', 'incident_id', 'notified_at', 'last_reminder_at']) if (typeof raw.incident[key] === 'string') incident[key] = raw.incident[key];
+    for (const key of ['since', 'incident_id', 'notified_at', 'last_reminder_at', 'last_observed_at']) if (typeof raw.incident[key] === 'string') incident[key] = raw.incident[key];
     if (Number.isSafeInteger(raw.incident.consecutive_non_healthy) && raw.incident.consecutive_non_healthy >= 0) incident.consecutive_non_healthy = raw.incident.consecutive_non_healthy;
+    if (Number.isFinite(raw.incident.observed_ms) && raw.incident.observed_ms >= 0) incident.observed_ms = raw.incident.observed_ms;
   }
   let pending = null;
   const p = raw.pending_notification;
   if (isObject(p) && ['incident', 'reminder', 'recovery'].includes(p.kind)) {
     pending = { kind: p.kind, incident_id: typeof p.incident_id === 'string' ? p.incident_id : null, substate: typeof p.substate === 'string' ? p.substate : null,
-      attempts: Number.isSafeInteger(p.attempts) && p.attempts >= 0 ? p.attempts : 0, first_attempt_at: typeof p.first_attempt_at === 'string' ? p.first_attempt_at : null,
-      last_code: typeof p.last_code === 'string' ? p.last_code : null };
+      summary: normalizeSummary(p.summary), attempts: Number.isSafeInteger(p.attempts) && p.attempts >= 0 ? p.attempts : 0,
+      first_attempt_at: typeof p.first_attempt_at === 'string' ? p.first_attempt_at : null, last_code: typeof p.last_code === 'string' ? p.last_code : null };
   }
+  const projects = {};
+  if (isObject(raw.projects)) {
+    for (const [name, project] of Object.entries(raw.projects)) {
+      if (!isObject(project)) continue;
+      projects[name] = Object.fromEntries(Object.entries(clone(project)).filter(([key]) => !LEGACY_PROJECT_FIELDS.includes(key)));
+    }
+  }
+  const rebuild = isObject(raw.rebuild) && typeof raw.rebuild.reason === 'string'
+    ? { reason: safeCode(raw.rebuild.reason), since: typeof raw.rebuild.since === 'string' ? raw.rebuild.since : null,
+      seen: Array.isArray(raw.rebuild.seen) ? raw.rebuild.seen.filter(item => typeof item === 'string') : [] }
+    : null;
   return {
     kind: STATE_KIND, schema_version: 1,
     last_run_at: typeof raw.last_run_at === 'string' ? raw.last_run_at : null,
     last_healthy_at: typeof raw.last_healthy_at === 'string' ? raw.last_healthy_at : null,
+    last_run_duration_ms: Number.isFinite(raw.last_run_duration_ms) && raw.last_run_duration_ms >= 0 ? raw.last_run_duration_ms : null,
     incident, pending_notification: pending, service: normalizeService(raw.service),
-    projects: isObject(raw.projects) ? clone(raw.projects) : {},
+    conditions: normalizeConditions(raw.conditions), rebuild,
+    projects,
   };
 }
 
@@ -572,23 +839,41 @@ const MANUAL_STEPS = {
   'user-manager-inactive': 'The WSL user manager is not running, so the audit service cannot start by itself. Open a terminal in the configured WSL distribution, or follow "Safe manual recovery" in docs/AUDIT_BACKEND.md.',
   'wsl-unavailable': 'WSL or the configured distribution is not available. Start the distribution, then follow "Safe manual recovery" in docs/AUDIT_BACKEND.md.',
 };
-/** Title and body of a notification (no paths, URLs, user names or machine values). */
+export const BLOCKED_GUIDANCE = 'Blocked documents are never uploaded: list them with "runtime sync status" in the project, then split, move or rename the files over 2 MiB or with unsafe names.';
+const DETAILS = ' Details: kordrun sync-launcher status.';
+function summaryText(summary) {
+  const counts = normalizeSummary(summary);
+  if (!counts) return '';
+  return ' Open conditions: ' + Object.keys(counts).sort().map(kind => counts[kind] + ' ' + kind).join(', ') + '.';
+}
+/** Title and body of a notification (no paths, URLs, user names or machine values); bodies summarize condition kinds with counts. */
 export function notificationText(pending) {
   const since = typeof pending?.incident_id === 'string' ? pending.incident_id.replace(/\.\d{3}Z$/, 'Z') : 'an earlier run';
   const steps = MANUAL_STEPS[pending?.substate] ? ' ' + MANUAL_STEPS[pending.substate] : '';
+  const conditions = summaryText(pending?.summary) + (normalizeSummary(pending?.summary)?.blocked ? ' ' + BLOCKED_GUIDANCE : '');
   switch (pending?.kind) {
-    case 'incident': return { title: 'Kordrun audit sync needs attention', body: 'Central audit sync has not been healthy since ' + since + '.' + steps + ' Details: kordrun sync-launcher status.' };
-    case 'reminder': return { title: 'Kordrun audit sync is still failing', body: 'The incident opened at ' + since + ' is still open.' + steps + ' Details: kordrun sync-launcher status.' };
+    case 'incident': return { title: 'Kordrun audit sync needs attention', body: 'Central audit sync has not been healthy since ' + since + '.' + conditions + steps + DETAILS };
+    case 'reminder': return { title: 'Kordrun audit sync is still failing', body: 'The incident opened at ' + since + ' is still open.' + conditions + steps + DETAILS };
     case 'recovery': return { title: 'Kordrun audit sync recovered', body: 'Central audit sync is healthy again (incident since ' + since + ').' };
+    case 'lock-cleared': return { title: 'Kordrun sync launcher lock cleared', body: 'The sync launcher lock no longer blocks the scheduled runs, but audit sync still needs attention (incident since ' + since + ').' + conditions + steps + DETAILS };
     default: return { title: 'Kordrun audit sync', body: 'Test notification from the Kordrun sync launcher.' };
   }
 }
 
 /**
- * Advance the incident machine by one run (pure). `run = { health, substate }`; `thresholds` = incident_after_minutes,
- * reminder_hours, interval_minutes, min_consecutive, boot_grace_minutes; `uptimeMs` null means unknown (no grace applied).
- * Order: gap rebase of a degraded state; transition by health; at most one notification (a newly queued one replaces any
- * retained pending one). Returns `{ state, notifications: [{ kind, incident_id, title, body }], events }`.
+ * Advance the incident machine by one run (pure). `run = { health, substate, conditions?, observed?, closable?,
+ * config_closed?, summary? }`: `conditions` is the size of the condition set after the run, `observed` whether the run
+ * observed at least one condition (carried, held and waiting conditions are not observed), `closable` false while a
+ * rebuilt state is incomplete (decision 002 M4), `config_closed` true when the set was emptied by dropping the
+ * conditions of unconfigured projects (closed silently, M3). Without `conditions` the health decides: failed and stalled
+ * observe a condition, healthy and progressing observe an empty set, anything else carries.
+ * The incident accumulates `observed_ms += min(time since the previous observed run, cap)` with the cadence-aware cap of
+ * observationCapMs (M2 and decision 003 R1: a gap neither counts beyond the cap nor resets) and opens when
+ * observed_ms + S ≥ incident_after_minutes (S = slackMs), at least min_consecutive observed runs and the boot grace has
+ * passed; a reminder is due when now − (last_reminder_at ?? notified_at) + S ≥ reminder_hours. It closes only when the set is empty: one recovery notice if it was notified.
+ * `thresholds` = incident_after_minutes, reminder_hours, interval_minutes, min_consecutive, boot_grace_minutes;
+ * `uptimeMs` null means unknown (no grace applied). A newly queued notification replaces any retained pending one.
+ * Returns `{ state, notifications: [{ kind, incident_id, title, body }], events }`.
  */
 export function advanceIncident(state, run, nowMs, thresholds = {}, uptimeMs = null) {
   const t = { ...Object.fromEntries(INCIDENT_KEYS.map(key => [key, DEFAULTS[key]])) };
@@ -599,38 +884,45 @@ export function advanceIncident(state, run, nowMs, thresholds = {}, uptimeMs = n
   let incident = { ...s.incident };
   let pending = s.pending_notification;
   let queued = null;
-  const lastRun = parseTime(s.last_run_at);
-  if (Number.isFinite(lastRun) && nowMs - lastRun > 3 * t.interval_minutes * MIN && incident.status === 'degraded') {
-    incident.since = at;
-    incident.consecutive_non_healthy = 0;
-    events.push('gap_rebased');
-  }
   const health = run?.health;
   const substate = typeof run?.substate === 'string' ? run.substate : null;
-  if (health === 'healthy') {
+  const summary = normalizeSummary(run?.summary);
+  let size, observed;
+  if (Number.isSafeInteger(run?.conditions) && run.conditions >= 0) { size = run.conditions; observed = run.observed === true; }
+  else if (health === 'failed' || health === 'stalled') { size = 1; observed = true; }
+  else if (health === 'healthy' || health === 'progressing') { size = 0; observed = true; }
+  else { size = incident.status === 'ok' ? 0 : 1; observed = false; }
+  const closable = run?.closable !== false;
+  const slack = slackMs(t.interval_minutes * MIN);
+  if (size === 0 && closable) {
     if (incident.status === 'open') {
-      if (incident.notified_at) queued = { kind: 'recovery', incident_id: incident.incident_id, substate: null };
+      if (run?.config_closed) { pending = null; events.push('incident_closed_config'); }
+      else if (incident.notified_at) queued = { kind: 'recovery', incident_id: incident.incident_id, substate: null, summary: null };
       else { pending = null; events.push('incident_closed_unnotified'); }
-    }
+    } else if (incident.status === 'degraded' && run?.config_closed) events.push('incident_closed_config');
     incident = freshIncident();
     s.last_healthy_at = at;
-  } else if (health === 'failed' || health === 'stalled') {
-    incident.consecutive_non_healthy += 1;
+  } else if (size > 0) {
     if (incident.status === 'ok') {
-      incident = { ...freshIncident(), status: 'degraded', since: at, consecutive_non_healthy: 1 };
-    } else if (incident.status === 'degraded') {
-      const since = parseTime(incident.since);
+      incident = { ...freshIncident(), status: 'degraded', since: at, consecutive_non_healthy: observed ? 1 : 0, last_observed_at: observed ? at : null };
+    } else if (observed) {
+      incident.observed_ms += observedDelta(incident.last_observed_at, nowMs, observationCapMs(t.interval_minutes * MIN, finite(s.last_run_duration_ms)));
+      incident.consecutive_non_healthy += 1;
+      incident.last_observed_at = at;
+    }
+    if (incident.status === 'degraded') {
       const graceOk = !Number.isFinite(uptimeMs) || uptimeMs >= t.boot_grace_minutes * MIN;
-      if (incident.consecutive_non_healthy >= t.min_consecutive && Number.isFinite(since) && nowMs - since >= t.incident_after_minutes * MIN && graceOk) {
+      if (incident.consecutive_non_healthy >= t.min_consecutive && incident.observed_ms + slack >= t.incident_after_minutes * MIN && graceOk) {
         incident = { ...incident, status: 'open', incident_id: incident.since, notified_at: null, last_reminder_at: null };
-        queued = { kind: 'incident', incident_id: incident.incident_id, substate };
+        queued = { kind: 'incident', incident_id: incident.incident_id, substate, summary };
         events.push('incident_opened');
       }
     } else if (incident.status === 'open' && incident.notified_at) {
       const base = parseTime(incident.last_reminder_at ?? incident.notified_at);
-      if (Number.isFinite(base) && nowMs - base >= t.reminder_hours * HOUR) queued = { kind: 'reminder', incident_id: incident.incident_id, substate };
+      if (Number.isFinite(base) && nowMs - base + slack >= t.reminder_hours * HOUR) queued = { kind: 'reminder', incident_id: incident.incident_id, substate, summary };
     }
   }
+  // size 0 while a rebuilt state is incomplete: nothing changes (carried).
   if (queued) pending = { ...queued, attempts: 0, first_attempt_at: null, last_code: null };
   s.incident = incident;
   s.pending_notification = pending;
@@ -656,6 +948,35 @@ export function recordNotification(state, kind, { ok = false, code = null } = {}
     s.pending_notification = { ...pending, attempts: pending.attempts + 1, first_attempt_at: pending.first_attempt_at ?? at, last_code: safeCode(code) ?? 'failed' };
   }
   return s;
+}
+
+/**
+ * B1: merge notified pre-lock markers `[{ key, since, notified_at, last_reminder_at }]` into the sync incident (pure). The
+ * incident becomes (or stays) open with `since` = the earlier of the two, `notified_at` = the marker's time unless it
+ * was already notified, and the latest reminder time. Never touches `pending_notification`. Idempotent.
+ * Returns `{ state, merged }`.
+ */
+export function mergePrelockIncident(state, markers) {
+  const s = normalizeState(state);
+  const list = (Array.isArray(markers) ? markers : []).filter(marker => Number.isFinite(parseTime(marker?.notified_at)));
+  if (!list.length) return { state: s, merged: false };
+  const earliest = values => values.filter(Number.isFinite).reduce((a, b) => Math.min(a, b), Infinity);
+  const since = earliest(list.map(marker => (Number.isFinite(parseTime(marker.since)) ? parseTime(marker.since) : parseTime(marker.notified_at))));
+  const notified = earliest(list.map(marker => parseTime(marker.notified_at)));
+  const reminded = list.map(marker => parseTime(marker.last_reminder_at)).filter(Number.isFinite).reduce((a, b) => Math.max(a, b), -Infinity);
+  const incident = { ...s.incident };
+  const current = parseTime(incident.since);
+  const mergedSince = incident.status !== 'ok' && Number.isFinite(current) ? Math.min(current, since) : since;
+  if (incident.status === 'open') {
+    incident.since = iso(mergedSince);
+    incident.incident_id ??= iso(mergedSince);
+    if (!incident.notified_at) incident.notified_at = iso(notified);
+  } else {
+    Object.assign(incident, { status: 'open', since: iso(mergedSince), incident_id: iso(mergedSince), notified_at: iso(notified), last_reminder_at: null });
+  }
+  if (Number.isFinite(reminded) && (!incident.last_reminder_at || reminded > parseTime(incident.last_reminder_at))) incident.last_reminder_at = iso(reminded);
+  s.incident = incident;
+  return { state: s, merged: true };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -754,40 +1075,76 @@ export function renderTaskXml({ node, entry, config, userId = null, systemRoot =
 function readJsonFile(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
 }
-function writeJsonAtomic(path, value) {
+/** state.json: `{ value }`, `{ missing: true }` or `{ corrupt: true }` (unparsable or unreadable; decision 002 M4). */
+function readStateFile(path) {
+  let text;
+  try { text = readFileSync(path, 'utf8'); } catch (error) {
+    return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? { missing: true, value: null } : { corrupt: true, value: null, code: safeCode(error?.code) };
+  }
+  try {
+    const value = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+    return isObject(value) ? { value } : { corrupt: true, value: null, code: 'not-object' };
+  } catch { return { corrupt: true, value: null, code: 'parse' }; }
+}
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const sleepSync = ms => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no wait available */ } };
+/**
+ * Atomic JSON write: a temporary file renamed over the target. A rename that fails with EPERM, EBUSY or EACCES is retried
+ * (5 attempts within about 1 s); then the temporary file is removed, the previous file is kept and an error with code
+ * `state-write-failed` (reason: the last error code) is thrown. There is no in-place fallback (decision 002 M4).
+ */
+export function writeJsonAtomic(path, value, { attempts = 5, pauseMs = 200 } = {}) {
   const text = JSON.stringify(value, null, 2) + '\n';
   const temp = path + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 10);
-  try {
-    writeFileSync(temp, text);
-    renameSync(temp, path);
-  } catch {
+  const fail = error => {
     try { rmSync(temp, { force: true }); } catch { /* best effort */ }
-    writeFileSync(path, text);
+    return Object.assign(new Error('state-write-failed'), { code: 'state-write-failed', reason: safeCode(error?.code) ?? 'error' });
+  };
+  try { writeFileSync(temp, text); } catch (error) { throw fail(error); }
+  for (let attempt = 1; ; attempt++) {
+    try { renameSync(temp, path); return; } catch (error) {
+      if (!RENAME_RETRY_CODES.has(error?.code) || attempt >= attempts) throw fail(error);
+      sleepSync(pauseMs);
+    }
   }
 }
 const runStamp = ms => iso(ms).replace(/[-:]/g, '').replace('.', '');
 /** Run ID and log name: `run-<UTC stamp>-<pid>`. */
 export const runIdOf = (nowMs, pid) => 'run-' + runStamp(nowMs) + '-' + pid;
+const LOG_NAME = /^run-[0-9TZ]+-\d+\.jsonl$/;
 
 function createRunLog(path, now) {
-  return (t, fields = {}) => {
-    try { appendFileSync(path, JSON.stringify({ t, at: iso(now()), ...fields }) + '\n'); } catch { /* logging never fails a run */ }
+  const log = (t, fields = {}) => {
+    try { appendFileSync(path, JSON.stringify({ t, at: iso(now()), ...fields }) + '\n'); } catch { log.failed = true; /* logging never fails a holder run */ }
   };
+  log.failed = false;
+  return log;
 }
 
-/** Deletes run logs older than `days` and beyond the `max_runs` newest (never `keep`). Returns the number removed. */
+/**
+ * Log retention (decision 003 K1): removes the oldest run logs that are not kept until at most `max_runs` remain (kept
+ * files count toward `max_runs`), and every log that is not kept and older than `days`. `keep` is a log name or a list
+ * of names. Returns the number removed.
+ */
 export function applyRetention(logDir, { days, max_runs: maxRuns }, nowMs, keep = null) {
   let names;
-  try { names = readdirSync(logDir).filter(name => /^run-[0-9TZ]+-\d+\.jsonl$/.test(name)).sort(); } catch { return 0; }
-  let removed = 0;
-  const excess = Math.max(0, names.length - maxRuns);
-  names.forEach((name, index) => {
-    if (name === keep) return;
-    let old = index < excess;
+  try { names = readdirSync(logDir).filter(name => LOG_NAME.test(name)).sort(); } catch { return 0; }
+  const kept = new Set((Array.isArray(keep) ? keep : [keep]).filter(name => typeof name === 'string'));
+  let removed = 0, remaining = names.length;
+  for (const name of names) {
+    if (kept.has(name)) continue;
+    let old = remaining > maxRuns;
     if (!old) { try { old = nowMs - statSync(join(logDir, name)).mtimeMs > days * 24 * HOUR; } catch { old = false; } }
-    if (old) { try { rmSync(join(logDir, name), { force: true }); removed++; } catch { /* retried next run */ } }
-  });
+    if (old) { try { rmSync(join(logDir, name), { force: true }); removed++; remaining--; } catch { /* retried next run */ } }
+  }
   return removed;
+}
+/** The newest retained run log of process `pid` (`run-<stamp>-<pid>.jsonl`), or null. */
+function newestLogOfPid(logDir, pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  let names;
+  try { names = readdirSync(logDir).filter(name => LOG_NAME.test(name) && name.endsWith('-' + pid + '.jsonl')).sort(); } catch { return null; }
+  return names.length ? names[names.length - 1] : null;
 }
 
 function appendHistory(path, line, maxRuns) {
@@ -804,28 +1161,236 @@ function writeJsonLinesAtomic(path, lines) {
   renameSync(temp, path);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Failures before launcher.lock is held (decision 001 DC3; decision 002 B1, M5, M6, m1 to m5)
+
 /**
- * `status`: `{ exitCode, status }` from state.json and sync-latest.json (read only). Exit 4 while an incident is open, a
- * notification is pending, or the last run is older than 3 intervals (stale, also when no run was recorded); else 0.
+ * m1: the longest a holder run can take in the configured mode, plus one interval of margin. Per project the worst case
+ * is a new-mode attempt (deadline + request timeout + watchdog grace + kill wait) followed by legacy mode (status, tasks
+ * until the deadline plus one 120 s task with its grace, status, each with the kill wait); projects run in parallel or one
+ * after another (times the number of projects); plus the health probe, the WSL diagnosis and start and two toasts.
+ * With the defaults (parallel): 960 + 103 + 300 = 1363 s, above the scheduled task's PT15M limit (900 s), which kills a
+ * scheduled holder first; its lock is then recovered as dead by the next run.
+ */
+export function stuckThresholdMs(config = {}) {
+  const c = { ...DEFAULTS, ...(isObject(config) ? config : {}) };
+  const deadline = c.deadline_seconds * 1000, grace = c.watchdog_grace_seconds * 1000;
+  const newMode = deadline + c.request_timeout_seconds * 1000 + grace + KILL_WAIT_MS;
+  const legacyMode = (STATUS_WATCHDOG_MS + KILL_WAIT_MS) + (deadline + LEGACY_TASK_SECONDS * 1000 + grace + KILL_WAIT_MS) + (STATUS_WATCHDOG_MS + KILL_WAIT_MS);
+  const projects = c.parallel ? 1 : Math.max(1, Array.isArray(c.projects) ? c.projects.length : 1);
+  return (newMode + legacyMode) * projects + HEALTH_TIMEOUT_MS + 2 * WSL_TIMEOUT_MS + 2 * TOAST_TIMEOUT_MS + c.interval_minutes * MIN;
+}
+
+/**
+ * Classify a failed launcher.lock acquisition: a `live` owner no older than stuckThresholdMs is harmless `overlap`
+ * (exit 0); an older live owner is `stuck` (health launcher-stuck); every other verdict (unverifiable, unverified,
+ * recovering, invalid-young, invalid-stale, error of any reason or code) is `blocked` (health launcher-lock-blocked).
+ */
+export function classifyLockReport(report, thresholdMs) {
+  const r = isObject(report) ? report : {};
+  const ageMs = Number.isFinite(r.age_seconds) ? r.age_seconds * 1000 : null;
+  if (r.verdict === 'live') return ageMs !== null && ageMs > thresholdMs ? { cls: 'stuck', health: 'launcher-stuck', age_ms: ageMs } : { cls: 'overlap', health: 'overlap', age_ms: ageMs };
+  return { cls: 'blocked', health: 'launcher-lock-blocked', age_ms: ageMs };
+}
+
+/**
+ * The ledger key: a filename-safe hash of the verdict class and the lock instance (its token; for a record-less invalid
+ * file its file identity), or of verdict + reason + code when the instance has no identity (an error report, m4).
+ */
+export function prelockKey(cls, report) {
+  const r = isObject(report) ? report : {};
+  let instance;
+  if (typeof r.token === 'string' && r.token) instance = 'token:' + r.token;
+  else if (r.verdict !== 'error' && typeof r.identity === 'string' && r.identity) instance = 'id:' + r.identity;
+  else instance = 'v:' + [r.verdict, r.reason, r.code].map(value => safeCode(value) ?? '').join('\n');
+  return createHash('sha256').update(String(cls) + '\n' + instance).digest('hex').slice(0, 16);
+}
+
+/** R5: a token is shown (toast, status, unlock guidance) only when safeCode leaves it unchanged. */
+const safeToken = token => typeof token === 'string' && token !== '' && safeCode(token) === token;
+/** Verdict-specific manual guidance for a blocked or stuck launcher.lock (no paths); the unlock command only with a safe token (R5). */
+export function prelockGuidance(cls, report) {
+  const r = isObject(report) ? report : {};
+  const unlock = safeToken(r.token) ? ' then run: kordrun sync-launcher unlock --token ' + r.token + '.' : ' then follow "Sync launcher lock" in docs/AUDIT_BACKEND.md.';
+  if (cls === 'stuck') {
+    return 'A launcher run (PID ' + (r.holder_pid ?? 'unknown') + ') has held the lock longer than any run can take. End that process, for example by ending the running "Kordrun sync launcher" task in Task Scheduler; the next run then recovers the lock.';
+  }
+  switch (r.verdict) {
+    case 'unverifiable':
+    case 'unverified':
+      return 'The lock names an owner on another machine or operating system, or one that cannot be checked. Confirm that no Kordrun sync launcher is running,' + unlock;
+    case 'recovering':
+      return 'A recovery of the lock is in progress or its guard cannot be checked. If this persists, confirm that no Kordrun sync launcher is running,' + unlock;
+    case 'invalid-young':
+    case 'invalid-stale':
+      return 'The lock file is incomplete; it is normally recovered within seconds. If this persists, confirm that no launcher is running, then follow "Sync launcher lock" in docs/AUDIT_BACKEND.md.';
+    default:
+      if (r.code === 'EISDIR') return 'launcher.lock is a directory, not a file. Confirm that no launcher is running, then remove that empty directory by hand (see "Sync launcher lock" in docs/AUDIT_BACKEND.md).';
+      return 'launcher.lock cannot be read or checked (' + (safeCode(r.code) ?? 'error') + '). Check its permissions and that no other program holds it open, then follow "Sync launcher lock" in docs/AUDIT_BACKEND.md.';
+  }
+}
+/** Title and body of a pre-lock notice (`kind` incident or reminder). */
+export function prelockText({ kind, since, cls, report }) {
+  const when = typeof since === 'string' ? since.replace(/\.\d{3}Z$/, 'Z') : 'an earlier run';
+  const r = isObject(report) ? report : {};
+  const what = cls === 'stuck' ? 'is held by a launcher run that is stuck' : 'cannot be taken (' + (safeCode(r.verdict) ?? 'error') + (r.reason ? ', ' + safeCode(r.reason) : '') + (r.code ? ', ' + safeCode(r.code) : '') + ')';
+  const guidance = ' ' + prelockGuidance(cls, r) + DETAILS;
+  return kind === 'reminder'
+    ? { title: 'Kordrun sync launcher is still failing', body: 'The sync launcher lock has blocked the scheduled audit sync since ' + when + '; it ' + what + '.' + guidance }
+    : { title: 'Kordrun sync launcher needs attention', body: 'The scheduled audit sync has not run since ' + when + ': the sync launcher lock ' + what + '.' + guidance };
+}
+
+/** Publish a marker once: a temporary file hard-linked to its final name (exclusive create where links are unsupported). Returns true when this call created it. */
+function publishOnce(path, text) {
+  const temp = path + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 10);
+  writeFileSync(temp, text, { flag: 'wx' });
+  try {
+    linkSync(temp, path);
+    return true;
+  } catch (error) {
+    if (error?.code === 'EEXIST') return false;
+    try { writeFileSync(path, text, { flag: 'wx' }); return true; } catch (second) { if (second?.code === 'EEXIST') return false; throw second; }
+  } finally {
+    try { rmSync(temp, { force: true }); } catch { /* best effort */ }
+  }
+}
+function markerTime(path) {
+  let text;
+  try { text = readFileSync(path, 'utf8').trim(); } catch { return null; }
+  const at = Date.parse(text);
+  if (Number.isFinite(at)) return at;
+  try { return statSync(path).mtimeMs; } catch { return null; }
+}
+const MARKER = /^prelock-([0-9a-f]{16})\.(since|notified|notifying|reminder-(\d+)|reminder-(\d+)\.notifying)$/;
+/** The ledger grouped by key: `[{ key, since, notified_at, last_reminder_at, files }]` (times as ISO strings or null). */
+function readPrelockMarkers(alertsDir) {
+  let names;
+  try { names = readdirSync(alertsDir); } catch { return []; }
+  const byKey = new Map();
+  for (const name of names) {
+    const match = MARKER.exec(name);
+    if (!match) continue;
+    const entry = byKey.get(match[1]) ?? { key: match[1], since: null, notified_at: null, last_reminder_at: null, files: [] };
+    entry.files.push(name);
+    const time = () => { const at = markerTime(join(alertsDir, name)); return at === null ? null : iso(at); };
+    if (match[2] === 'since') entry.since = time();
+    else if (match[2] === 'notified') entry.notified_at = time();
+    else if (match[3] !== undefined) { const at = time(); if (at && (!entry.last_reminder_at || at > entry.last_reminder_at)) entry.last_reminder_at = at; }
+    byKey.set(match[1], entry);
+  }
+  return [...byKey.values()];
+}
+/** How many of the newest retained run logs carry `key` (stops at `limit`; M6). */
+function countKeyedLogs(logDir, key, limit) {
+  let names;
+  try { names = readdirSync(logDir).filter(name => LOG_NAME.test(name)).sort().reverse(); } catch { return 0; }
+  const needle = '"prelock_key":"' + key + '"';
+  let found = 0;
+  for (const name of names) {
+    let text;
+    try { text = readFileSync(join(logDir, name), 'utf8'); } catch { continue; }
+    if (text.includes(needle) && ++found >= limit) break;
+  }
+  return found;
+}
+const lockFields = (report, ageMs) => {
+  const r = isObject(report) ? report : {};
+  return { verdict: safeCode(r.verdict) ?? 'error', reason: safeCode(r.reason), code: safeCode(r.code), holder_pid: Number.isSafeInteger(r.holder_pid) ? r.holder_pid : null,
+    age_ms: Number.isFinite(ageMs) ? ageMs : null, token: safeToken(r.token) ? r.token : null };
+};
+
+/**
+ * Guarded removal of exactly one launcher.lock instance (`kordrun sync-launcher unlock --token <token>`), mirroring
+ * `runtime sync unlock`: through owner-lock's removeJudgedLock; a live owner, a token that does not name the instance,
+ * a directory, a missing or an unidentified file are refused. Returns `{ removed, outcome, report }` where outcome is
+ * removed, not-found, token-mismatch, live, directory or the refusing verdict.
+ */
+export function unlockLauncherLock({ root, token, deps } = {}) {
+  const file = join(root, 'launcher.lock');
+  let info;
+  try { info = lstatSync(file); } catch (error) { return { removed: false, outcome: error?.code === 'ENOENT' ? 'not-found' : 'error', report: null }; }
+  if (info.isDirectory()) return { removed: false, outcome: 'directory', report: { verdict: 'error', reason: 'fs-error', code: 'EISDIR' } };
+  if (!info.isFile()) return { removed: false, outcome: 'not-a-file', report: null };
+  if (typeof token !== 'string' || !token) return { removed: false, outcome: 'usage', report: null };
+  const result = removeJudgedLock({ file, label: LAUNCHER_LOCK_LABEL, kind: LAUNCHER_LOCK_KIND, token, ...(deps ? { deps } : {}) });
+  if (result.removed) return { removed: true, outcome: 'removed', report: result.report };
+  if (!result.report) return { removed: false, outcome: existsSync(file) ? 'token-mismatch' : 'not-found', report: null };
+  return { removed: false, outcome: result.report.verdict === 'live' ? 'live' : safeCode(result.report.verdict) ?? 'refused', report: result.report };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// status
+
+/** The newest run log by mtime (name as tie-breaker, m8), parsed into lines; null when there is none. */
+function newestRunLog(logDir) {
+  let names;
+  try { names = readdirSync(logDir).filter(name => LOG_NAME.test(name)); } catch { return null; }
+  let best = null;
+  for (const name of names) {
+    let mtime;
+    try { mtime = statSync(join(logDir, name)).mtimeMs; } catch { continue; }
+    if (!best || mtime > best.mtime || (mtime === best.mtime && name > best.name)) best = { name, mtime };
+  }
+  if (!best) return null;
+  let text = '';
+  try { text = readFileSync(join(logDir, best.name), 'utf8'); } catch { return null; }
+  const lines = text.split('\n').filter(Boolean).map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(isObject);
+  return { name: best.name, lines };
+}
+/** The active pre-lock condition: the newest run log is a non-holder failure and its key still has ledger markers. */
+function prelockStatus(root) {
+  const log = newestRunLog(join(root, 'logs'));
+  const pre = log?.lines.find(line => line.t === 'prelock' && typeof line.prelock_key === 'string' && /^[0-9a-f]{16}$/.test(line.prelock_key));
+  if (!pre) return null;
+  const base = join(root, 'alerts', 'prelock-' + pre.prelock_key);
+  const since = markerTime(base + '.since');
+  if (since === null) return null;
+  const end = log.lines.find(line => line.t === 'end');
+  return {
+    health: typeof end?.health === 'string' ? end.health : (pre.class === 'stuck' ? 'launcher-stuck' : 'launcher-lock-blocked'),
+    lock: { verdict: pre.verdict ?? null, reason: pre.reason ?? null, code: pre.code ?? null, holder_pid: pre.holder_pid ?? null, age_ms: pre.age_ms ?? null,
+      since: iso(since), notified: markerTime(base + '.notified') !== null, token: pre.token ?? null, class: pre.class ?? null,
+      guidance: prelockGuidance(pre.class, { verdict: pre.verdict, reason: pre.reason, code: pre.code, token: pre.token, holder_pid: pre.holder_pid }) },
+  };
+}
+
+/**
+ * `status`: `{ exitCode, status }` from state.json, sync-latest.json, the newest run log and the alerts ledger (read only).
+ * Exit 4 while an incident is open, a notification is pending, the last run is older than 3 intervals (stale, also when no
+ * run was recorded) or a pre-lock condition is active (`launcher_lock`); else 0.
  */
 export function readLauncherStatus({ root, config, nowMs }) {
-  const s = normalizeState(readJsonFile(join(root, 'state.json')));
+  const read = readStateFile(join(root, 'state.json'));
+  const s = normalizeState(read.value);
   const latest = readJsonFile(join(root, 'sync-latest.json'));
   const lastRun = parseTime(s.last_run_at);
   const interval = config?.interval_minutes ?? DEFAULTS.interval_minutes;
   const stale = !Number.isFinite(lastRun) || nowMs - lastRun > 3 * interval * MIN;
   const notificationPending = s.pending_notification !== null;
-  const exitCode = s.incident.status === 'open' || notificationPending || stale ? 4 : 0;
+  const prelock = prelockStatus(root);
+  const exitCode = s.incident.status === 'open' || notificationPending || stale || prelock !== null ? 4 : 0;
+  const latestProjects = Array.isArray(latest?.projects) ? latest.projects : [];
   const status = {
     kind: STATUS_KIND, schema_version: 1, configured: true,
-    health: isObject(latest) && typeof latest.health === 'string' ? latest.health : null,
+    health: prelock ? prelock.health : (isObject(latest) && typeof latest.health === 'string' ? latest.health : null),
     run_id: isObject(latest) && typeof latest.run_id === 'string' ? latest.run_id : null,
     last_run_at: s.last_run_at, last_healthy_at: s.last_healthy_at, stale, notification_pending: notificationPending,
     pending_notification: s.pending_notification ? { kind: s.pending_notification.kind, attempts: s.pending_notification.attempts, last_code: s.pending_notification.last_code } : null,
-    incident: { status: s.incident.status, since: s.incident.since, incident_id: s.incident.incident_id, notified_at: s.incident.notified_at },
+    incident: { status: s.incident.status, since: s.incident.since, incident_id: s.incident.incident_id, notified_at: s.incident.notified_at,
+      observed_minutes: Math.floor(s.incident.observed_ms / MIN), observed_runs: s.incident.consecutive_non_healthy },
+    launcher_lock: prelock ? prelock.lock : null,
+    state_unreadable: read.corrupt === true,
+    rebuild: s.rebuild ? { reason: s.rebuild.reason, since: s.rebuild.since } : null,
+    conditions: Object.entries(s.conditions).map(([key, value]) => {
+      const [project, task = null, part = null] = key.split('\t');
+      return { project: key === '*' ? null : project, task: task === '*' ? null : task, blocked: part === 'blocked', kind: value.kind, since: value.since, runs: value.runs,
+        observed_minutes: Math.floor(value.observed_ms / MIN) };
+    }),
+    attention: latestProjects.filter(project => typeof project?.name === 'string' && Number.isFinite(project?.journal_set_aside) && project.journal_set_aside > 0)
+      .map(project => ({ project: project.name, kind: 'journal-set-aside', count: project.journal_set_aside })),
     service: isObject(latest?.service) ? latest.service : null,
-    projects: Array.isArray(latest?.projects) ? latest.projects.map(project => ({ name: project?.name ?? null, category: project?.category ?? null, health: project?.health ?? null,
-      pending_after: project?.pending_after ?? null, legacy: project?.legacy ?? null })) : [],
+    projects: latestProjects.map(project => ({ name: project?.name ?? null, category: project?.category ?? null, health: project?.health ?? null,
+      pending_after: project?.pending_after ?? null, blocked: project?.blocked ?? null, journal_set_aside: project?.journal_set_aside ?? null, legacy: project?.legacy ?? null })),
   };
   return { exitCode, status };
 }
@@ -922,7 +1487,7 @@ async function runProject(project, ctx) {
   const { d, config, state, log, nowMs } = ctx;
   const previous = isObject(state.projects[project.name]) ? state.projects[project.name] : {};
   const started = d.monotonic();
-  const limits = { previous, nowMs, incidentAfterMinutes: config.incident_after_minutes, minConsecutive: config.min_consecutive };
+  const limits = { previous, nowMs, intervalMinutes: config.interval_minutes, reminderHours: config.reminder_hours };
   let legacyInfo = isObject(previous.legacy) ? previous.legacy : null;
   const probed = parseTime(legacyInfo?.probed_at);
   let legacy = Boolean(legacyInfo) && Number.isFinite(probed) && nowMs >= probed && nowMs - probed < LEGACY_REPROBE_MS;
@@ -952,20 +1517,109 @@ async function runProject(project, ctx) {
       result = classifyProject(run.output, { legacy: true, ...limits });
     }
   } catch (error) {
-    result = failedResult('error', safeCode(error?.code) ?? 'launcher-error', { last_success_at: previous.last_success_at ?? null });
+    result = failedResult('error', safeCode(error?.code) ?? 'launcher-error', { last_success_at: previous.last_success_at ?? null, task_states: isObject(previous.tasks) ? clone(previous.tasks) : {} });
   }
   const durationMs = Math.max(0, Math.round(d.monotonic() - started));
   const nextState = {
-    last_category: result.category, last_success_at: result.last_success_at ?? null, pending_after: result.pending_after ?? null,
-    busy_token: result.busy_token ?? null, busy_since: result.busy_since ?? null, busy_count: result.busy_count ?? 0, legacy: legacyInfo,
-    tasks: result.task_states ?? (isObject(previous.tasks) ? clone(previous.tasks) : {}),
+    last_category: result.category, last_success_at: result.last_success_at ?? null, pending_after: result.pending_after ?? null, legacy: legacyInfo,
+    journal_set_aside: result.journal_set_aside ?? (Number.isFinite(previous.journal_set_aside) ? previous.journal_set_aside : null),
   };
+  if (Number.isFinite(result.journal_set_aside) && result.journal_set_aside > finite(previous.journal_set_aside)) {
+    log('journal_set_aside_rose', { project: project.name, count: result.journal_set_aside, previous: Number.isFinite(previous.journal_set_aside) ? previous.journal_set_aside : null });
+  }
   const entry = { name: project.name, category: result.category, health: result.health, reason: result.reason, exit_code: exitCode, duration_ms: durationMs,
-    pending_before: result.pending_before, pending_after: result.pending_after, progress: result.progress, last_success_at: result.last_success_at ?? null,
-    watchdog_killed: watchdogKilled, legacy };
+    pending_before: result.pending_before, pending_after: result.pending_after, blocked: result.blocked ?? null, journal_set_aside: result.journal_set_aside ?? null,
+    progress: result.progress, last_success_at: result.last_success_at ?? null, watchdog_killed: watchdogKilled, legacy };
   log('project-end', { project: project.name, category: entry.category, health: entry.health, reason: entry.reason, exit_code: exitCode, duration_ms: durationMs,
-    pending_after: entry.pending_after, progress: entry.progress, legacy });
-  return { entry, nextState };
+    pending_after: entry.pending_after, blocked: entry.blocked, journal_set_aside: entry.journal_set_aside, progress: entry.progress, legacy });
+  return { entry, result, previous, nextState };
+}
+
+/** Send one pre-lock notice under the claim `alerts/prelock-<key>[.reminder-<n>].notifying` (an owner lock, M5); re-inspect launcher.lock first (m3). */
+async function sendPrelockNotice(run, notice) {
+  const { d, log, lockOptions, key, threshold, sinceIso } = run;
+  const claim = acquireOwnerLock({ file: notice.claim, label: ALERT_CLAIM_LABEL, kind: ALERT_CLAIM_KIND, waitMs: 0, ...lockOptions });
+  if (!claim?.held) { log('prelock_claim_busy', { kind: notice.kind, verdict: safeCode(claim?.report?.verdict) }); return null; }
+  try {
+    if (existsSync(notice.target)) return null;
+    let again;
+    try { again = d.acquireLock({ file: run.lockFile, label: LAUNCHER_LOCK_LABEL, kind: LAUNCHER_LOCK_KIND, waitMs: 0, ...lockOptions }); } catch (error) {
+      again = { held: false, report: { verdict: 'error', reason: 'lock-error', code: safeCode(error?.code) } };
+    }
+    if (again?.held) { try { again.release(); } catch { /* judged by the next run */ } log('prelock_abort', { reason: 'lock-free' }); return null; }
+    const judged = classifyLockReport(again?.report, threshold);
+    if (judged.cls === 'overlap' || prelockKey(judged.cls, again?.report) !== key) { log('prelock_abort', { reason: judged.cls === 'overlap' ? 'live-launcher' : 'key-changed' }); return null; }
+    let sent;
+    try { sent = await d.notify(prelockText({ kind: notice.kind, since: sinceIso, cls: judged.cls, report: again?.report })); } catch (error) { sent = { ok: false, code: safeCode(error?.code) ?? 'notify-error' }; }
+    const ok = sent?.ok === true;
+    const code = ok ? null : safeCode(sent?.code) ?? 'failed';
+    if (ok) { try { publishOnce(notice.target, iso(d.now())); } catch (error) { log('ledger_unwritable', { code: safeCode(error?.code) }); } }
+    log('notify', { kind: 'prelock-' + notice.kind, ok, code, ...(notice.n ? { reminder: notice.n } : {}) });
+    return { ok, code };
+  } finally {
+    try { claim.release(); } catch { /* recovered as dead by a later claim */ }
+  }
+}
+
+/**
+ * A run that did not get launcher.lock (decision 001 DC3). Harmless overlap (a live, recent launcher) exits 0. Otherwise
+ * (launcher-lock-blocked or launcher-stuck) the run never probes, syncs or starts the unit, never writes state.json,
+ * sync-latest.json or history.jsonl, logs a `prelock` line with the ledger key, applies log retention, publishes
+ * `alerts/prelock-<key>.since` once (for a stuck holder: the lock's creation time, R2), counts the newest retained logs
+ * with the key and, when now − since + S ≥ incident_after_minutes, sends one notice (later reminder n when
+ * floor((now − notified + S) / reminder_hours) = n) under an owner-lock claim. Exit 5; 1 when the ledger cannot be
+ * written. Harmless overlap applies retention (K1) and exits 0.
+ */
+async function runNonHolder(run) {
+  const { d, config, root, logDir, logName, log, runId, startedMs, startedMono } = run;
+  const report = isObject(run.report) ? run.report : { verdict: 'error', reason: 'lock-error', code: null };
+  const threshold = stuckThresholdMs(config);
+  const judged = classifyLockReport(report, threshold);
+  const lock = lockFields(report, judged.age_ms);
+  const finish = (health, exitCode, extra = {}) => {
+    const durationMs = Math.max(0, Math.round(d.monotonic() - startedMono));
+    log('end', { health, lock, duration_ms: durationMs, exit_code: exitCode, ...extra });
+    return { exitCode, latest: { kind: LATEST_KIND, schema_version: 1, run_id: runId, started_at: iso(startedMs), finished_at: iso(d.now()), duration_ms: durationMs, health, lock, ...extra } };
+  };
+  // D020: an overlap run writes only its own run log; history.jsonl and its trimming belong to the lock holder.
+  if (judged.cls === 'overlap') {
+    // K1: harmless overlap applies retention too, keeping its own log and the live holder's newest log.
+    applyRetention(logDir, config.retention, d.now(), [logName, newestLogOfPid(logDir, lock.holder_pid)]);
+    return finish('overlap', 0);
+  }
+  const key = prelockKey(judged.cls, report);
+  log('prelock', { prelock_key: key, class: judged.cls, ...lock });
+  applyRetention(logDir, config.retention, d.now(), logName);
+  const base = join(root, 'alerts', 'prelock-' + key);
+  try {
+    mkdirSync(join(root, 'alerts'), { recursive: true });
+    // R2: for a stuck holder the condition began when the lock was created (now − age), not at the first stuck run.
+    const sinceAt = judged.cls === 'stuck' && Number.isFinite(judged.age_ms) ? d.now() - judged.age_ms : d.now();
+    if (publishOnce(base + '.since', iso(sinceAt))) log('prelock_since', { prelock_key: key });
+  } catch (error) {
+    log('ledger_unwritable', { code: safeCode(error?.code) });
+    return finish(judged.health, 1, { prelock_key: key });
+  }
+  if (log.failed) return finish(judged.health, 1, { prelock_key: key });
+  const nowMs = d.now();
+  const sinceMs = markerTime(base + '.since') ?? nowMs;
+  const notifiedMs = markerTime(base + '.notified');
+  let notice = null;
+  const slack = slackMs(config.interval_minutes * MIN);
+  if (notifiedMs === null) {
+    let uptime = null;
+    try { uptime = d.uptimeMs(); } catch { uptime = null; }
+    const graceOk = !Number.isFinite(uptime) || uptime >= config.boot_grace_minutes * MIN;
+    const runs = countKeyedLogs(logDir, key, config.min_consecutive);
+    if (runs >= config.min_consecutive && nowMs - sinceMs + slack >= config.incident_after_minutes * MIN && graceOk) notice = { kind: 'incident', target: base + '.notified', claim: base + '.notifying' };
+  } else {
+    const n = Math.floor((nowMs - notifiedMs + slack) / (config.reminder_hours * HOUR));
+    if (n >= 1 && !existsSync(base + '.reminder-' + n)) notice = { kind: 'reminder', n, target: base + '.reminder-' + n, claim: base + '.reminder-' + n + '.notifying' };
+  }
+  if (notice) {
+    await sendPrelockNotice({ d, log, key, threshold, sinceIso: iso(sinceMs), lockFile: join(root, 'launcher.lock'), lockOptions: d.lockDeps ? { deps: d.lockDeps } : {} }, notice);
+  }
+  return finish(judged.health, 5, { prelock_key: key, since: iso(sinceMs), notified: markerTime(base + '.notified') !== null });
 }
 
 /**
@@ -973,116 +1627,167 @@ async function runProject(project, ctx) {
  * spawn(argv, { cwd }) -> { pid, done: Promise<{ exitCode, stdout, stderr, error? }> }, killTree(pid),
  * probeHealth(timeoutMs) -> { ok: true|false|null, status, code }, wslExec(argv, timeoutMs) -> { status, stdout, stderr?, code? },
  * notify({ title, body }) -> { ok, code }, acquireLock?(options) (default owner-lock acquireOwnerLock), lockDeps? }`.
- * Returns `{ exitCode, latest }`: exit 0 for every completed run including overlap, 1 only for an unexpected internal failure.
+ * Returns `{ exitCode, latest }`: 0 for a completed holder run or harmless overlap, 5 for launcher-lock-blocked or
+ * launcher-stuck, 1 for an internal failure (an unwritable state folder, state-write-failed, an unexpected error).
  */
 export async function runLauncher({ config, deps }) {
   const d = withFallbacks(deps ?? {});
   const root = d.root;
   if (typeof root !== 'string' || !root) throw new TypeError('deps.root (the state folder) is required');
   const logDir = join(root, 'logs');
-  mkdirSync(logDir, { recursive: true });
+  try { mkdirSync(logDir, { recursive: true }); } catch { return { exitCode: 1, latest: null }; }
   const startedMs = d.now();
   const startedMono = d.monotonic();
   const runId = runIdOf(startedMs, d.pid);
-  const log = createRunLog(join(logDir, runId + '.jsonl'), d.now);
+  const logName = runId + '.jsonl';
+  const log = createRunLog(join(logDir, logName), d.now);
   log('start', { run_id: runId, projects: config.projects.length, parallel: config.parallel });
+  if (log.failed) return { exitCode: 1, latest: null };
   let lock;
   try {
     lock = d.acquireLock({ file: join(root, 'launcher.lock'), label: LAUNCHER_LOCK_LABEL, kind: LAUNCHER_LOCK_KIND, waitMs: 0, ...(d.lockDeps ? { deps: d.lockDeps } : {}) });
   } catch (error) {
     lock = { held: false, report: { verdict: 'error', reason: 'lock-error', code: safeCode(error?.code), holder_pid: null } };
   }
-  if (!lock?.held) {
-    const report = isObject(lock?.report) ? lock.report : {};
-    const durationMs = Math.max(0, Math.round(d.monotonic() - startedMono));
-    const lockInfo = { verdict: safeCode(report.verdict), reason: safeCode(report.reason), holder_pid: Number.isSafeInteger(report.holder_pid) ? report.holder_pid : null, code: safeCode(report.code) };
-    // D020: an overlap run writes only its own run log; history.jsonl and its trimming belong to the lock holder.
-    log('end', { health: 'overlap', lock: lockInfo, duration_ms: durationMs });
-    return { exitCode: 0, latest: { kind: LATEST_KIND, schema_version: 1, run_id: runId, started_at: iso(startedMs), finished_at: iso(d.now()), duration_ms: durationMs, health: 'overlap', lock: lockInfo } };
-  }
+  if (!lock?.held) return runNonHolder({ d, config, root, logDir, logName, log, runId, startedMs, startedMono, report: lock?.report });
   try {
-    let state = normalizeState(readJsonFile(join(root, 'state.json')));
-    const nowMs = d.now();
-    let maintenance = { active: false, invalid: false, until: null };
-    const maintenancePath = join(root, 'maintenance.json');
-    if (existsSync(maintenancePath)) {
-      let text = null;
-      try { text = readFileSync(maintenancePath, 'utf8'); } catch { /* invalid below */ }
-      maintenance = parseMaintenance(text ?? '', nowMs);
-      if (maintenance.invalid) log('maintenance_invalid', {});
-      else log('maintenance', { until: maintenance.until });
-    }
-    // Service probe and read-only diagnosis.
-    let probe;
-    try { probe = await d.probeHealth(HEALTH_TIMEOUT_MS); } catch { probe = { ok: false, status: null, code: 'probe-error' }; }
-    const healthy = probe?.ok === true ? true : probe?.ok === false ? false : null;
-    log('probe', { ok: healthy, status: Number.isSafeInteger(probe?.status) ? probe.status : null, code: safeCode(probe?.code) });
-    const diagnosis = { healthy, substate: null, nrestarts: null };
-    if (healthy === false && config.distro !== null) {
-      let shown;
-      try { shown = await d.wslExec(wslShowArgv(config.distro, config.uid), WSL_TIMEOUT_MS); } catch { shown = { status: null }; }
-      Object.assign(diagnosis, diagnoseService(shown, state.service.last_nrestarts));
-      log('wsl', { substate: diagnosis.substate, status: Number.isSafeInteger(shown?.status) ? shown.status : null, nrestarts: diagnosis.nrestarts });
-    } else if (healthy === false) {
-      diagnosis.substate = 'not-diagnosed';
-    }
-    const decision = serviceAction(state.service, diagnosis, nowMs, { autoStart: config.service.auto_start, maintenance: maintenance.active });
-    let actionStatus = null;
-    if (decision.action === 'start-unit') {
-      let started;
-      try { started = await d.wslExec(wslStartArgv(config.distro, config.uid), WSL_TIMEOUT_MS); } catch { started = { status: null }; }
-      actionStatus = Number.isSafeInteger(started?.status) ? started.status : null;
-    }
-    log('action', { action: decision.action, reason: safeCode(decision.reason), status: actionStatus, next_start_at: decision.next_start_at });
-    state.service = decision.state;
-    // Projects (a failure in one never stops the others).
-    const ctx = { d, config, state, log, nowMs };
-    const outcomes = config.parallel
-      ? await Promise.all(config.projects.map(project => runProject(project, ctx)))
-      : await config.projects.reduce(async (list, project) => [...(await list), await runProject(project, ctx)], Promise.resolve([]));
-    const projects = outcomes.map(item => item.entry);
-    state.projects = Object.fromEntries(config.projects.map((project, index) => [project.name, outcomes[index].nextState]));
-    const run = classifyRun({ service: diagnosis, projects });
-    // Incident machine and at most one notification.
-    let uptime = null;
-    try { uptime = d.uptimeMs(); } catch { uptime = null; }
-    const advanced = advanceIncident(state, { health: run.health, substate: diagnosis.substate }, nowMs, config, uptime);
-    state = advanced.state;
-    for (const event of advanced.events) log(event, {});
-    const notifications = [];
-    for (const notification of advanced.notifications.slice(0, 1)) {
-      let sent;
-      try { sent = await d.notify({ title: notification.title, body: notification.body }); } catch (error) { sent = { ok: false, code: safeCode(error?.code) ?? 'notify-error' }; }
-      const ok = sent?.ok === true;
-      const code = ok ? null : safeCode(sent?.code) ?? 'failed';
-      state = recordNotification(state, notification.kind, { ok, code }, d.now());
-      notifications.push({ kind: notification.kind, ok, code });
-      log('notify', { kind: notification.kind, ok, code });
-    }
-    const finishedMs = d.now();
-    const durationMs = Math.max(0, Math.round(d.monotonic() - startedMono));
-    const latest = {
-      kind: LATEST_KIND, schema_version: 1, run_id: runId, started_at: iso(startedMs), finished_at: iso(finishedMs), duration_ms: durationMs, health: run.health,
-      service: { healthy, substate: diagnosis.substate, action: decision.action },
-      projects,
-      incident: { status: state.incident.status, since: state.incident.since, incident_id: state.incident.incident_id },
-      notifications, notification_pending: state.pending_notification !== null, stale: false, maintenance: maintenance.active,
-    };
-    writeJsonAtomic(join(root, 'state.json'), state);
-    writeJsonAtomic(join(root, 'sync-latest.json'), latest);
-    appendHistory(join(root, 'history.jsonl'), {
-      run_id: runId, started_at: iso(startedMs), duration_ms: durationMs, health: run.health, service_healthy: healthy, incident_status: state.incident.status,
-      projects: projects.map(project => ({ name: project.name, category: project.category, pending_after: project.pending_after, documents_uploaded: finite(project.progress?.documents) })),
-    }, config.retention.max_runs);
-    applyRetention(logDir, config.retention, finishedMs, runId + '.jsonl');
-    log('end', { health: run.health, duration_ms: durationMs, incident_status: state.incident.status, notification_pending: latest.notification_pending });
-    return { exitCode: 0, latest };
+    return await runHolder({ d, config, root, logDir, logName, log, runId, startedMs, startedMono });
   } catch (error) {
-    log('error', { code: safeCode(error?.code) ?? 'launcher-error' });
+    log(error?.code === 'state-write-failed' ? 'state-write-failed' : 'error', { code: safeCode(error?.reason ?? error?.code) ?? 'launcher-error' });
     return { exitCode: 1, latest: null };
   } finally {
     try { lock.release(); } catch { /* the next run judges the lock */ }
   }
+}
+
+async function runHolder({ d, config, root, logDir, logName, log, runId, startedMs, startedMono }) {
+  const read = readStateFile(join(root, 'state.json'));
+  let state = normalizeState(read.value);
+  const nowMs = d.now();
+  if (read.corrupt) {
+    // M4: never a silent reset: a run-level state-corrupt condition until every listed task was observed again.
+    log('state-corrupt', { code: read.code ?? null });
+    state.rebuild = { reason: 'state-corrupt', since: iso(nowMs), seen: [] };
+  } else if (!read.missing && !isObject(read.value?.conditions) && !state.rebuild) {
+    log('state_rebuilt', { reason: 'upgrade' });
+    state.rebuild = { reason: 'upgrade', since: iso(nowMs), seen: [] };
+  }
+  let maintenance = { active: false, invalid: false, until: null };
+  const maintenancePath = join(root, 'maintenance.json');
+  if (existsSync(maintenancePath)) {
+    let text = null;
+    try { text = readFileSync(maintenancePath, 'utf8'); } catch { /* invalid below */ }
+    maintenance = parseMaintenance(text ?? '', nowMs);
+    if (maintenance.invalid) log('maintenance_invalid', {});
+    else log('maintenance', { until: maintenance.until });
+  }
+  // Service probe and read-only diagnosis.
+  let probe;
+  try { probe = await d.probeHealth(HEALTH_TIMEOUT_MS); } catch { probe = { ok: false, status: null, code: 'probe-error' }; }
+  const healthy = probe?.ok === true ? true : probe?.ok === false ? false : null;
+  log('probe', { ok: healthy, status: Number.isSafeInteger(probe?.status) ? probe.status : null, code: safeCode(probe?.code) });
+  const diagnosis = { healthy, substate: null, nrestarts: null };
+  if (healthy === false && config.distro !== null) {
+    let shown;
+    try { shown = await d.wslExec(wslShowArgv(config.distro, config.uid), WSL_TIMEOUT_MS); } catch { shown = { status: null }; }
+    Object.assign(diagnosis, diagnoseService(shown, state.service.last_nrestarts));
+    log('wsl', { substate: diagnosis.substate, status: Number.isSafeInteger(shown?.status) ? shown.status : null, nrestarts: diagnosis.nrestarts });
+  } else if (healthy === false) {
+    diagnosis.substate = 'not-diagnosed';
+  }
+  const decision = serviceAction(state.service, diagnosis, nowMs, { autoStart: config.service.auto_start, maintenance: maintenance.active });
+  let actionStatus = null;
+  if (decision.action === 'start-unit') {
+    let started;
+    try { started = await d.wslExec(wslStartArgv(config.distro, config.uid), WSL_TIMEOUT_MS); } catch { started = { status: null }; }
+    actionStatus = Number.isSafeInteger(started?.status) ? started.status : null;
+  }
+  log('action', { action: decision.action, reason: safeCode(decision.reason), status: actionStatus, next_start_at: decision.next_start_at });
+  state.service = decision.state;
+  // Projects (a failure in one never stops the others).
+  const ctx = { d, config, state, log, nowMs };
+  const outcomes = config.parallel
+    ? await Promise.all(config.projects.map(project => runProject(project, ctx)))
+    : await config.projects.reduce(async (list, project) => [...(await list), await runProject(project, ctx)], Promise.resolve([]));
+  const projects = outcomes.map(item => item.entry);
+  // Conditions (DC1): only observations change them; a resolved project or task never masks another one.
+  const updated = updateConditions(state, {
+    projects: config.projects.map((project, index) => ({ name: project.name, result: outcomes[index].result, previous: outcomes[index].previous })),
+    configured: config.projects.map(project => project.name), service: { healthy, progressed: outcomes.some(item => item.result.acknowledged) },
+    corrupt: read.corrupt === true, nowMs, intervalMinutes: config.interval_minutes,
+  });
+  for (const event of updated.events) log(event.event, Object.fromEntries(Object.entries(event).filter(([name]) => name !== 'event')));
+  state.conditions = updated.conditions;
+  state.rebuild = updated.rebuild;
+  state.projects = Object.fromEntries(config.projects.map((project, index) => [project.name,
+    { ...outcomes[index].nextState, tasks: updated.task_states[project.name] ?? {}, listed: updated.listed[project.name] ?? null }]));
+  for (const entry of projects) {
+    const own = projectConditions(state.conditions, entry.name);
+    entry.conditions = own.length;
+    const chosen = worst(own.map(item => ({ health: healthOfKind(item.kind), category: item.kind })));
+    if (chosen && rankOf(chosen.health) > rankOf(entry.health)) { entry.health = chosen.health; entry.category = safeCode(chosen.category); }
+  }
+  let runHealth = classifyRun({ service: diagnosis, projects }).health;
+  if (isObject(state.conditions['*']) && rankOf(healthOfKind(state.conditions['*'].kind)) > rankOf(runHealth)) runHealth = healthOfKind(state.conditions['*'].kind);
+  // B1: notified pre-lock markers join the sync incident.
+  const alertsDir = join(root, 'alerts');
+  const markers = readPrelockMarkers(alertsDir);
+  const merge = mergePrelockIncident(state, markers.filter(marker => marker.notified_at !== null).map(marker => ({ since: marker.since, notified_at: marker.notified_at, last_reminder_at: marker.last_reminder_at })));
+  state = merge.state;
+  if (merge.merged) log('prelock_merged', { markers: markers.filter(marker => marker.notified_at !== null).length });
+  // Incident machine.
+  let uptime = null;
+  try { uptime = d.uptimeMs(); } catch { uptime = null; }
+  const summary = conditionSummary(state.conditions);
+  const size = Object.keys(state.conditions).length;
+  const advanced = advanceIncident(state, { health: runHealth, substate: diagnosis.substate, conditions: size, observed: updated.observed.size > 0,
+    closable: updated.closable, config_closed: updated.dropped > 0 && updated.cleared === 0, summary }, nowMs, config, uptime);
+  state = advanced.state;
+  for (const event of advanced.events) log(event, {});
+  // A retained or new notice first, then the merge notice; neither is dropped.
+  const outgoing = [...advanced.notifications];
+  const lockCleared = merge.merged && state.incident.status === 'open';
+  if (lockCleared) outgoing.push({ kind: 'lock-cleared', incident_id: state.incident.incident_id, ...notificationText({ kind: 'lock-cleared', incident_id: state.incident.incident_id, substate: diagnosis.substate, summary }) });
+  const notifications = [];
+  let lockClearedOk = !lockCleared;
+  for (const notification of outgoing) {
+    let sent;
+    try { sent = await d.notify({ title: notification.title, body: notification.body }); } catch (error) { sent = { ok: false, code: safeCode(error?.code) ?? 'notify-error' }; }
+    const ok = sent?.ok === true;
+    const code = ok ? null : safeCode(sent?.code) ?? 'failed';
+    if (notification.kind === 'lock-cleared') lockClearedOk = ok;
+    else state = recordNotification(state, notification.kind, { ok, code }, d.now());
+    notifications.push({ kind: notification.kind, ok, code });
+    log('notify', { kind: notification.kind, ok, code });
+  }
+  const finishedMs = d.now();
+  const durationMs = Math.max(0, Math.round(d.monotonic() - startedMono));
+  const latest = {
+    kind: LATEST_KIND, schema_version: 1, run_id: runId, started_at: iso(startedMs), finished_at: iso(finishedMs), duration_ms: durationMs, health: runHealth,
+    service: { healthy, substate: diagnosis.substate, action: decision.action },
+    projects,
+    conditions: { count: size, kinds: summary },
+    incident: { status: state.incident.status, since: state.incident.since, incident_id: state.incident.incident_id },
+    notifications, notification_pending: state.pending_notification !== null, stale: false, maintenance: maintenance.active,
+  };
+  state.last_run_duration_ms = durationMs; // R1: the next run's observation cap
+  writeJsonAtomic(join(root, 'state.json'), state);
+  writeJsonAtomic(join(root, 'sync-latest.json'), latest);
+  appendHistory(join(root, 'history.jsonl'), {
+    run_id: runId, started_at: iso(startedMs), duration_ms: durationMs, health: runHealth, service_healthy: healthy, incident_status: state.incident.status, conditions: size,
+    projects: projects.map(project => ({ name: project.name, category: project.category, pending_after: project.pending_after, blocked: project.blocked,
+      journal_set_aside: project.journal_set_aside, documents_uploaded: finite(project.progress?.documents) })),
+  }, config.retention.max_runs);
+  // The ledger is cleared once the merge is persisted (and its notice sent); since-only markers always.
+  let cleared = 0;
+  for (const marker of markers) {
+    if (marker.notified_at !== null && !lockClearedOk) continue;
+    for (const name of marker.files) { try { rmSync(join(alertsDir, name), { force: true }); cleared++; } catch { /* retried by the next holder run */ } }
+  }
+  if (cleared) log('prelock_cleared', { files: cleared });
+  applyRetention(logDir, config.retention, finishedMs, logName);
+  log('end', { health: runHealth, duration_ms: durationMs, incident_status: state.incident.status, conditions: size, notification_pending: latest.notification_pending });
+  return { exitCode: 0, latest };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1189,7 +1894,7 @@ export function createToastNotifier({ platform = process.platform, env = process
     if (!existsSync(powershell)) { resolve({ ok: false, code: 'powershell-missing' }); return; }
     const encoded = Buffer.from(toastScript({ title, body }), 'utf16le').toString('base64');
     try {
-      execFile(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded], { windowsHide: true, shell: false, timeout: 30000 },
+      execFile(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded], { windowsHide: true, shell: false, timeout: TOAST_TIMEOUT_MS },
         error => resolve(error ? { ok: false, code: error.killed ? 'timeout' : Number.isSafeInteger(error.code) ? 'exit-' + error.code : safeCode(error.code) ?? 'failed' } : { ok: true, code: null }));
     } catch (error) { resolve({ ok: false, code: safeCode(error?.code) ?? 'spawn-failed' }); }
   });

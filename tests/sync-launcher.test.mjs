@@ -6,17 +6,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import http from 'node:http';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from './config-fixtures.mjs';
 import { lockProcessSpace } from '../tools/workflow/task-record.mjs';
 import * as launcher from '../tools/workflow/sync-launcher.mjs';
+import { ownerLockDeps, ownerRecord } from '../tools/workflow/owner-lock.mjs';
+import { createProject, defaultConfig, RUNTIME } from './runtime-fixtures.mjs';
 import { PIN_WARNING, isPinnedEntry, syncLauncherCommand } from '../tools/cli/sync-launcher-cli.mjs';
 
 const {
   parseLauncherConfig, classifyProject, classifyRun, serviceAction, advanceIncident, recordNotification, legacyPlan, renderTaskXml, runLauncher, readLauncherStatus,
-  wslStartArgv, wslShowArgv, normalizeState, parseMaintenance,
+  wslStartArgv, wslShowArgv, normalizeState, parseMaintenance, pendingSum, createDefaultDeps,
 } = launcher;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..');
@@ -342,13 +345,13 @@ test('AC13: projects run in parallel by default, a failure of one does not stop 
 test('classifyProject: every runtime category maps to its health', () => {
   const one = (task, options = {}) => classifyProject(syncOut([syncTask(task)]), { exitCode: task.status === 'synced' ? 0 : 1, nowMs: T0, ...options });
   assert.equal(one({}).health, 'healthy');
-  assert.equal(one({ status: 'pending', category: 'budget', reason: 'deadline', progress: { batches: 2, documents: 3, revisions: 0, requests: 0 } }).health, 'healthy', 'a budget pass with progress is a healthy drain');
+  assert.equal(one({ status: 'pending', category: 'budget', reason: 'deadline', progress: { batches: 2, documents: 3, revisions: 0, requests: 0 } }).health, 'progressing', 'a budget pass with acknowledged progress is a progressing drain (decision 001 DC1, decision 002 M1)');
   assert.equal(one({ status: 'pending', category: 'budget', reason: 'deadline' }).health, 'stalled', 'a budget pass with no progress is stalled');
   for (const category of ['lock-unverifiable', 'lock-error', 'service-unreachable', 'connect-timeout', 'request-timeout', 'network', 'tls-failed', 'http-5xx', 'rejected', 'not-configured', 'error']) {
     assert.equal(one({ status: 'offline', category, reason: category }).health, 'failed', category);
   }
-  assert.equal(one({ status: 'busy', category: 'busy', reason: 'lock-held', lock: { token: 'T' } }).health, 'neutral', 'a live owner is not a failure at first');
-  assert.equal(one({ status: 'pending', category: 'journal-busy', reason: 'journal-busy', lock: { token: 'T' } }).health, 'neutral');
+  assert.equal(one({ status: 'busy', category: 'busy', reason: 'lock-held', lock: { token: 'T' } }).health, 'stalled', 'busy is unresolved from its first sighting (DC1): there is no stall threshold');
+  assert.equal(one({ status: 'pending', category: 'journal-busy', reason: 'journal-busy', lock: { token: 'T' } }).health, 'stalled', 'journal-busy too');
   assert.equal(classifyProject(null, { exitCode: 1 }).category, 'invalid-output');
   assert.equal(classifyProject(null, { exitCode: null, watchdogKilled: true }).category, 'watchdog-killed');
   assert.equal(classifyProject(null, { spawnError: 'ENOENT' }).category, 'spawn-failed');
@@ -358,12 +361,18 @@ test('classifyProject: every runtime category maps to its health', () => {
   assert.equal(mixed.health, 'failed', 'the worst task decides');
 });
 
-test('classifyRun: failed beats stalled beats healthy beats neutral; an unhealthy probe fails the run unless a project made progress; a busy lock is overlap', () => {
+test('classifyRun: failed beats stalled beats neutral beats progressing beats healthy (decision 001 DC1); an unhealthy probe fails the run unless a project made progress; a busy lock is overlap', () => {
   const entry = (health, progressBatches = 0) => ({ health, progress: { batches: progressBatches, documents: 0, revisions: 0, requests: 0 } });
   assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('neutral'), entry('healthy'), entry('stalled')] }).health, 'stalled');
   assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('healthy'), entry('failed')] }).health, 'failed');
   assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('neutral'), entry('neutral')] }).health, 'neutral');
   assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('healthy')] }).health, 'healthy');
+  assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('neutral'), entry('healthy')] }).health, 'neutral', 'a healthy project never masks a waiting one');
+  assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('healthy'), entry('neutral')] }).health, 'neutral', 'whatever the order');
+  assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('healthy'), entry('progressing')] }).health, 'progressing');
+  assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('progressing'), entry('neutral')] }).health, 'neutral', 'waiting ranks above progressing');
+  assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('healthy'), entry('progressing'), entry('neutral'), entry('stalled'), entry('failed')] }).health, 'failed');
+  assert.equal(classifyRun({ service: { healthy: true }, projects: [entry('healthy'), entry('progressing'), entry('neutral'), entry('stalled')] }).health, 'stalled');
   assert.equal(classifyRun({ overlap: true, projects: [] }).health, 'overlap');
   assert.equal(classifyRun({ service: { healthy: false }, projects: [entry('healthy', 0)] }).health, 'failed', 'probe failed and nothing uploaded');
   assert.equal(classifyRun({ service: { healthy: false }, projects: [entry('healthy', 2)] }).health, 'healthy', 'progress proves the API works');
@@ -440,9 +449,9 @@ test('AC14: reminders come every 6 hours while open, then one recovery notificat
   assert.deepEqual(healed.log.map(step => step.status), ['ok', 'ok']);
 });
 
-test('AC14: a backlog drain (a budget pass with progress, healthy) and neutral runs never open an incident', () => {
+test('AC14: a backlog drain (a budget pass with acknowledged progress) and neutral runs never open an incident', () => {
   const draining = classifyProject(syncOut([syncTask({ status: 'pending', category: 'budget', reason: 'deadline', progress: { batches: 3, documents: 9, revisions: 0, requests: 0 } })]), { exitCode: 1, nowMs: T0 });
-  assert.equal(draining.health, 'healthy');
+  assert.equal(draining.health, 'progressing');
   const run = drive(Array.from({ length: 200 }, (_, index) => ({ min: index * 5, health: draining.health })));
   assert.ok(run.log.every(step => step.status === 'ok' && step.sent.length === 0));
   const neutral = drive(Array.from({ length: 100 }, (_, index) => ({ min: index * 5, health: index % 2 ? 'neutral' : 'overlap' })));
@@ -451,32 +460,17 @@ test('AC14: a backlog drain (a budget pass with progress, healthy) and neutral r
   assert.equal(between.log[3].count, 2, 'neutral and overlap runs do not count');
 });
 
-test('AC14: a persistent live busy owner is neutral first and becomes stalled after three runs and the incident threshold with the same token', () => {
+test('AC14: a persistent live busy owner is unresolved from its first sighting (stalled), whatever the lock token; there is no separate stall threshold', () => {
   const busy = token => syncOut([syncTask({ status: 'busy', category: 'busy', reason: 'lock-held', lock: { token, verdict: 'live' }, pending: { ...SYNCED, documents: 2 } })]);
-  let previous = {};
   const healths = [];
-  for (const minute of [0, 15, 30, 45]) {
-    const result = classifyProject(busy('T-1'), { exitCode: 1, previous, nowMs: T0 + minute * MIN });
-    healths.push(result.health);
-    previous = { busy_token: result.busy_token, busy_since: result.busy_since, busy_count: result.busy_count };
-  }
-  assert.deepEqual(healths, ['neutral', 'neutral', 'stalled', 'stalled']);
-  const changed = classifyProject(busy('T-2'), { exitCode: 1, previous, nowMs: T0 + 60 * MIN });
-  assert.equal(changed.health, 'neutral', 'another lock instance starts a new count');
-  assert.equal(changed.busy_count, 1);
+  for (const minute of [0, 15, 30, 45]) healths.push(classifyProject(busy('T-1'), { exitCode: 1, nowMs: T0 + minute * MIN }).health);
+  assert.deepEqual(healths, ['stalled', 'stalled', 'stalled', 'stalled'], 'decision 001 DC1: busy is unresolved from its first observation');
+  assert.equal(classifyProject(busy('T-2'), { exitCode: 1, nowMs: T0 + 60 * MIN }).health, 'stalled', 'another lock instance is the same unresolved task');
   const stalledRun = drive(Array.from({ length: 8 }, (_, index) => ({ min: index * 5, health: 'stalled' })));
   assert.equal(stalledRun.log.at(-1).status, 'open', 'a stalled run counts toward an incident');
 });
 
-test('AC14: pre-reboot degraded then a gap of more than three intervals is rebased; the first post-boot run does not open an incident', () => {
-  const before = drive(failedRuns(0, 15));
-  assert.equal(before.state.incident.status, 'degraded');
-  const after = drive([{ min: 195, health: 'failed', uptimeMin: 2 }, { min: 200, health: 'failed', uptimeMin: 7 }, { min: 205, health: 'failed', uptimeMin: 12 }], { state: before.state });
-  assert.ok(after.log[0].events.includes('gap_rebased'), 'the gap rebased since');
-  assert.deepEqual(after.log.map(step => step.status), ['degraded', 'degraded', 'degraded']);
-  assert.equal(after.log[0].count, 1, 'the counter restarted at the first post-boot run');
-  const noGap = drive(failedRuns(0, 15).concat([{ min: 20, health: 'failed' }]));
-  assert.ok(!noGap.log.some(step => step.events.includes('gap_rebased')), 'regular runs are never rebased');
+test('AC14: boot grace: under 10 minutes of uptime no incident opens, it opens on the first run past the grace (the gap rule is superseded by decision 002 M2, see the M2 tests)', () => {
   const bootGrace = drive(failedRuns(0, 40).map(step => ({ ...step, uptimeMin: 5 })));
   assert.ok(bootGrace.log.every(step => step.status !== 'open'), 'under 10 minutes of uptime no incident opens');
   const pastGrace = drive(failedRuns(0, 40).map(step => ({ ...step, uptimeMin: step.min < 35 ? 5 : 11 })));
@@ -645,28 +639,30 @@ test('AC21: the legacy detection is cached per project (no repeated probe), and 
 });
 
 test('AC21: the legacy mapping: synced, budget by progress, network, busy tracked per task, and the watchdog', () => {
-  const entry = (task, pending) => ({ task, pending_documents: Array.from({ length: pending }, (_, index) => 'd' + index), pending_revisions: 0, pending_requests: 0, outbox_batches: 0 });
-  const status = items => ({ kind: 'kordrun-audit-sync-status', tasks: items.map(([task, pending]) => entry(task, pending)) });
+  const entry = (task, pending, success = null) => ({ task, pending_documents: Array.from({ length: pending }, (_, index) => 'd' + index), pending_revisions: 0, pending_requests: 0, outbox_batches: 0, last_success_at: success, rejected: null });
+  const status = items => ({ kind: 'kordrun-audit-sync-status', tasks: items.map(([task, pending, success]) => entry(task, pending, success)) });
   const legacyOf = (before, after, runs, options = {}) => classifyProject({ status_before: status(before), status_after: after ? status(after) : null, runs, status_error: null }, { legacy: true, nowMs: T0, ...options });
   const run = (task, output, exitCode = 0, extra = {}) => ({ task, output, exitCode, watchdogKilled: false, spawnError: null, attempted_at: iso(T0), ...extra });
   const T = 'work/audit/a';
   assert.deepEqual(legacyOf([[T, 2]], [[T, 0]], [run(T, { status: 'synced' })]).health, 'healthy');
-  const budgetDown = legacyOf([[T, 5]], [[T, 3]], [run(T, { status: 'pending', reason: 'deadline' }, 1)]);
-  assert.deepEqual([budgetDown.category, budgetDown.health], ['budget', 'healthy'], 'pending fell: a healthy drain');
+  const budgetDown = legacyOf([[T, 5, null]], [[T, 3, iso(T0)]], [run(T, { status: 'pending', reason: 'deadline' }, 1)]);
+  assert.deepEqual([budgetDown.category, budgetDown.health], ['budget', 'progressing'], 'pending fell and last_success_at advanced: acknowledged progress, a progressing drain');
+  const budgetUnacknowledged = legacyOf([[T, 5]], [[T, 3]], [run(T, { status: 'pending', reason: 'deadline' }, 1)]);
+  assert.equal(budgetUnacknowledged.health, 'stalled', 'pending that falls without an acknowledged upload is not progress (decision 002 M1)');
   const budgetFlat = legacyOf([[T, 5]], [[T, 5]], [run(T, { status: 'pending', reason: 'deadline' }, 1)]);
   assert.deepEqual([budgetFlat.category, budgetFlat.health], ['budget', 'stalled']);
-  const timeoutDown = legacyOf([[T, 5]], [[T, 4]], [run(T, { status: 'offline', last_error: 'timeout' }, 1)]);
-  assert.deepEqual([timeoutDown.category, timeoutDown.health], ['budget', 'healthy'], 'offline with a timeout and falling pending counts as budget');
+  const timeoutDown = legacyOf([[T, 5, null]], [[T, 4, iso(T0)]], [run(T, { status: 'offline', last_error: 'timeout' }, 1)]);
+  assert.deepEqual([timeoutDown.category, timeoutDown.health], ['budget', 'progressing'], 'offline with a timeout and an acknowledged upload counts as a progressing budget pass');
   const offline = legacyOf([[T, 5]], [[T, 5]], [run(T, { status: 'offline', last_error: 'network' }, 1)]);
   assert.deepEqual([offline.category, offline.health], ['network', 'failed']);
-  const killedProgress = legacyOf([[T, 5]], [[T, 2]], [run(T, null, null, { watchdogKilled: true })]);
-  assert.deepEqual([killedProgress.category, killedProgress.health], ['budget', 'healthy']);
+  const killedProgress = legacyOf([[T, 5, null]], [[T, 2, iso(T0)]], [run(T, null, null, { watchdogKilled: true })]);
+  assert.deepEqual([killedProgress.category, killedProgress.health], ['budget', 'progressing']);
   const killedFlat = legacyOf([[T, 5]], [[T, 5]], [run(T, null, null, { watchdogKilled: true })]);
   assert.deepEqual([killedFlat.category, killedFlat.health], ['watchdog-killed', 'failed']);
   for (const [output, code, category] of [[{ status: 'rejected' }, 1, 'rejected'], [{ status: 'not-configured' }, 1, 'not-configured'], [null, 1, 'invalid-output'], [{ status: 'synced' }, 9, 'error']]) {
     assert.equal(legacyOf([[T, 1]], [[T, 1]], [run(T, output, code)]).category, category, category);
   }
-  // busy without a reason: neutral, stalled after three consecutive runs and the incident threshold
+  // busy without a reason: unresolved (stalled) from the first sighting, with no per-task stall threshold
   let previous = {};
   const healths = [];
   for (const minute of [0, 15, 30, 45]) {
@@ -674,7 +670,7 @@ test('AC21: the legacy mapping: synced, budget by progress, network, busy tracke
     healths.push(result.health);
     previous = { tasks: result.task_states };
   }
-  assert.deepEqual(healths, ['neutral', 'neutral', 'stalled', 'stalled']);
+  assert.deepEqual(healths, ['stalled', 'stalled', 'stalled', 'stalled']);
   assert.equal(legacyOf([[T, 2]], null, [], {}).category, 'budget', 'nothing reached: not a failure');
   assert.equal(classifyProject({ status_error: { category: 'invalid-output', reason: 'status' }, runs: [] }, { legacy: true }).health, 'failed');
 });
@@ -851,4 +847,938 @@ test('notify-test sends one toast through the injected notifier and touches no s
   assert.deepEqual(readdirSync(home), []);
   const failed = await syncLauncherCommand(['notify-test', '--json'], { notify: async () => ({ ok: false, code: 'powershell-missing' }), out: () => {}, err: () => {} });
   assert.equal(failed, 1);
+});
+
+// =====================================================================================================================
+// Follow-up F001 (decision 001): per-task conditions (F1), failures before launcher.lock is held (F2) and blocked documents (F3).
+// Whole launcher runs with a fake clock, fake runtime, fake probe, fake WSL and fake notifier in isolated temporary folders;
+// the one real-store test runs the real runtime as a child process against a loopback service in a temporary store. The tests
+// assert health, incident status, notification kinds and times, exit codes, counts and files, not the shape of the state.
+// =====================================================================================================================
+
+const kindOf = title => (/lock cleared/i.test(title) ? 'lock-cleared' : /recover/i.test(title) ? 'recovery' : /still failing|reminder/i.test(title) ? 'reminder' : /needs attention/i.test(title) ? 'incident' : 'other');
+const at = (from, to, step = 5) => Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, index) => from + index * step);
+const DOWN = () => ({ ok: false, status: null, code: 'ECONNREFUSED' });
+const UP = () => ({ ok: true, status: 200, code: null });
+const docs = count => ({ ...SYNCED, documents: count });
+
+/** One task of a `sync --all` answer: synced, unreachable, busy (a live lock), not-reached, budget-progress or blocked. */
+function tk(task, state, { pending = 12, token = 'tok-' + task, blocked = 0, success = null } = {}) {
+  switch (state) {
+    case 'synced': return syncTask({ task, pending: { ...SYNCED, blocked }, pending_before: { ...SYNCED, blocked } });
+    case 'unreachable': return syncTask({ task, status: 'offline', category: 'service-unreachable', reason: 'network', pending: docs(pending), pending_before: docs(pending), ...(success ? { last_success_at: success } : {}) });
+    case 'busy': return syncTask({ task, status: 'busy', category: 'busy', reason: 'lock-held', lock: { token, verdict: 'live' }, pending: docs(pending), pending_before: docs(pending), ...(success ? { last_success_at: success } : {}) });
+    case 'not-reached': return { task, status: 'pending', category: 'budget', reason: 'deadline', not_reached: true };
+    case 'budget-progress': return syncTask({ task, status: 'pending', category: 'budget', reason: 'deadline', pending: docs(pending), pending_before: docs(pending + 3),
+      progress: { batches: 1, documents: 3, revisions: 0, requests: 0 } });
+    default: throw new Error('unknown task state ' + state);
+  }
+}
+
+/** A rig whose fake runtime answers each project's `sync --all` from `tasksAt(project, minute)` and whose probe follows `probeAt(minute)`. */
+function sceneRig(t, { projects = ['alpha'], tasksAt, probeAt = () => true, uptimeAt = null, ...options }) {
+  let rg;
+  const minuteNow = () => Math.round((rg.clock.now - T0) / MIN);
+  const script = (argv, { cwd }) => {
+    const tasks = tasksAt(basename(cwd), minuteNow());
+    return { exitCode: tasks.every(item => item.status === 'synced') ? 0 : 1, stdout: JSON.stringify(syncOut(tasks)) };
+  };
+  rg = rig(t, { projects, script, probe: () => (probeAt(minuteNow()) ? UP() : DOWN()), ...(uptimeAt ? { uptimeMs: () => uptimeAt(minuteNow()) } : {}), ...options });
+  return rg;
+}
+/** Runs the launcher at each absolute minute; records exit code, run health, incident status and the toasts of each run. */
+async function timeline(rg, minutes) {
+  const steps = [];
+  for (const min of minutes) {
+    const before = rg.calls.notifies.length;
+    const result = await rg.run(T0 + min * MIN - rg.clock.now);
+    const sent = rg.calls.notifies.slice(before);
+    steps.push({ min, exit: result.exitCode, health: result.latest?.health, incident: result.latest?.incident?.status, sent, kinds: sent.map(item => kindOf(item.title)), latest: result.latest });
+  }
+  return steps;
+}
+const toasts = steps => steps.filter(step => step.sent.length).map(step => [step.min, ...step.kinds]);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F1 (AC-F1): conditions per task, unresolved from the first sighting, the threshold applied once, only observed resolution closes
+
+test('F1 reviewer scenario: unreachable for 30 minutes, then busy behind a live lock with the probe back: no recovery notice, one incident notice at 30 minutes, none at 95', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => [tk('work/audit/a', 'synced'), tk('work/audit/b', min <= 30 ? 'unreachable' : 'busy')], probeAt: min => min >= 35 });
+  const steps = await timeline(rg, at(0, 95));
+  assert.deepEqual(toasts(steps), [[30, 'incident']], 'restored connectivity alone is not recovery, and the busy task does not start a second incident: ' + JSON.stringify(toasts(steps)));
+  assert.equal(steps.find(step => step.min === 30).sent[0].title, 'Kordrun audit sync needs attention');
+  for (const step of steps.filter(item => item.min >= 30)) assert.equal(step.incident, 'open', 'minute ' + step.min);
+  assert.notEqual(steps.find(step => step.min === 35).health, 'healthy', 'a synced sibling does not make a run with a busy task healthy');
+});
+
+test('F1 one task continuously busy behind a live lock: the incident notice comes at 30 minutes (the threshold is applied once), not at 60', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk('work/audit/b', 'busy')] });
+  const steps = await timeline(rg, at(0, 70));
+  assert.deepEqual(toasts(steps), [[30, 'incident']], JSON.stringify(toasts(steps)));
+  assert.notEqual(steps[0].health, 'healthy', 'busy is unresolved from its first sighting');
+});
+
+test('F1 two projects: a project that is synced never masks the other one that is busy: no run is healthy and the incident notice comes at 30 minutes', async t => {
+  const rg = sceneRig(t, { projects: ['alpha', 'beta'], tasksAt: project => (project === 'alpha' ? [tk('work/audit/a1', 'synced')] : [tk('work/audit/b1', 'busy')]) });
+  const steps = await timeline(rg, at(0, 40));
+  assert.ok(steps.every(step => step.health !== 'healthy'), 'run healths: ' + steps.map(step => step.health));
+  assert.deepEqual(toasts(steps), [[30, 'incident']], JSON.stringify(toasts(steps)));
+});
+
+test('F1 task order that changes every run (as the runtime rotates it) keeps both busy tasks one continuous condition: one incident notice at 30 minutes, none after', async t => {
+  let run = 0;
+  const rg = sceneRig(t, { tasksAt: () => { run += 1; const list = [tk('work/audit/x', 'busy', { token: 'tx' }), tk('work/audit/y', 'busy', { token: 'ty' })]; return run % 2 ? list : list.reverse(); } });
+  const steps = await timeline(rg, at(0, 150));
+  assert.deepEqual(toasts(steps), [[30, 'incident']], JSON.stringify(toasts(steps)));
+  assert.ok(steps.filter(step => step.min >= 30).every(step => step.incident === 'open'));
+});
+
+test('F1 a changing failure category keeps continuity: unreachable then busy from minute 20 still opens at 30 minutes, alone and with a synced sibling', async t => {
+  for (const withSibling of [false, true]) {
+    const rg = sceneRig(t, { tasksAt: (project, min) => [...(withSibling ? [tk('work/audit/a', 'synced')] : []), tk('work/audit/b', min < 20 ? 'unreachable' : 'busy')] });
+    const steps = await timeline(rg, at(0, 60));
+    assert.deepEqual(toasts(steps), [[30, 'incident']], (withSibling ? 'with a synced sibling: ' : 'alone: ') + JSON.stringify(toasts(steps)));
+  }
+});
+
+test('F1 a busy lock whose holder is uploading (acknowledged uploads: last_success_at keeps advancing and the pending count falls) is progress and never opens an incident', async t => {
+  const busyDrain = sceneRig(t, { tasksAt: (project, min) => [tk('work/audit/b', 'busy', { pending: 1000 - min * 3, success: iso(T0 + min * MIN) })] });
+  const first = await timeline(busyDrain, at(0, 240));
+  assert.deepEqual(toasts(first), [], 'a busy lock whose holder keeps acknowledging uploads is progress: ' + JSON.stringify(toasts(first)));
+  assert.ok(first.every(step => step.incident === 'ok' && !['failed', 'stalled'].includes(step.health)), 'health and incident stay ok');
+});
+
+test('F1 a budget drain with progress and tasks the deadline did not reach (rotating order) never opens an incident', async t => {
+  let run = 0;
+  const budgetDrain = sceneRig(t, { tasksAt: () => { run += 1; const list = [tk('work/audit/x', 'budget-progress'), tk('work/audit/y', 'not-reached')]; return run % 2 ? list : list.reverse(); } });
+  const second = await timeline(budgetDrain, at(0, 240));
+  assert.deepEqual(toasts(second), []);
+  assert.ok(second.every(step => step.incident === 'ok' && !['failed', 'stalled'].includes(step.health)));
+});
+
+test('F1 partial recovery keeps the incident open and genuine recovery sends exactly one recovery notice: a task that is still busy is not resolved by its sibling or the probe', async t => {
+  const rg = sceneRig(t, {
+    tasksAt: (project, min) => [tk('work/audit/b', min <= 30 ? 'unreachable' : 'synced'), tk('work/audit/c', min <= 30 ? 'unreachable' : min < 60 ? 'busy' : 'synced')],
+    probeAt: min => min >= 35,
+  });
+  const steps = await timeline(rg, at(0, 85));
+  assert.deepEqual(toasts(steps), [[30, 'incident'], [60, 'recovery']], JSON.stringify(toasts(steps)));
+  assert.equal(steps.find(step => step.min === 60).sent[0].title, 'Kordrun audit sync recovered');
+  for (const step of steps.filter(item => item.min >= 30 && item.min < 60)) assert.equal(step.incident, 'open', 'minute ' + step.min);
+  assert.equal(steps.find(step => step.min === 60).incident, 'ok');
+});
+
+test('F1 an incident that was never notified closes silently when its task resolves, and a busy episode shorter than the threshold says nothing', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => [tk('work/audit/b', min <= 20 ? 'busy' : 'synced')] });
+  const steps = await timeline(rg, at(0, 60));
+  assert.deepEqual(toasts(steps), []);
+  assert.ok(steps.filter(step => step.min >= 25).every(step => step.incident === 'ok'));
+});
+
+test('F1 unchanged rules still hold in whole runs: a reminder every 6 hours, a failed toast is retried on the next run and not duplicated, boot grace delays the notice', async t => {
+  const failing = () => [tk('work/audit/b', 'unreachable')];
+  const reminders = sceneRig(t, { tasksAt: failing, probeAt: () => false });
+  assert.deepEqual(toasts(await timeline(reminders, at(0, 400))), [[30, 'incident'], [390, 'reminder']], 'incident at 30 minutes, one reminder 6 hours later');
+  let attempts = 0;
+  const retried = sceneRig(t, { tasksAt: failing, notify: () => (++attempts === 1 ? { ok: false, code: 'powershell-missing' } : { ok: true, code: null }) });
+  const retry = await timeline(retried, at(0, 60));
+  assert.deepEqual(toasts(retry), [[30, 'incident'], [35, 'incident']], 'the failed toast is retried once on the next run: ' + JSON.stringify(toasts(retry)));
+  assert.equal(retry.find(step => step.min === 30).latest.notification_pending, true);
+  assert.equal(retry.find(step => step.min === 35).latest.notification_pending, false);
+  const grace = sceneRig(t, { tasksAt: failing, uptimeAt: min => (min - 22) * MIN });
+  assert.deepEqual(toasts(await timeline(grace, at(0, 50))), [[35, 'incident']], 'at minute 30 the machine had been up 8 minutes, so the notice waits for the 10 minute grace');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F2 (AC-F2): failures before launcher.lock is held
+
+const foreignLockText = (rg, over = {}) => {
+  mkdirSync(rg.root, { recursive: true });
+  const record = { ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND, deps: rg.lockDeps }), pid: 987654, token: 'foreign-token',
+    machine: { platform: 'plan9', host_hash: 'f'.repeat(16), boot_id: null, pid_namespace: null }, ...over };
+  const text = JSON.stringify(record) + '\n';
+  writeFileSync(join(rg.root, 'launcher.lock'), text);
+  return text;
+};
+/** A rig with the real owner lock on a fake clock, retention 10 runs. */
+function lockRig(t, options = {}) {
+  const rg = rig(t, { realLock: true, config: { retention: { days: 14, max_runs: 10 } }, ...options });
+  rg.lockDeps = ownerLockDeps({ now: () => rg.clock.now, monotonic: () => rg.clock.mono });
+  rg.deps.lockDeps = rg.lockDeps;
+  return rg;
+}
+const alertFiles = rg => { try { return readdirSync(join(rg.root, 'alerts')).sort(); } catch { return []; } };
+const logCount = rg => readdirSync(join(rg.root, 'logs')).length;
+async function lockTimeline(rg, minutes) {
+  const steps = [];
+  for (const min of minutes) {
+    const before = rg.calls.notifies.length;
+    const result = await rg.run(T0 + min * MIN - rg.clock.now);
+    steps.push({ min, exit: result.exitCode, latest: result.latest, sent: rg.calls.notifies.slice(before), logs: logCount(rg) });
+  }
+  return steps;
+}
+
+test('F2 an unverifiable launcher.lock over 16 runs: exit 5 every run, nothing probed or synced, one notice after the threshold, logs bounded by max_runs, lock and state untouched', async t => {
+  const rg = lockRig(t);
+  const planted = foreignLockText(rg);
+  const steps = await lockTimeline(rg, at(0, 75));
+  assert.equal(steps.length, 16);
+  assert.deepEqual(steps.map(step => step.exit), steps.map(() => 5), 'every run exits 5');
+  assert.equal(rg.calls.probes, 0, 'a run that does not hold the lock never probes');
+  assert.equal(rg.calls.spawns.length, 0, 'and never syncs');
+  assert.equal(rg.calls.wsl.length, 0, 'and never touches the unit');
+  assert.deepEqual(steps.filter(step => step.sent.length).map(step => [step.min, step.sent.length]), [[30, 1]], 'one notice, at the threshold');
+  assert.equal(steps.find(step => step.min === 30).sent[0].title, 'Kordrun sync launcher needs attention');
+  assert.ok(alertFiles(rg).some(name => /^prelock-.+\.since$/.test(name)), 'the first blocked run publishes the since marker: ' + alertFiles(rg));
+  assert.ok(!alertFiles(rg).some(name => name.endsWith('.notifying')), 'and no claim is left behind');
+  assert.ok(!steps.find(step => step.min === 30).sent[0].body.includes(rg.dir), 'the notice names no path');
+  assert.ok(steps.every(step => step.logs <= 10), 'run logs are bounded by retention.max_runs on every path: ' + steps.map(step => step.logs));
+  assert.equal(readFileSync(join(rg.root, 'launcher.lock'), 'utf8'), planted, 'the lock is never taken over or removed');
+  for (const name of ['state.json', 'sync-latest.json', 'history.jsonl']) assert.ok(!existsSync(join(rg.root, name)), name + ' is written by the lock holder only');
+  assert.ok(alertFiles(rg).some(name => name.startsWith('prelock-') && name.endsWith('.notified')), 'the notice is recorded in the alerts ledger: ' + alertFiles(rg));
+});
+
+test('F2 reminders for a blocked launcher.lock come every 6 hours, not before', async t => {
+  const rg = lockRig(t);
+  foreignLockText(rg);
+  const steps = await lockTimeline(rg, at(0, 395));
+  assert.deepEqual(steps.filter(step => step.sent.length).map(step => [step.min, step.sent.length]), [[30, 1], [390, 1]]);
+  assert.equal(steps.find(step => step.min === 390).sent[0].title, 'Kordrun sync launcher is still failing');
+  assert.ok(alertFiles(rg).some(name => /^prelock-.+\.reminder-1$/.test(name)), 'the reminder is recorded as reminder-1: ' + alertFiles(rg));
+  assert.ok(steps.every(step => step.exit === 5 && step.logs <= 10));
+});
+
+test('F2 a live launcher.lock older than the longest possible run is stuck: exit 5 and one notice', async t => {
+  const stuck = lockRig(t);
+  foreignLockText(stuck, { ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND, deps: stuck.lockDeps }), created_at: iso(T0 - 3 * HOUR), token: 'stuck-token' });
+  const steps = await lockTimeline(stuck, at(0, 40));
+  assert.ok(steps.every(step => step.exit === 5), 'exit codes ' + steps.map(step => step.exit));
+  assert.deepEqual(steps.filter(step => step.sent.length).map(step => [step.min, step.sent.length]), [[10, 1]], 'decision 003 R2: the ledger time is the lock creation (3 h ago), so the notice is due at the third keyed run');
+  assert.equal(stuck.calls.spawns.length, 0);
+  const since = alertFiles(stuck).find(name => name.endsWith('.since'));
+  assert.ok(since && Math.abs(Date.parse(readFileSync(join(stuck.root, 'alerts', since), 'utf8').trim()) - (T0 - 3 * HOUR)) <= 2000, 'the since marker is the lock creation time');
+});
+
+test('F2 legitimate overlap with a live, recent launcher (a run still in progress) stays exit 0 with no notice and no ledger entry', async t => {
+  const busy = lockRig(t);
+  let reached = false, release;
+  const gate = new Promise(resolvePromise => { release = resolvePromise; });
+  busy.deps.probeHealth = async () => { reached = true; await gate; return UP(); };
+  const first = busy.run();
+  await until(() => reached, 'the first run to hold the lock at its gate');
+  for (let index = 0; index < 6; index++) {
+    busy.clock.now += MIN; busy.clock.mono += MIN;
+    const second = await runLauncher({ config: busy.config, deps: { ...busy.deps, pid: 4300 + index } });
+    assert.equal(second.exitCode, 0, 'legitimate overlap exits 0');
+    assert.equal(second.latest.health, 'overlap');
+  }
+  assert.deepEqual(busy.calls.notifies, [], 'and notifies nobody');
+  assert.deepEqual(alertFiles(busy).filter(name => name.startsWith('prelock-')), [], 'and leaves no ledger entry');
+  release();
+  assert.equal((await first).latest.health, 'healthy');
+});
+
+test('F2 a filesystem error on launcher.lock (it is a directory) is not overlap: exit 5 each run, one notice, the directory untouched', async t => {
+  const rg = lockRig(t);
+  mkdirSync(join(rg.root, 'launcher.lock'), { recursive: true });
+  const steps = await lockTimeline(rg, at(0, 40));
+  assert.ok(steps.every(step => step.exit === 5), 'exit codes ' + steps.map(step => step.exit));
+  assert.deepEqual(steps.filter(step => step.sent.length).map(step => [step.min, step.sent.length]), [[30, 1]]);
+  assert.equal(statSync(join(rg.root, 'launcher.lock')).isDirectory(), true);
+  assert.deepEqual(readdirSync(join(rg.root, 'launcher.lock')), []);
+  assert.ok(steps.every(step => step.logs <= 10));
+});
+
+test('F2 lock recovery: the next holder sends exactly one recovery notice and clears the ledger; a failed recovery toast keeps the ledger and is retried; a lock that never reached the threshold recovers silently', async t => {
+  const notified = lockRig(t);
+  foreignLockText(notified);
+  await lockTimeline(notified, at(0, 35));
+  assert.equal(notified.calls.notifies.length, 1);
+  rmSync(join(notified.root, 'launcher.lock'));
+  const after = await lockTimeline(notified, at(40, 55));
+  assert.equal(after[0].exit, 0, 'the holder run completes normally');
+  assert.deepEqual(after.filter(step => step.sent.length).map(step => [step.min, step.sent.length, kindOf(step.sent[0].title)]), [[40, 1, 'recovery']], 'exactly one recovery notice');
+  assert.deepEqual(alertFiles(notified).filter(name => name.startsWith('prelock-')), [], 'the ledger is cleared');
+  let attempts = 0;
+  const retried = lockRig(t, { notify: message => (/recover/i.test(message.title) && ++attempts === 1 ? { ok: false, code: 'powershell-missing' } : { ok: true, code: null }) });
+  foreignLockText(retried);
+  await lockTimeline(retried, at(0, 35));
+  rmSync(join(retried.root, 'launcher.lock'));
+  const tries = await lockTimeline(retried, at(40, 55));
+  assert.deepEqual(tries.filter(step => step.sent.length).map(step => [step.min, kindOf(step.sent[0].title)]), [[40, 'recovery'], [45, 'recovery']], 'the failed recovery toast is retried by the next holder run');
+  assert.deepEqual(alertFiles(retried).filter(name => name.startsWith('prelock-')), [], 'and the ledger is cleared after the successful retry');
+  const quiet = lockRig(t);
+  foreignLockText(quiet);
+  await lockTimeline(quiet, at(0, 10));
+  assert.ok(alertFiles(quiet).some(name => name.startsWith('prelock-')), 'a young blocked lock is tracked');
+  rmSync(join(quiet.root, 'launcher.lock'));
+  const silent = await lockTimeline(quiet, at(15, 25));
+  assert.deepEqual(silent.flatMap(step => step.sent), [], 'no notice was ever sent, so no recovery notice');
+  assert.deepEqual(alertFiles(quiet).filter(name => name.startsWith('prelock-')), [], 'and the tracking entries are removed');
+});
+
+test('F2 two non-holder runs that reach the threshold at the same moment send one notice between them', async t => {
+  const rg = lockRig(t);
+  foreignLockText(rg);
+  await lockTimeline(rg, at(0, 25));
+  assert.equal(rg.calls.notifies.length, 0);
+  rg.clock.now = T0 + 30 * MIN; rg.clock.mono += 30 * MIN;
+  const both = await Promise.all([5001, 5002].map(pid => runLauncher({ config: rg.config, deps: { ...rg.deps, pid } })));
+  assert.deepEqual(both.map(item => item.exitCode), [5, 5]);
+  assert.equal(rg.calls.notifies.length, 1, 'the ledger deduplicates the notice across concurrent runs');
+  const later = await lockTimeline(rg, at(35, 45));
+  assert.deepEqual(later.flatMap(step => step.sent), [], 'and later runs do not repeat it');
+});
+
+test('F2 a notice that fails to send is not recorded as sent: the next non-holder run retries it', async t => {
+  let attempts = 0;
+  const rg = lockRig(t, { notify: () => (++attempts === 1 ? { ok: false, code: 'powershell-missing' } : { ok: true, code: null }) });
+  foreignLockText(rg);
+  const steps = await lockTimeline(rg, at(0, 45));
+  assert.deepEqual(steps.filter(step => step.sent.length).map(step => step.min), [30, 35], 'one failed attempt, then one retry, then nothing');
+  assert.equal(rg.calls.notifies.length, 2);
+});
+
+test('F2 status shows the blocked launcher.lock: exit 4, a launcher_lock block with verdict, reason, holder, since and notified, health from the failed run; it disappears after recovery', async t => {
+  const rg = lockRig(t);
+  foreignLockText(rg);
+  await lockTimeline(rg, at(0, 10));
+  let status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.equal(status.exitCode, 4, 'a pre-lock condition is exit 4 from the first blocked run');
+  assert.equal(status.status.launcher_lock.verdict, 'unverifiable');
+  assert.equal(status.status.launcher_lock.reason, 'another-machine-or-os');
+  assert.equal(status.status.launcher_lock.holder_pid, 987654);
+  assert.equal(typeof status.status.launcher_lock.since, 'string');
+  assert.ok(!status.status.launcher_lock.notified, 'not notified yet');
+  assert.ok(typeof status.status.health === 'string' && status.status.health !== 'healthy', 'health comes from the blocked run: ' + status.status.health);
+  await lockTimeline(rg, at(15, 35));
+  status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.equal(status.exitCode, 4);
+  assert.equal(status.status.launcher_lock.notified, true);
+  rmSync(join(rg.root, 'launcher.lock'));
+  await lockTimeline(rg, [40, 45]);
+  status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.ok(!status.status.launcher_lock?.verdict, 'no launcher_lock condition after recovery');
+  assert.equal(status.exitCode, 0);
+});
+
+test('F2 through the CLI: run exits 5 on a blocked launcher.lock and status --json carries the launcher_lock block with exit 4', async t => {
+  const home = tempDir(t, 'kordrun-launcher-cli-');
+  const root = join(home, 'state');
+  mkdirSync(root, { recursive: true });
+  const configFile = join(home, 'sync-launcher.json');
+  writeFileSync(configFile, JSON.stringify({ schema_version: 1, state_dir: root, projects: [{ name: 'a', cwd: home, node: process.execPath, runtime: join(home, 'runtime.mjs') }] }));
+  writeFileSync(join(root, 'launcher.lock'), JSON.stringify({ ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND }), pid: 987654, token: 'foreign-token',
+    machine: { platform: 'plan9', host_hash: 'f'.repeat(16), boot_id: null, pid_namespace: null } }) + '\n');
+  const out = [], toastsSent = [];
+  const deps = { out: line => out.push(line), err: () => {}, env: { ...process.env, LOCALAPPDATA: home, APPDATA: home, KORDRUN_REQUIRE_OVERRIDES: '1' },
+    launcherDeps: { notify: async message => { toastsSent.push(message); return { ok: true, code: null }; }, probeHealth: async () => UP(), spawn: () => { throw new Error('a blocked run never spawns'); }, wslExec: async () => ({ status: null }) } };
+  assert.equal(await syncLauncherCommand(['run', '--config', configFile, '--json'], deps), 5);
+  assert.deepEqual(toastsSent, [], 'one run is below the threshold');
+  out.length = 0;
+  assert.equal(await syncLauncherCommand(['status', '--config', configFile, '--json'], deps), 4);
+  assert.equal(JSON.parse(out.join('\n')).launcher_lock.verdict, 'unverifiable');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F3 (AC-F3): blocked documents
+
+const BLOCKED = size => [{ path: 'big.bin', size, reason: 'too-large' }];
+const legacyEntry = (task, { pending = 0, blocked = [] } = {}) => ({ task, pending_documents: Array.from({ length: pending }, (_, index) => 'doc-' + index), pending_revisions: 0, pending_requests: 0, outbox_batches: 0, blocked });
+const legacyStatus = entries => ({ kind: 'kordrun-audit-sync-status', tasks: entries });
+
+test('F3 unit: blockedSum counts blocked documents in both formats and pendingSum stays the uploadable backlog', () => {
+  assert.equal(typeof launcher.blockedSum, 'function', 'blockedSum is exported next to pendingSum');
+  assert.equal(launcher.blockedSum({ ...SYNCED, blocked: 2 }), 2, 'new format: a count');
+  assert.equal(launcher.blockedSum(legacyEntry('t', { blocked: BLOCKED(2097153) })), 1, 'legacy format: a list');
+  assert.equal(launcher.blockedSum(SYNCED), 0);
+  assert.equal(launcher.blockedSum(null), 0);
+  assert.equal(pendingSum({ ...SYNCED, documents: 1, blocked: 2 }), 1, 'blocked documents are not uploadable pending');
+  assert.equal(pendingSum(legacyEntry('t', { pending: 3, blocked: BLOCKED(2097153) })), 3);
+});
+
+test('F3 unit (new format): a task with blocked documents is blocked and stalled, never healthy, whatever its siblings or progress do; a rejection still ranks above it', () => {
+  const classify = tasks => classifyProject(syncOut(tasks), { exitCode: tasks.every(item => item.status === 'synced') ? 0 : 1, nowMs: T0 });
+  const alone = classify([tk('work/audit/a', 'synced', { blocked: 1 })]);
+  assert.deepEqual([alone.category, alone.health, alone.pending_after], ['blocked', 'stalled', 0], 'category blocked, health stalled, nothing uploadable pending');
+  const sibling = classify([tk('work/audit/a', 'synced'), tk('work/audit/b', 'synced', { blocked: 2 })]);
+  assert.deepEqual([sibling.category, sibling.health], ['blocked', 'stalled'], 'a synced sibling does not hide it');
+  const draining = classify([tk('work/audit/a', 'budget-progress'), tk('work/audit/b', 'synced', { blocked: 1 })]);
+  assert.equal(draining.health, 'stalled', 'progress elsewhere does not clear a blocked document');
+  const rejected = classify([tk('work/audit/a', 'synced', { blocked: 1 }), syncTask({ task: 'work/audit/b', status: 'rejected', category: 'rejected', reason: 'hash-mismatch' })]);
+  assert.equal(rejected.health, 'failed', 'blocked stays distinct from a rejection, which ranks above it');
+  assert.equal(classifyRun({ service: { healthy: true }, projects: [{ health: alone.health, progress: alone.progress }] }).health, 'stalled');
+});
+
+test('F3 unit (legacy format): blocked documents in sync status make the project blocked and stalled, even when every uploadable task synced; blocked-only tasks are never planned', () => {
+  const run = (task, output = { status: 'synced' }) => ({ task, output, exitCode: 0, watchdogKilled: false, spawnError: null, attempted_at: iso(T0) });
+  const blockedOnly = classifyProject({ status_before: legacyStatus([legacyEntry('work/audit/a', { blocked: BLOCKED(2097153) })]), status_after: null, runs: [], status_error: null }, { legacy: true, nowMs: T0 });
+  assert.deepEqual([blockedOnly.category, blockedOnly.health, blockedOnly.pending_before], ['blocked', 'stalled', 0]);
+  const mixed = classifyProject({ status_before: legacyStatus([legacyEntry('work/audit/a', { pending: 2 }), legacyEntry('work/audit/b', { blocked: BLOCKED(2097153) })]),
+    status_after: legacyStatus([legacyEntry('work/audit/a'), legacyEntry('work/audit/b', { blocked: BLOCKED(2097153) })]), runs: [run('work/audit/a')], status_error: null }, { legacy: true, nowMs: T0 });
+  assert.deepEqual([mixed.category, mixed.health], ['blocked', 'stalled'], 'the synced task does not hide the blocked one');
+  const plan = legacyPlan(legacyStatus([legacyEntry('work/audit/a', { blocked: BLOCKED(2097153) }), legacyEntry('work/audit/b', { pending: 2, blocked: BLOCKED(2097153) }), legacyEntry('work/audit/c', { blocked: BLOCKED(5000000) })]), {}, T0);
+  assert.deepEqual(plan, [{ task: 'work/audit/b', pending: 2 }], 'only tasks with uploadable pending are planned, counted without the blocked documents');
+});
+
+test('F3 whole runs (new format): a blocked document opens an incident at 30 minutes with guidance, is reported per project, and only an observed count of 0 recovers it', async t => {
+  const rg = sceneRig(t, { projects: ['alpha'], tasksAt: (project, min) => (min <= 30 ? [tk('work/audit/a', 'synced', { blocked: 1 }), tk('work/audit/y', 'synced')]
+    : min <= 45 ? [tk('work/audit/a', 'not-reached'), tk('work/audit/y', 'budget-progress')] : [tk('work/audit/a', 'synced'), tk('work/audit/y', 'synced')]) });
+  const steps = await timeline(rg, at(0, 60));
+  assert.deepEqual(toasts(steps), [[30, 'incident'], [50, 'recovery']], 'a not-reached run has no counts and keeps the condition; progress elsewhere does not clear it: ' + JSON.stringify(toasts(steps)));
+  assert.match(steps.find(step => step.min === 30).sent[0].body, /runtime sync status/, 'guidance names the command that lists the blocked documents');
+  assert.match(steps.find(step => step.min === 30).sent[0].body, /2 MiB|split|move|rename/i);
+  const first = steps[0].latest.projects[0];
+  assert.deepEqual([first.category, first.health, first.pending_after, first.blocked], ['blocked', 'stalled', 0, 1]);
+  assert.equal(JSON.parse(readFileSync(join(rg.root, 'history.jsonl'), 'utf8').split('\n').filter(Boolean)[0]).projects[0].blocked, 1, 'history carries the blocked count');
+  const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.ok(Object.hasOwn(status.status.projects[0], 'blocked'), 'status carries it too');
+});
+
+test('F3 whole runs (legacy runtime): a blocked-only task is visible, stalled and notified, and is never spawned', async t => {
+  const calls = [];
+  const script = argv => {
+    if (argv.includes('--deadline-seconds')) return USAGE_REFUSAL();
+    calls.push(argv.slice(2).join(' '));
+    if (argv[3] === 'status') return { exitCode: 0, stdout: JSON.stringify(legacyStatus([legacyEntry('work/audit/a', { blocked: BLOCKED(2097153) })])) };
+    return { exitCode: 0, stdout: JSON.stringify({ kind: 'kordrun-audit-sync', task: argv[argv.length - 1], status: 'synced', pending: { ...SYNCED, blocked: 1 }, last_success_at: null, last_error: null }) };
+  };
+  const rg = rig(t, { script });
+  const steps = await timeline(rg, at(0, 40));
+  assert.ok(calls.every(call => call === 'sync status'), 'only sync status is run, never sync <task>: ' + [...new Set(calls)]);
+  assert.equal(steps[0].latest.projects[0].legacy, true);
+  assert.deepEqual([steps[0].latest.projects[0].category, steps[0].latest.projects[0].health], ['blocked', 'stalled']);
+  assert.deepEqual(toasts(steps), [[30, 'incident']], JSON.stringify(toasts(steps)));
+});
+
+/** A minimal loopback audit service: acknowledges every batch and counts requests (the real fake lives in tests/audit-sync.test.mjs). */
+async function loopbackService(t) {
+  const state = { requests: [], posts: [], revisions: new Map() };
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      state.requests.push(req.method + ' ' + req.url.split('?')[0]);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.method === 'GET') { res.end(req.url.includes('/request-keys') ? JSON.stringify({ source_keys: [], next_after: null }) : JSON.stringify({ documents: [] })); return; }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      state.posts.push(body);
+      const documents = body.documents.map(doc => { const revision = (state.revisions.get(doc.path) ?? 0) + 1; state.revisions.set(doc.path, revision); return { path: doc.path, sha256: doc.sha256, revision, new: true }; });
+      res.end(JSON.stringify({ batch_id: 'batch-' + state.posts.length, status: 'accepted', documents, records: [], requests: { inserted: body.requests.length, existing: 0 } }));
+    });
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  server.unref();
+  t.after(() => new Promise(done => { server.closeAllConnections?.(); server.close(() => done()); }));
+  state.url = 'http://127.0.0.1:' + server.address().port;
+  return state;
+}
+const runChildProcess = (args, { cwd, env }) => new Promise(resolvePromise => {
+  const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  child.on('close', status => resolvePromise({ status, stdout, stderr }));
+});
+
+test('F3 real store: a 2 MiB + 1 B file in a task tree, the real runtime spawned by the launcher against a loopback service: blocked/stalled, one spawn per run, never uploaded, incident at the third run', { timeout: 240000 }, async t => {
+  const config = { ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: true } };
+  const project = createProject(t, { config, name: 'central' });
+  const dir = tempDir(t, 'kordrun-launcher-real-');
+  const service = await loopbackService(t);
+  const syncDir = join(dir, 'sync store'), credDir = join(dir, 'credentials'), home = join(dir, 'home');
+  for (const folder of [credDir, home]) mkdirSync(folder, { recursive: true });
+  const central = join(dir, 'audit-central.json');
+  writeFileSync(central, JSON.stringify({ schema_version: 1, sync_dir: syncDir, credential_dir: credDir, service_url: service.url }));
+  const credential = join(credDir, config.project.id + '.json');
+  writeFileSync(credential, JSON.stringify({ schema_version: 1, kind: 'kordrun-audit-credential', project: config.project.id, credential: 'kordrun-ak1.0123456789abcdef.' + 'x'.repeat(43) }), { mode: 0o600 });
+  if (process.platform !== 'win32') chmodSync(credential, 0o600);
+  // The child's environment: the project fixture's, with every user location redirected into the temporary folder and no KORDRUN_/DAYFLOW_ value of this machine.
+  const env = Object.fromEntries(Object.entries(project.env).filter(([name]) => !/^(KORDRUN|DAYFLOW)_/i.test(name)));
+  Object.assign(env, { HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), LOCALAPPDATA: join(home, 'Local'), XDG_DATA_HOME: join(home, 'xdg-data'), XDG_CONFIG_HOME: join(home, 'xdg-config'),
+    KORDRUN_REQUIRE_OVERRIDES: '1', DAYFLOW_REQUIRE_OVERRIDES: '1', KORDRUN_AUDIT_CENTRAL_FILE: central });
+  const started = await runChildProcess([RUNTIME, 'start', 'sync-task', '--prompt-file', project.prompt], { cwd: project.root, env });
+  assert.equal(started.status, 0, started.stdout + started.stderr);
+  const taskPath = JSON.parse(started.stdout).taskPath;
+  const tree = join(syncDir, 'projects', config.project.id, 'tree', ...taskPath.split('/'));
+  const baseline = await runChildProcess([RUNTIME, 'sync', taskPath], { cwd: project.root, env });
+  assert.equal(baseline.status, 0, baseline.stdout + baseline.stderr);
+  const uploadedBefore = service.posts.length;
+  writeFileSync(join(tree, 'big.bin'), Buffer.alloc(2 * 1024 * 1024 + 1, 7));
+  const direct = await runChildProcess([RUNTIME, 'sync', '--all', '--deadline-seconds', '30'], { cwd: project.root, env });
+  assert.equal(direct.status, 0, 'the runtime reports synced with exit 0 although a document is blocked: ' + direct.stdout + direct.stderr);
+  const reported = JSON.parse(direct.stdout).tasks.find(item => item.task === taskPath);
+  assert.deepEqual([reported.status, reported.category, reported.pending.blocked], ['synced', 'synced', 1], 'the real runtime counts the blocked document: ' + JSON.stringify(reported));
+  assert.equal(service.posts.length, uploadedBefore, 'and sends nothing for it');
+  // The launcher with the real spawn of the runtime; probe, WSL, notifier and clock are fakes.
+  const root = join(dir, 'launcher-state');
+  const parsed = parseLauncherConfig(JSON.stringify({ schema_version: 1, interval_minutes: 15, projects: [{ name: 'alpha', cwd: project.root, node: process.execPath, runtime: RUNTIME }] }));
+  assert.ok(parsed.config, JSON.stringify(parsed.problems));
+  const clock = { now: T0, mono: 1000 };
+  const sent = [], argvs = [];
+  const real = createDefaultDeps({ root, env, platform: process.platform });
+  const deps = { ...real, now: () => clock.now, monotonic: () => clock.mono, pid: 4242, uptimeMs: () => 3 * HOUR, probeHealth: async () => UP(), wslExec: async () => ({ status: null, stdout: '', stderr: '' }),
+    notify: async message => { sent.push(message); return { ok: true, code: null }; }, acquireLock: () => ({ held: true, token: 'fake', release() {} }),
+    spawn: (argv, options) => { argvs.push(argv.slice(2).join(' ')); return real.spawn(argv, options); } };
+  const results = [];
+  for (const minute of [0, 15, 30]) {
+    clock.now = T0 + minute * MIN; clock.mono = 1000 + minute * MIN;
+    results.push(await runLauncher({ config: parsed.config, deps }));
+  }
+  for (const result of results) {
+    const entry = result.latest.projects[0];
+    assert.deepEqual([entry.category, entry.health, entry.pending_after, entry.blocked], ['blocked', 'stalled', 0, 1], JSON.stringify(entry));
+  }
+  assert.deepEqual(argvs, Array(3).fill('sync --all --deadline-seconds 210'), 'one spawn per run: a blocked file is never retried');
+  assert.equal(service.posts.length, uploadedBefore, 'the blocked file was never uploaded and nothing else was sent');
+  assert.deepEqual(sent.map(message => kindOf(message.title)), ['incident'], 'one incident notice, at the third run (30 minutes)');
+  assert.match(sent[0].body, /runtime sync status/);
+  assert.ok(!sent[0].body.includes(project.root) && !sent[0].body.includes(dir), 'the notice names no path');
+  assert.deepEqual(results.map(result => result.latest.notifications.length), [0, 0, 1]);
+});
+
+// =====================================================================================================================
+// Follow-up F001, decision 002 (critique dispositions): merged incidents, acknowledged progress, accumulated time, vanished
+// tasks, rebuilt state, the notification claim, the configuration limit, unlock and the status details.
+// =====================================================================================================================
+
+/** A lock rig (real owner lock on the fake clock) whose fake runtime and probe follow the scene, like sceneRig. */
+function sceneLock(t, { tasksAt, probeAt = () => true, ...options }) {
+  let rg;
+  const minuteNow = () => Math.round((rg.clock.now - T0) / MIN);
+  const script = (argv, { cwd }) => {
+    const tasks = tasksAt(basename(cwd), minuteNow());
+    return { exitCode: tasks.every(item => item.status === 'synced') ? 0 : 1, stdout: JSON.stringify(syncOut(tasks)) };
+  };
+  rg = lockRig(t, { script, probe: () => (probeAt(minuteNow()) ? UP() : DOWN()), ...options });
+  return rg;
+}
+async function deadPid() {
+  const child = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+  const pid = child.pid;
+  await new Promise(done => child.on('close', done));
+  return pid;
+}
+const sentOf = steps => steps.filter(step => step.sent.length).map(step => [step.min, ...step.sent.map(item => kindOf(item.title))]);
+const logText = rg => readdirSync(join(rg.root, 'logs')).map(name => readFileSync(join(rg.root, 'logs', name), 'utf8')).join('\n');
+const A1 = 'work/audit/a', B1 = 'work/audit/b';
+
+// ---------------------------------------------------------------------------------------------------------------------
+// B1: one merged incident
+
+test('B1 a blocked launcher.lock is notified, then the lock clears while the service is still down: one "lock cleared" notice, no recovery, the incident stays open, one recovery when the sync resolves', async t => {
+  const rg = sceneLock(t, { tasksAt: (project, min) => [tk(A1, min < 105 ? 'unreachable' : 'synced')], probeAt: min => min >= 105 });
+  foreignLockText(rg);
+  const blocked = await lockTimeline(rg, at(0, 35));
+  assert.deepEqual(sentOf(blocked), [[30, 'incident']], 'the lock incident is notified at 30 minutes');
+  rmSync(join(rg.root, 'launcher.lock'));
+  const open = await lockTimeline(rg, at(40, 100));
+  assert.deepEqual(sentOf(open), [[40, 'lock-cleared']], 'exactly one notice: ' + JSON.stringify(sentOf(open)));
+  assert.equal(open[0].sent[0].title, 'Kordrun sync launcher lock cleared');
+  assert.match(open[0].sent[0].body, /audit sync still needs attention/i);
+  assert.ok(open.every(step => step.exit === 0 && step.latest.incident.status === 'open'), 'the incident stays open through the whole outage');
+  assert.deepEqual(alertFiles(rg).filter(name => name.startsWith('prelock-')), [], 'the lock markers were merged into the incident and deleted');
+  const healed = await lockTimeline(rg, [105, 110]);
+  assert.deepEqual(sentOf(healed), [[105, 'recovery']], 'one recovery notice for the merged incident');
+  assert.equal(healed[0].latest.incident.status, 'ok');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M1: progress is acknowledged uploads only
+
+test('M1 pending that falls without an acknowledged upload is not progress: a busy task whose pending shrinks but nothing was acknowledged opens the incident at 30 minutes', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => [tk(B1, 'busy', { pending: 500 - min * 3 })] });
+  assert.deepEqual(toasts(await timeline(rg, at(0, 70))), [[30, 'incident']]);
+});
+
+test('M1 a 422 with falling pending is a rejection, not progress: it opens the incident at 30 minutes', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => [syncTask({ task: B1, status: 'rejected', category: 'rejected', reason: 'hash-mismatch', pending: docs(400 - min * 3), pending_before: docs(403 - min * 3) })] });
+  assert.deepEqual(toasts(await timeline(rg, at(0, 70))), [[30, 'incident']]);
+});
+
+test('M1 a network failure after one acknowledged batch holds the condition: it neither clears an open incident nor counts as an observed failure', async t => {
+  const flaky = sceneRig(t, { tasksAt: (project, min) => [{ ...tk(B1, 'unreachable', { success: iso(T0 + min * MIN) }), progress: { batches: 1, documents: 2, revisions: 0, requests: 0 } }] });
+  const quiet = await timeline(flaky, at(0, 150));
+  assert.deepEqual(toasts(quiet), [], 'a link that fails but uploads something every run is not an incident');
+  const held = sceneRig(t, { tasksAt: (project, min) => [min <= 30 ? tk(B1, 'unreachable') : min < 60 ? { ...tk(B1, 'unreachable', { success: iso(T0 + min * MIN) }), progress: { batches: 1, documents: 1, revisions: 0, requests: 0 } } : tk(B1, 'synced')] });
+  const steps = await timeline(held, at(0, 70));
+  assert.deepEqual(toasts(steps), [[30, 'incident'], [60, 'recovery']], 'the open incident is not cleared by runs that failed after an acknowledged batch: ' + JSON.stringify(toasts(steps)));
+  for (const step of steps.filter(item => item.min >= 30 && item.min < 60)) assert.equal(step.incident, 'open', 'minute ' + step.min);
+});
+
+test('M1 slow-drain cap: a task that keeps progressing but has not been synced for reminder_hours becomes a stalled condition and opens an incident', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(B1, 'budget-progress', { pending: 50000 })] });
+  const steps = await timeline(rg, at(0, 420));
+  const sent = sentOf(steps);
+  assert.equal(sent.length, 1, 'one notice: ' + JSON.stringify(sent));
+  assert.equal(sent[0][1], 'incident');
+  assert.ok(sent[0][0] >= 360 && sent[0][0] <= 395, 'it comes once the task has gone 6 hours without a synced observation (and 30 observed minutes): minute ' + sent[0][0]);
+  assert.ok(steps.filter(step => step.min < 360).every(step => step.incident === 'ok'), 'nothing before the cap');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M2: observed time accumulates across gaps
+
+test('M2 alternating 20 minutes awake and 30 minutes asleep opens the incident after 30 minutes of observed time', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(B1, 'unreachable')] });
+  const awake = [];
+  for (let start = 0; start < 300; start += 50) awake.push(...at(start, start + 20));
+  const steps = await timeline(rg, awake);
+  assert.deepEqual(sentOf(steps).slice(0, 1), [[55, 'incident']], 'observed time: 20 minutes in the first block, +5 for the first run after the gap, 30 at minute 55: ' + JSON.stringify(sentOf(steps)));
+  assert.equal(sentOf(steps).length, 1, 'and it is one incident');
+});
+
+test('M2 a gap of sleep never counts as failure time and never resets the time already observed', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(B1, 'unreachable')] });
+  const steps = await timeline(rg, [0, 5, 10, ...at(70, 110)]);
+  assert.deepEqual(sentOf(steps), [[85, 'incident']], '10 observed minutes before the gap, 5 for the first run after it, 30 at minute 85: ' + JSON.stringify(sentOf(steps)));
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M3: vanished tasks, empty listings and removed projects
+
+test('M3 a task with unsent data that vanishes from the listing stays a task-missing condition and is not recovered by its absence; it clears when the task is seen again resolved', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => (min <= 20 ? [tk(A1, 'synced'), tk(B1, 'unreachable')] : min < 60 ? [tk(A1, 'synced')] : [tk(A1, 'synced'), tk(B1, 'synced')]) });
+  const steps = await timeline(rg, at(0, 70));
+  assert.deepEqual(sentOf(steps), [[30, 'incident'], [60, 'recovery']], JSON.stringify(sentOf(steps)));
+  for (const step of steps.filter(item => item.min >= 30 && item.min < 60)) assert.equal(step.incident, 'open', 'minute ' + step.min);
+  const clean = sceneRig(t, { tasksAt: (project, min) => (min <= 20 ? [tk(A1, 'synced'), tk(B1, 'synced')] : [tk(A1, 'synced')]) });
+  const quiet = await timeline(clean, at(0, 70));
+  assert.deepEqual(sentOf(quiet), [], 'a task that was fully synced and is deleted is not a condition');
+  assert.ok(quiet.every(step => step.incident === 'ok' && step.health === 'healthy'));
+});
+
+test('M3 a listing that shrinks from some tasks to none is a project-level listing-empty condition: it opens an incident and clears when tasks are listed again', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => (min >= 25 && min < 60 ? [] : [tk(A1, 'synced'), tk(B1, 'synced')]) });
+  const steps = await timeline(rg, at(0, 70));
+  assert.deepEqual(sentOf(steps), [[55, 'incident'], [60, 'recovery']], JSON.stringify(sentOf(steps)));
+  assert.notEqual(steps.find(step => step.min === 25).health, 'healthy');
+});
+
+test('M3 a project removed from the configuration drops its conditions with no recovery notice: an incident that was notified closes silently, one that was not simply closes', async t => {
+  for (const [label, lastFailing, expected] of [['notified', 30, [[30, 'incident']]], ['not notified', 20, []]]) {
+    const rg = sceneRig(t, { projects: ['alpha', 'beta'], tasksAt: (project, min) => (project === 'alpha' ? [tk(A1, 'synced')] : [tk(B1, min <= lastFailing ? 'unreachable' : 'synced')]) });
+    const first = await timeline(rg, at(0, lastFailing));
+    const reduced = { ...rg.config, projects: rg.config.projects.filter(item => item.name === 'alpha') };
+    rg.clock.now = T0 + (lastFailing + 5) * MIN; rg.clock.mono += 5 * MIN;
+    const before = rg.calls.notifies.length;
+    const result = await runLauncher({ config: reduced, deps: rg.deps });
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(sentOf(first), expected, label);
+    assert.equal(rg.calls.notifies.length, before, label + ': no notice when the project is removed from the configuration');
+    assert.equal(result.latest.incident.status, 'ok', label + ': the incident is closed');
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M4: rebuilt state, a corrupt state file, a failed rename
+
+test('M4 an upgrade with an open incident, no conditions and a deadline cut does not close early: it closes once every listed task has been observed resolved or progressing', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => (min < 5 ? [tk(A1, 'synced'), tk('work/audit/x', 'budget-progress'), tk(B1, 'not-reached')] : [tk(A1, 'synced'), tk('work/audit/x', 'synced'), tk(B1, 'synced')]) });
+  mkdirSync(rg.root, { recursive: true });
+  const old = normalizeState(null);
+  old.incident = { status: 'open', since: iso(T0 - HOUR), consecutive_non_healthy: 12, incident_id: iso(T0 - HOUR), notified_at: iso(T0 - 30 * MIN), last_reminder_at: null };
+  old.last_run_at = iso(T0 - 5 * MIN);
+  old.projects = { alpha: { busy_token: 'old#token', busy_since: iso(T0 - HOUR), busy_count: 5 } };
+  delete old.conditions;
+  writeFileSync(join(rg.root, 'state.json'), JSON.stringify(old));
+  const steps = await timeline(rg, [0, 5, 10]);
+  assert.deepEqual(sentOf(steps), [[5, 'recovery']], 'the first run saw a task that was not reached, so the incident stays open; the second run observed all: ' + JSON.stringify(sentOf(steps)));
+  assert.deepEqual(steps.map(step => step.incident), ['open', 'ok', 'ok']);
+});
+
+test('M4 an unparsable state.json is a state-corrupt condition: logged, never a silent healthy reset, and the state is rewritten as valid JSON', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(A1, 'synced')] });
+  mkdirSync(rg.root, { recursive: true });
+  writeFileSync(join(rg.root, 'state.json'), '{ "incident": { not json');
+  const result = await rg.run();
+  assert.notEqual(result.latest.health, 'healthy', 'the run is not reported healthy');
+  assert.ok(logText(rg).includes('state-corrupt'), 'the corruption is logged');
+  assert.doesNotThrow(() => JSON.parse(readFileSync(join(rg.root, 'state.json'), 'utf8')), 'state.json is valid again');
+});
+
+test('M4 a rename of state.json that keeps failing leaves the previous file intact, logs state-write-failed and exits 1 (no in-place fallback)', { skip: process.platform === 'win32' ? false : 'a read-only target blocks a rename only on Windows' }, async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(A1, 'synced')] });
+  await rg.run();
+  const state = join(rg.root, 'state.json');
+  const before = readFileSync(state, 'utf8');
+  chmodSync(state, 0o444);
+  t.after(() => { try { chmodSync(state, 0o666); } catch { /* gone */ } });
+  const result = await rg.run(5 * MIN);
+  assert.equal(result.exitCode, 1, 'an unwritable state is an internal failure');
+  assert.equal(readFileSync(state, 'utf8'), before, 'the previous file is intact, not rewritten in place');
+  assert.ok(logText(rg).includes('state-write-failed'));
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M5: the notification claim is an owner lock
+
+test('M5 a kill between the notification claim and the toast: a claim left by a dead process is recovered and the next run notifies once', async t => {
+  // 1. Learn the claim file (name and record) from a normal run: it exists while the toast is sent.
+  let learned = null;
+  const first = lockRig(t, { notify: () => {
+    for (const name of alertFiles(first)) if (name.endsWith('.notifying')) learned = { name, text: readFileSync(join(first.root, 'alerts', name), 'utf8') };
+    return { ok: true, code: null };
+  } });
+  foreignLockText(first);
+  await lockTimeline(first, at(0, 30));
+  assert.ok(learned, 'the claim prelock-<key>.notifying is an owner lock held while the toast is sent');
+  assert.match(learned.name, /^prelock-.+\.notifying$/);
+  assert.equal(JSON.parse(learned.text).kind !== undefined, true);
+  // 2. The same blocked lock; a claim of a killed process is planted just before the threshold run.
+  const rg = lockRig(t);
+  foreignLockText(rg);
+  await lockTimeline(rg, at(0, 25));
+  assert.ok(alertFiles(rg).includes(learned.name.replace(/\.notifying$/, '.since')), 'the same lock instance has the same key');
+  writeFileSync(join(rg.root, 'alerts', learned.name), JSON.stringify({ ...JSON.parse(learned.text), pid: await deadPid() }) + '\n');
+  const steps = await lockTimeline(rg, at(30, 45));
+  assert.deepEqual(sentOf(steps), [[30, 'incident']], 'the dead claim is recovered and the notice is sent once: ' + JSON.stringify(sentOf(steps)));
+  assert.ok(steps.every(step => step.exit === 5));
+  assert.ok(alertFiles(rg).some(name => name.endsWith('.notified')), 'the notice is recorded only after the toast');
+  assert.ok(!alertFiles(rg).some(name => name.endsWith('.notifying')), 'and the claim is released');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M6, m1 to m8
+
+test('M6 min_consecutive above retention.max_runs is refused with exceeds-max-runs; equal values and the defaults are accepted', () => {
+  const project = { name: 'a', cwd: process.execPath, node: process.execPath, runtime: process.execPath };
+  const problems = value => parseLauncherConfig(JSON.stringify({ schema_version: 1, distro: 'TestDistro', uid: 1000, projects: [project], ...value })).problems?.map(item => item.code + '@' + item.pointer) ?? [];
+  assert.deepEqual(problems({ min_consecutive: 11, retention: { days: 14, max_runs: 10 } }), ['exceeds-max-runs@/min_consecutive']);
+  assert.deepEqual(problems({ min_consecutive: 10, retention: { days: 14, max_runs: 10 } }), []);
+  assert.deepEqual(problems({}), []);
+});
+
+test('m4 a launcher.lock error without a file identity (an unreadable file) keeps one stable ledger key: exit 5 each run, one notice at 30 minutes, one since marker', async t => {
+  const rg = lockRig(t);
+  rg.deps.acquireLock = () => ({ held: false, report: { verdict: 'error', reason: 'fs-error', code: 'EACCES', holder_pid: null } });
+  const steps = await lockTimeline(rg, at(0, 60));
+  assert.ok(steps.every(step => step.exit === 5), 'exit codes ' + steps.map(step => step.exit));
+  assert.deepEqual(steps.filter(step => step.sent.length).map(step => [step.min, step.sent.length]), [[30, 1]]);
+  assert.equal(alertFiles(rg).filter(name => name.endsWith('.since')).length, 1, 'the key does not change from run to run: ' + alertFiles(rg));
+});
+
+test('m5 sync-launcher unlock: refuses a live owner and a wrong token, removes exactly the named unverifiable instance, refuses a directory and a missing lock', async t => {
+  const home = tempDir(t, 'kordrun-launcher-unlock-');
+  const root = join(home, 'state');
+  mkdirSync(root, { recursive: true });
+  const configFile = join(home, 'sync-launcher.json');
+  writeFileSync(configFile, JSON.stringify({ schema_version: 1, state_dir: root, projects: [{ name: 'a', cwd: home, node: process.execPath, runtime: join(home, 'runtime.mjs') }] }));
+  const lock = join(root, 'launcher.lock');
+  const unlock = async token => {
+    const out = [], err = [];
+    const code = await syncLauncherCommand(['unlock', '--token', token, '--config', configFile], { out: line => out.push(line), err: line => err.push(line), env: { ...process.env, LOCALAPPDATA: home, APPDATA: home, KORDRUN_REQUIRE_OVERRIDES: '1' } });
+    return { code, text: out.join('\n') + err.join('\n') };
+  };
+  const foreign = { ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND }), pid: 987654, token: 'foreign-token', machine: { platform: 'plan9', host_hash: 'f'.repeat(16), boot_id: null, pid_namespace: null } };
+  const live = { ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND }), token: 'live-token' };
+  writeFileSync(lock, JSON.stringify(live) + '\n');
+  const refusedLive = await unlock('live-token');
+  assert.notEqual(refusedLive.code, 0, 'a live owner is never unlocked: ' + refusedLive.text);
+  assert.equal(JSON.parse(readFileSync(lock, 'utf8')).token, 'live-token');
+  writeFileSync(lock, JSON.stringify(foreign) + '\n');
+  const wrong = await unlock('another-token');
+  assert.notEqual(wrong.code, 0, 'a token that does not name the instance removes nothing: ' + wrong.text);
+  assert.equal(JSON.parse(readFileSync(lock, 'utf8')).token, 'foreign-token');
+  const removed = await unlock('foreign-token');
+  assert.equal(removed.code, 0, 'the named unverifiable instance is removed: ' + removed.text);
+  assert.ok(!existsSync(lock));
+  const missing = await unlock('foreign-token');
+  assert.notEqual(missing.code, 0, 'nothing to remove');
+  mkdirSync(lock);
+  const directory = await unlock('anything');
+  assert.notEqual(directory.code, 0, 'a directory is never removed: ' + directory.text);
+  assert.equal(statSync(lock).isDirectory(), true);
+});
+
+test('m6 legacy tasks that sync status lists but the run did not attempt: pending 0 without a rejection is resolved, a rejection is unresolved, pending above 0 is waiting', () => {
+  const entry = (task, { pending = 0, rejected = null } = {}) => ({ ...legacyEntry(task, { pending }), rejected, last_success_at: null });
+  const legacy = (tasks, after = tasks) => classifyProject({ status_before: legacyStatus(tasks), status_after: legacyStatus(after), runs: [], status_error: null }, { legacy: true, nowMs: T0 });
+  const resolved = legacy([entry('work/audit/a'), entry('work/audit/b')]);
+  assert.equal(resolved.health, 'healthy', 'listed, nothing pending, no rejection: resolved');
+  const rejected = legacy([entry('work/audit/a'), entry('work/audit/b', { rejected: { batch_seq: 3, code: 'hash-mismatch' } })]);
+  assert.deepEqual([rejected.category, rejected.health], ['rejected', 'failed'], 'a recorded rejection is unresolved(rejected) even with nothing pending');
+  const waiting = legacy([entry('work/audit/a'), entry('work/audit/b', { pending: 3 })]);
+  assert.equal(waiting.health, 'neutral', 'pending above 0 and not attempted is waiting');
+});
+
+test('m7 a rise in journal_set_aside is shown in status as an attention item and has no effect on health', async t => {
+  const rg = sceneRig(t, { tasksAt: (project, min) => [{ ...tk(A1, 'synced'), journal_set_aside: min >= 10 ? 2 : 0 }] });
+  const before = await timeline(rg, at(0, 5));
+  let status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual(status.status.attention, [], 'no attention before the rise');
+  const after = await timeline(rg, at(10, 20));
+  status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual(status.status.attention, [{ project: 'alpha', kind: 'journal-set-aside', count: 2 }]);
+  assert.ok([...before, ...after].every(step => step.health === 'healthy' && step.sent.length === 0), 'attention only: no health effect and no notice');
+  assert.equal(after[0].latest.projects[0].journal_set_aside, 2, 'the count is part of the project entry');
+});
+
+test('m8 status picks the newest run log by modification time, not by name', async t => {
+  const rg = lockRig(t);
+  await rg.run(60 * MIN);
+  foreignLockText(rg);
+  await rg.run(-60 * MIN);
+  const logDir = join(rg.root, 'logs');
+  const names = readdirSync(logDir).sort();
+  assert.equal(names.length, 2);
+  // names[1] is the holder run stamped 60 minutes later; make it the older file. names[0] is the blocked run: the newest by mtime.
+  utimesSync(join(logDir, names[1]), new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  utimesSync(join(logDir, names[0]), new Date(), new Date());
+  const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: T0 + 61 * MIN });
+  assert.equal(status.status.launcher_lock?.verdict, 'unverifiable', 'the blocked run is the newest by mtime: ' + JSON.stringify(status.status.launcher_lock));
+  assert.equal(status.exitCode, 4);
+});
+
+// =====================================================================================================================
+// Follow-up F001, decision 003 (repair round 1 after the independent review): jitter slack and the cadence-aware cap (R1),
+// the stuck holder's .since (R2), a recovery next to a dropped project (R3), the first-sighting success and the rebuild (R4),
+// the unsafe lock token (R5) and log retention on overlap runs (K1). Numbers in the test names are decision 003's regressions.
+// =====================================================================================================================
+
+/** Runs the launcher at absolute offsets from T0 (in milliseconds); records exit code, toasts and the latest summary of each run. */
+async function runsAtMs(rg, offsetsMs) {
+  const steps = [];
+  for (const offset of offsetsMs) {
+    const before = rg.calls.notifies.length;
+    const result = await rg.run(T0 + offset - rg.clock.now);
+    steps.push({ offset, exit: result.exitCode, latest: result.latest, sent: rg.calls.notifies.slice(before) });
+  }
+  return steps;
+}
+const sec = (minutes, seconds = 0) => (minutes * 60 + seconds) * 1000;
+/** Start times (minutes and seconds after T0) of a five minute cadence that jitters by a few seconds, as real scheduled starts do. */
+const JITTER = [sec(0), sec(5, 3), sec(9, 58), sec(15, 1), sec(19, 57), sec(25, 2), sec(29, 59)];
+const noticeIndexes = steps => steps.flatMap((step, index) => (step.sent.length ? [index] : []));
+
+test('R1 (regression 1) jitter: a persistently failing project with start times 0:00, 5:03, 9:58, 15:01, 19:57, 25:02 and 29:59 gets its incident notice at the seventh run', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(B1, 'unreachable')] });
+  assert.equal(rg.config.interval_minutes, 5);
+  const steps = await runsAtMs(rg, JITTER);
+  assert.deepEqual(noticeIndexes(steps), [6], 'the notice comes at the seventh run (29:59), not at the eighth: ' + JSON.stringify(noticeIndexes(steps)));
+  assert.equal(kindOf(steps[6].sent[0].title), 'incident');
+  assert.equal(steps[6].latest.incident.status, 'open');
+});
+
+test('R1 (regression 2) cadence: holder runs of 6 minutes that start every 10 minutes (the scheduler skipped a trigger) send the notice at the run at minute 30, not at minute 60', async t => {
+  let rg;
+  const script = () => { rg.clock.now += 6 * MIN; rg.clock.mono += 6 * MIN; return { exitCode: 1, stdout: JSON.stringify(syncOut([tk(B1, 'unreachable')])) }; };
+  rg = rig(t, { script });
+  const steps = await runsAtMs(rg, [0, 10, 20, 30, 40, 50].map(minute => minute * MIN));
+  assert.deepEqual(steps.filter(step => step.sent.length).map(step => [step.offset / MIN, kindOf(step.sent[0].title)]), [[30, 'incident']], 'one notice, at minute 30 (observed time counts the skipped trigger)');
+  assert.equal(rg.read('state.json').last_run_duration_ms, 6 * MIN, 'the holder run records its own duration for the next run');
+});
+
+test('R1 (regression 3) a long gap is still capped: after a 2 hour gap the observed time grows by at most one interval plus the slack, for the incident and for the condition', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(B1, 'unreachable')] });
+  const S = Math.min(rg.config.interval_minutes * MIN / 2, 60000), I = rg.config.interval_minutes * MIN;
+  await runsAtMs(rg, [0, 5 * MIN, 10 * MIN]);
+  const key = 'alpha\t' + B1;
+  const before = { incident: rg.read('state.json').incident.observed_ms, condition: rg.read('state.json').conditions[key].observed_ms };
+  const [after] = await runsAtMs(rg, [130 * MIN]);
+  assert.equal(after.sent.length, 0, 'a 2 hour sleep does not open an incident by itself');
+  const state = rg.read('state.json');
+  for (const [what, was, now] of [['incident', before.incident, state.incident.observed_ms], ['condition', before.condition, state.conditions[key].observed_ms]]) {
+    assert.ok(now - was > 0, what + ': the run still counts');
+    assert.ok(now - was <= I + S, what + ': the gap counted ' + (now - was) / 1000 + ' s, at most ' + (I + S) / 1000 + ' s');
+  }
+});
+
+test('R1 (regression 4) reminders: the toast of the incident notice completes 3 s after the run started, and the run starting at T + 6 h - 2 s sends the reminder (none two minutes earlier)', async t => {
+  let rg;
+  rg = sceneRig(t, { tasksAt: () => [tk(B1, 'unreachable')], notify: () => { rg.clock.now += 3000; rg.clock.mono += 3000; return { ok: true, code: null }; } });
+  const first = await runsAtMs(rg, at(0, 30).map(minute => minute * MIN));
+  assert.deepEqual(first.filter(step => step.sent.length).map(step => step.offset / MIN), [30], 'the incident notice at minute 30');
+  const T = 30 * MIN;
+  assert.equal(rg.read('state.json').incident.notified_at, iso(T0 + T + 3000), 'notified_at is stamped when the toast completed');
+  const [early, due] = await runsAtMs(rg, [T + 6 * HOUR - 120000, T + 6 * HOUR - 2000]);
+  assert.equal(early.sent.length, 0, 'two minutes before the period is up: nothing');
+  assert.deepEqual(due.sent.map(item => kindOf(item.title)), ['reminder'], 'the reminder is due at T + 6 h - 2 s (the slack covers the toast time and the start jitter)');
+});
+
+test('R1 (regression 5) pre-lock: the same jitter on a blocked launcher.lock sends the pre-lock notice at the seventh run', async t => {
+  const rg = lockRig(t);
+  foreignLockText(rg);
+  const steps = await runsAtMs(rg, JITTER);
+  assert.ok(steps.every(step => step.exit === 5), 'exit codes ' + steps.map(step => step.exit));
+  assert.deepEqual(noticeIndexes(steps), [6], JSON.stringify(noticeIndexes(steps)));
+  assert.equal(steps[6].sent[0].title, 'Kordrun sync launcher needs attention');
+});
+
+test('R2 (regression 6) a live lock created at T0 and judged stuck from about T0 + 23 minutes gets its first notice by the run at T0 + 35 minutes, counted from the lock creation', async t => {
+  const rg = lockRig(t);
+  foreignLockText(rg, { ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND, deps: rg.lockDeps }), created_at: iso(T0), token: 'stuck-token' });
+  const steps = await lockTimeline(rg, at(0, 40));
+  assert.ok(steps.slice(0, 4).every(step => step.exit === 0 && step.latest.health === 'overlap'), 'young enough: harmless overlap up to minute 15');
+  assert.ok(steps.filter(step => step.min >= 25).every(step => step.exit === 5), 'exit codes ' + steps.map(step => step.exit));
+  const sent = steps.filter(step => step.sent.length);
+  assert.equal(sent.length, 1, 'one notice: ' + JSON.stringify(sent.map(step => step.min)));
+  assert.ok(sent[0].min >= 30 && sent[0].min <= 35, 'the first notice comes at minute ' + sent[0].min + ', not 30 minutes after the first stuck run');
+  assert.equal(sent[0].sent[0].title, 'Kordrun sync launcher needs attention');
+  const since = alertFiles(rg).find(name => name.endsWith('.since'));
+  assert.ok(since, 'a since marker exists: ' + alertFiles(rg));
+  assert.ok(Math.abs(Date.parse(readFileSync(join(rg.root, 'alerts', since), 'utf8').trim()) - T0) <= 2000, 'for a stuck holder, since is the lock creation time');
+});
+
+test('R3 (regression 7) a project removed from the configuration in the same run in which the last condition of another project resolves: the notified incident gets its one recovery notice', async t => {
+  const rg = sceneRig(t, { projects: ['alpha', 'beta'], tasksAt: (project, min) => [tk(project === 'alpha' ? A1 : B1, project === 'alpha' || min <= 30 ? 'unreachable' : 'synced')] });
+  const first = await timeline(rg, at(0, 30));
+  assert.deepEqual(sentOf(first), [[30, 'incident']]);
+  const reduced = { ...rg.config, projects: rg.config.projects.filter(item => item.name === 'beta') };
+  rg.clock.now = T0 + 35 * MIN; rg.clock.mono += 5 * MIN;
+  const before = rg.calls.notifies.length;
+  const result = await runLauncher({ config: reduced, deps: rg.deps });
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(rg.calls.notifies.slice(before).map(item => kindOf(item.title)), ['recovery'], 'the recovery of beta was observed in this run, so it is not silenced by dropping alpha');
+  assert.equal(result.latest.incident.status, 'ok');
+});
+
+test('R4 (regression 8) an upgraded state (no conditions) with an open notified incident: a task whose only progress is a first-sighting success does not complete the rebuild, so there is no recovery notice in that run', async t => {
+  const rg = sceneRig(t, { tasksAt: () => [tk(A1, 'synced'), tk('work/audit/x', 'busy', { success: iso(T0) })] });
+  mkdirSync(rg.root, { recursive: true });
+  const old = normalizeState(null);
+  old.incident = { status: 'open', since: iso(T0 - HOUR), consecutive_non_healthy: 12, incident_id: iso(T0 - HOUR), notified_at: iso(T0 - 30 * MIN), last_reminder_at: null };
+  old.last_run_at = iso(T0 - 5 * MIN);
+  delete old.conditions;
+  writeFileSync(join(rg.root, 'state.json'), JSON.stringify(old));
+  const [first] = await runsAtMs(rg, [0]);
+  assert.deepEqual(first.sent.map(item => kindOf(item.title)), [], 'one acknowledged upload within the last interval at the first sighting proves nothing about the task: no recovery');
+  assert.equal(first.latest.incident.status, 'open');
+});
+
+test('R5 (regression 9) a lock record with an unsafe or oversized token: the toast carries no unlock command and no token, is sent, and its .notified marker is written; a safe token still gets the unlock command', async t => {
+  for (const [label, token] of [['oversized', 'x'.repeat(3000)], ['unsafe characters', 'bad token; & calc.exe']]) {
+    const rg = lockRig(t);
+    foreignLockText(rg, { token });
+    const steps = await lockTimeline(rg, at(0, 35));
+    const sent = steps.flatMap(step => step.sent);
+    assert.equal(sent.length, 1, label + ': the notice is sent');
+    assert.ok(!sent[0].body.includes('unlock --token'), label + ': no unlock command');
+    assert.ok(!sent[0].body.includes(token.slice(0, 12)), label + ': no token text');
+    assert.ok(sent[0].body.includes('Sync launcher lock'), label + ': the generic guidance is given');
+    assert.ok(alertFiles(rg).some(name => name.endsWith('.notified')), label + ': the notice is recorded so that it is not retried: ' + alertFiles(rg));
+  }
+  const safe = lockRig(t);
+  foreignLockText(safe, { token: 'foreign-token' });
+  const sent = (await lockTimeline(safe, at(0, 35))).flatMap(step => step.sent);
+  assert.ok(sent[0].body.includes('kordrun sync-launcher unlock --token foreign-token'), 'a token that passes the sanitizer unchanged keeps the command');
+});
+
+test('K1 (regression 10) harmless overlap applies log retention: 16 overlap runs against a live holder keep at most max_runs logs, the holder log stays, and state.json is untouched', async t => {
+  const rg = lockRig(t);
+  const logDir = join(rg.root, 'logs');
+  mkdirSync(logDir, { recursive: true });
+  foreignLockText(rg, { ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND, deps: rg.lockDeps }), created_at: iso(T0), token: 'live-token' });
+  const holderLog = 'run-20261216T080000000Z-' + process.pid + '.jsonl';
+  writeFileSync(join(logDir, holderLog), '{"t":"start"}\n');
+  for (const stamp of ['20261216T081000000Z', '20261216T082000000Z', '20261216T083000000Z']) writeFileSync(join(logDir, 'run-' + stamp + '-1111.jsonl'), '{"t":"start"}\n');
+  const steps = await lockTimeline(rg, at(0, 15, 1));
+  assert.equal(steps.length, 16);
+  assert.ok(steps.every(step => step.exit === 0 && step.latest.health === 'overlap' && step.sent.length === 0), 'every run exits 0, is an overlap and sends nothing');
+  assert.ok(steps.every(step => step.logs <= 10), 'logs after each run: ' + steps.map(step => step.logs));
+  assert.ok(existsSync(join(logDir, holderLog)), 'the live holder log is kept although it is the oldest');
+  assert.ok(readdirSync(logDir).includes(steps[15].latest.run_id + '.jsonl'), 'and so is the run own log');
+  for (const name of ['state.json', 'sync-latest.json', 'history.jsonl']) assert.ok(!existsSync(join(rg.root, name)), name + ' is written by the lock holder only');
+  assert.deepEqual(alertFiles(rg), [], 'overlap leaves no ledger entry');
 });

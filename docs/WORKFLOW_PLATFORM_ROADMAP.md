@@ -297,6 +297,16 @@ Claude acceptance. Hosted CI results are reported in the pull request. Issue #26
 was reproduced is handled, but the cause of the CI failure is not established. See
 [AUDIT_BACKEND.md](AUDIT_BACKEND.md#service-startup-and-recovery).
 
+Follow-up F001 of that task: an independent review at commit 447b79e found three defects in the launcher monitor, and
+they are corrected. A resolved task or a healthy project no longer masks an unresolved one, restored connectivity alone is
+no longer recovery, and the incident opens at about the 30-minute mark on observed time, with a slack for start-time
+jitter and skipped triggers (false recovery and late incidents). A launcher lock that cannot be taken or is stuck now exits 5, notifies once after the threshold through an
+`alerts/` ledger and has a guarded `kordrun sync-launcher unlock --token` (it was silent overlap with exit 0). Blocked
+documents are counted apart from the uploadable backlog and make a task stalled (they were reported healthy). This is
+still fixture-tested only, and the launcher is not deployed. See
+[AUDIT_BACKEND.md](AUDIT_BACKEND.md#scheduled-sync-and-monitoring) and
+[Sync launcher lock](AUDIT_BACKEND.md#sync-launcher-lock).
+
 - [x] Linger and the restart drop-in applied in the maintainer's WSL deployment and checked in place (no restart performed).
 - [ ] Deploy the pinned sync launcher, health check and notifications after merge (not deployed).
 - [ ] `wsl --shutdown`, then the keepalive restarts WSL: API healthy, collector and timers active, no terminal.
@@ -305,9 +315,19 @@ was reproduced is handled, but the cause of the CI failure is not established. S
 - [ ] Incident and recovery notifications across a simulated outage (with a valid `maintenance.json`).
 
 Reboot resilience is not demonstrated until the unchecked items are done ([procedure](AUDIT_BACKEND.md#reboot-acceptance-procedure)).
-Residual risks and follow-ups: a stuck recovery guard or `launcher.lock` is cleared by hand, the lock logic exists in both
-`owner-lock.mjs` and `verify-coordination.mjs`, `process-runner.mjs` still uses the older process start-time conversion,
-and the WSL-side sync timer and the Task Scheduler operational log are not covered.
+Residual risks and follow-ups: `launcher.lock` now has `kordrun sync-launcher unlock --token`, but a stuck recovery guard
+(of a sync lock or of `launcher.lock`) and a directory in place of the lock file are still cleared by hand; there is no
+command to acknowledge a task removed on purpose (the way out is to remove the project from the launcher configuration for
+one run, which permanently loses that project's other conditions and task memory; a per-task acknowledge command, applied
+by the next holder run so that it stays the only writer of `state.json`, is a recorded follow-up and not delivered);
+`conhost.exe --headless` did not pass exit code 5 through in the one check made, so Task Scheduler's Last Run Result
+shows 0; the Task Scheduler stop of a holder at its 15-minute limit is expected but not verified, and a holder stopped
+that way records no observation, so if every holder run is stopped (for example several serial projects against a hung
+service), nothing notifies and only `status` shows it as stale; a `state.json` write failure stops notices; pre-lock blocks and sync failures that
+alternate just under the threshold never notify; an unwritable state folder gives no notification; a valid listing with no
+tasks reads as healthy; the lock
+logic exists in both `owner-lock.mjs` and `verify-coordination.mjs`; `process-runner.mjs` still uses the older process
+start-time conversion; and the WSL-side sync timer and the Task Scheduler operational log are not covered.
 
 ## Next week implementation pipeline
 
