@@ -18,7 +18,9 @@ const runtimeFiles = ['start-task.mjs', 'task-record.mjs', 'fingerprint.mjs', 'a
   // Structured output digest of verify run (issue #22 repair round 4).
   'output-diagnostics.mjs',
   // Central audit storage (config version 3): task-file root, central settings, shared hashes and the offline sync.
-  'task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs'];
+  'task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs',
+  // Crash-safe owner locks of the audit sync (bug 2026-12-16): imported by audit-sync.mjs.
+  'owner-lock.mjs'];
 // Loader assets, read through the loader's relative URLs; the artifact keeps the source layout.
 const assetFiles = ['tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json', 'docs/workflow-config/project-config.v2.schema.json',
   'docs/workflow-config/project-config.v3.schema.json'];

@@ -698,4 +698,29 @@ test('WSL: packaged init, status, stop, start, update, rollback and remove share
   assert.equal(readJson(world.settings).env?.OTEL_LOGS_EXPORTER, undefined);
 });
 
+// Task 2026-12-16-sync-resilience, AC20 (decision 003, C-6): `kordrun sync-launcher` is routed before the shared option parser;
+// help lists it and no other command or option changed.
+test('AC20: the help lists sync-launcher; sync-launcher parses its own options; other commands still refuse --config', { timeout: 120000 }, async () => {
+  const { main } = await import('../tools/cli/main.mjs');
+  const run = async (args, deps = {}) => {
+    const out = [], err = [];
+    const code = await main(args, { out: line => out.push(String(line)), err: line => err.push(String(line)), env: { ...process.env, KORDRUN_REQUIRE_OVERRIDES: '1' }, ...deps });
+    return { code, out: out.join('\n'), err: err.join('\n') };
+  };
+  const help = await run(['--help', '--json']);
+  assert.equal(help.code, 0, help.out + help.err);
+  const usage = JSON.parse(help.out).details.usage;
+  assert.ok(usage.some(line => /^\s+sync-launcher\b/.test(line)), 'the usage lists sync-launcher');
+  for (const command of ['version', 'verify', 'check', 'init', 'update', 'rollback', 'remove', 'recover', 'status | doctor', 'service', 'project', 'report', 'audit', 'mcp', 'telemetry', 'permissions']) {
+    assert.ok(usage.some(line => line.includes(command)), 'the usage still lists ' + command);
+  }
+  const missing = await run(['sync-launcher', 'status', '--config', join(process.cwd(), 'does-not-exist-sync-launcher.json'), '--json']);
+  assert.equal(missing.code, 3, 'a missing config is not-configured: ' + missing.out + missing.err);
+  assert.equal(JSON.parse(missing.out).configured, false);
+  const bad = await run(['sync-launcher', 'mystery', '--json']);
+  assert.equal(bad.code, 2, 'an unknown verb is a usage error');
+  const other = await run(['status', '--config', 'x.json', '--json']);
+  assert.equal(other.code, CLI_EXIT.USAGE, 'other commands do not accept --config: ' + other.out + other.err);
+});
+
 flush();

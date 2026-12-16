@@ -18,7 +18,9 @@
 // Weights are the measured Windows per-file sums of top-level test durations in seconds from hosted run 48299003164
 // (head 16fdc9a; docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping/follow-ups/F001/evidence/
 // 001-ci-baseline-timings.md). Two are estimates: tests/kordrun-repair.test.mjs (no matched titles in that log) and
-// tests/verify-run-race.test.mjs (new); the six routing test files of task 2026-12-09-project-skills-agents-testing are estimates too (never run on CI yet). Tests inside one file run sequentially, so a shard's wall time is at least its
+// tests/verify-run-race.test.mjs (new); the six routing test files of task 2026-12-09-project-skills-agents-testing are estimates too (never run on CI yet). The weights of tests/audit-sync.test.mjs, tests/owner-lock.test.mjs
+// and tests/sync-launcher.test.mjs (task 2026-12-16-sync-resilience) are local Windows measurements scaled by 0.68, the ratio
+// of the same main tests on hosted shard 1 of PR #25, pending a hosted measurement. Tests inside one file run sequentially, so a shard's wall time is at least its
 // longest file; node --test runs about three files at a time on a 4-vCPU runner, so it is also about sum / 3.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
@@ -42,10 +44,9 @@ export const SHARDS = Object.freeze([
     ['tests/collector-version.test.mjs', 2.4], ['tests/collector-upgrade.test.mjs', 32.2], ['tests/kordrun-repair.test.mjs', 120, 'estimated'],
     ['tests/kordrun-stall.test.mjs', 12.3], ['tests/progress-classifier.test.mjs', 0.1], ['tests/progress-runtime.test.mjs', 57.2],
     ['tests/route-record.test.mjs', 48.8], ['tests/routing-skills.test.mjs', 79.6], ['tests/routing-agents.test.mjs', 155.2],
-    ['tests/audit-sync.test.mjs', 60, 'estimated'], ['tests/audit-optout.test.mjs', 90, 'estimated'], ['tests/audit-config.test.mjs', 5, 'estimated'],
+    ['tests/audit-sync.test.mjs', 476, 'estimated'], ['tests/audit-config.test.mjs', 5, 'estimated'],
     ['tests/audit-invariants.test.mjs', 20, 'estimated'], ['tests/audit-service-unit.test.mjs', 5, 'estimated'], ['tests/audit-review.test.mjs', 3, 'estimated'],
     ['tests/repair-rounds.test.mjs', 30, 'estimated'], ['tests/review-coverage.test.mjs', 20, 'estimated'],
-    ['tests/verify-diagnostics.test.mjs', 150, 'estimated'],
   ] },
   { id: 2, validate: false, packaging: false, files: [
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],
@@ -56,7 +57,8 @@ export const SHARDS = Object.freeze([
     ['tests/device-scope.test.mjs', 28.3], ['tests/verify-run-race.test.mjs', 30, 'estimated'], ['tests/bookkeeping-replay.test.mjs', 128.8],
     ['tests/config-specialists.test.mjs', 0.5], ['tests/test-writer-routing.test.mjs', 53.7],
     ['tests/audit-e2e-feature.test.mjs', 420, 'estimated'], ['tests/verify-focused.test.mjs', 60, 'estimated'],
-    ['tests/resource-lock-race.test.mjs', 20, 'estimated'],
+    ['tests/resource-lock-race.test.mjs', 20, 'estimated'], ['tests/owner-lock.test.mjs', 4, 'estimated'],
+    ['tests/verify-diagnostics.test.mjs', 150, 'estimated'],
   ] },
   { id: 3, validate: false, packaging: false, files: [
     ['tools/workflow/workflow.test.mjs', 54], ['tests/ci-readiness.test.mjs', 141.8], ['tests/profile-record.test.mjs', 278.1],
@@ -66,6 +68,7 @@ export const SHARDS = Object.freeze([
     ['tests/ci-wait.test.mjs', 110.5], ['tests/routing-record.test.mjs', 229.6],
     ['tests/audit-service.test.mjs', 240, 'estimated'], ['tests/audit-schema.test.mjs', 90, 'estimated'],
     ['tests/verify-coordination-race.test.mjs', 150, 'estimated'], ['tests/verify-coordination-sync.test.mjs', 60, 'estimated'],
+    ['tests/sync-launcher.test.mjs', 3.4, 'estimated'],
   ] },
   // The lightest critical path (longest file 210.5 s): it also runs the validator and both packaging steps.
   { id: 4, validate: true, packaging: true, files: [
@@ -75,6 +78,7 @@ export const SHARDS = Object.freeze([
     ['tests/kordrun-guard.test.mjs', 28.8], ['tests/permission-profile.test.mjs', 1.7], ['tests/verification-route.test.mjs', 98.1],
     ['tests/batch-record.test.mjs', 44.7], ['tests/verify-run.test.mjs', 210.5], ['tests/routing-replay.test.mjs', 58.6],
     ['tests/audit-e2e-bug.test.mjs', 300, 'estimated'], ['tests/verify-coordination.test.mjs', 120, 'estimated'], ['tests/probe-stall.test.mjs', 60, 'estimated'],
+    ['tests/audit-optout.test.mjs', 90, 'estimated'],
   ] },
 ].map(shard => Object.freeze({ ...shard, files: Object.freeze(shard.files.map(item => Object.freeze(item))) })));
 

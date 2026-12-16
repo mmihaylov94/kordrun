@@ -39,7 +39,7 @@ test('private archive installs offline without activating hooks or including aud
     'tests/config-fixtures.mjs', 'tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs']) assert.ok(files.includes(required), required);
   // Central audit backend: the private service package and its dependency never ship in the root tarball; the dependency-free
   // runtime modules do.
-  for (const required of ['tools/workflow/audit-hash.mjs', 'tools/workflow/audit-central-config.mjs', 'tools/workflow/task-files.mjs', 'tools/workflow/audit-sync.mjs',
+  for (const required of ['tools/workflow/audit-hash.mjs', 'tools/workflow/audit-central-config.mjs', 'tools/workflow/task-files.mjs', 'tools/workflow/audit-sync.mjs', 'tools/workflow/owner-lock.mjs',
     'tests/pg-harness.mjs', 'tests/audit-service-unit.test.mjs', 'tests/audit-invariants.test.mjs']) assert.ok(files.includes(required), required);
   assert.deepEqual(files.filter(name => name === 'service' || name.startsWith('service/')), [], 'the root tarball has no service/ path');
   for (const name of files) {

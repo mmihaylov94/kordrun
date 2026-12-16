@@ -286,6 +286,29 @@ LAN connectivity and production migration remain unverified. Hosted access is ou
 
 Task `2026-12-14-verification-coordination` adds, to `runtime verify run`, a request key with joining of identical requests, `--wait-minutes` queueing, a writer-dispatch gate, per-worktree `exclusive_group` locks, early stop on changed content and `--rerun --reason` accounting. It adds `runtime verify focused` and `runtime verify stats`, the `repair-round` audit event with a per-finding-set budget across scopes, and dispatch `review_areas` with result `review_coverage` that block `ready` while outstanding. This is not a numbered step. It is fixture-tested only, with no live Dayflow or Claude acceptance. The group lock is per worktree, not machine-wide. Hosted CI results are reported in the pull request. See [WORKFLOW.md](../plugin/docs/WORKFLOW.md) and [AUDIT.md](../plugin/docs/AUDIT.md).
 
+## Sync resilience (bug 2026-12-16, Refs #26)
+
+Task `2026-12-16-sync-resilience` makes the central audit sync recover from crashes and reboots: owner locks with a
+proven-dead rule instead of an age takeover (`tools/workflow/owner-lock.mjs`), per-run deadlines (`runtime sync
+--deadline-seconds`), failure categories and lock reports, `runtime sync unlock`, a restart drop-in for the API's user
+unit, and `kordrun sync-launcher` (health probe, read-only WSL diagnosis, one non-root unit start, incident
+notifications). This is not a numbered step. The repository changes are fixture-tested only, with no live Dayflow or
+Claude acceptance. Hosted CI results are reported in the pull request. Issue #26 is referenced only: the mechanism that
+was reproduced is handled, but the cause of the CI failure is not established. See
+[AUDIT_BACKEND.md](AUDIT_BACKEND.md#service-startup-and-recovery).
+
+- [x] Linger and the restart drop-in applied in the maintainer's WSL deployment and checked in place (no restart performed).
+- [ ] Deploy the pinned sync launcher, health check and notifications after merge (not deployed).
+- [ ] `wsl --shutdown`, then the keepalive restarts WSL: API healthy, collector and timers active, no terminal.
+- [ ] Windows restart and logon without a terminal: API healthy, first launcher run healthy, pending reaches 0.
+- [ ] Restart during a sync: leftover lock recovered, no duplicate revision, `sync verify` complete.
+- [ ] Incident and recovery notifications across a simulated outage (with a valid `maintenance.json`).
+
+Reboot resilience is not demonstrated until the unchecked items are done ([procedure](AUDIT_BACKEND.md#reboot-acceptance-procedure)).
+Residual risks and follow-ups: a stuck recovery guard or `launcher.lock` is cleared by hand, the lock logic exists in both
+`owner-lock.mjs` and `verify-coordination.mjs`, `process-runner.mjs` still uses the older process start-time conversion,
+and the WSL-side sync timer and the Task Scheduler operational log are not covered.
+
 ## Next week implementation pipeline
 
 - **Vector search.** Add semantic retrieval over the existing PostgreSQL document revisions. Preserve exact and structured search, provenance, immutable source evidence and project-scoped access. Keep indexing and embeddings retryable and outside the ingest transaction.

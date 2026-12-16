@@ -65,6 +65,7 @@ const USAGE = [
   '  report <task-dir>                         audit report of a task in the current repository',
   '  audit <operation> --project ID            read central evidence as JSON (audit --help)',
   '  mcp serve --project ID                     read-only local audit tools on stdio',
+  '  sync-launcher run|status|task-xml|notify-test [--config F] [--json]   scheduled central audit sync and its monitoring',
   '  telemetry setup|revert|status [--settings F]',
   '  permissions preview [--remove] | apply --plan-hash H | status | remove [--plan-hash H]',
   '       [--settings F] [--config-home D] [--home D] [--json]   the owner-reviewed permission profile in the user-level Claude settings',
@@ -182,6 +183,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   if (argv[0] === 'audit' || argv[0] === 'mcp') {
     const { reviewCommand } = await import('./audit-review.mjs');
     return reviewCommand(argv, deps);
+  }
+  if (argv[0] === 'sync-launcher') {
+    // Decision 003 (C-6): routed before the shared option parser; the module parses --config and --json itself.
+    const { syncLauncherCommand } = await import('./sync-launcher-cli.mjs');
+    return syncLauncherCommand(argv.slice(1), deps);
   }
   const out = deps.out ?? (line => process.stdout.write(line + '\n'));
   const err = deps.err ?? (line => process.stderr.write(line + '\n'));
