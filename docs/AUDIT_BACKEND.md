@@ -237,8 +237,12 @@ Behavior to know:
   - **Journal lock:** writing an entry takes a short per-task owner lock, `sync/<task id>/journal.lock`. It is never
     taken over because of its age: only a lock whose owner is proven dead, or an invalid lock unchanged for 5 s, is
     recovered ([Lock ownership](#lock-ownership-and-stale-lock-recovery)). A wait for a live owner gives up after about
-    5 s (plus up to 5 s while another process is recovering the lock) and the write is skipped. Writes by the runtime
-    never run the slow process-table lookup (row 8 there): such an owner is reported `unverified` at once. A sync scan
+    5 s (plus up to 5 s while another process is recovering the lock) and the write is skipped. A process waits for a
+    given live owner at most once: after that owner (the same lock file and token) has outlasted one whole wait, later
+    writes of the same process report it busy at once for as long as it holds the lock; a new owner is waited for
+    normally. Writes by the runtime never run the slow process-table lookup (row 8 there): the first time a process
+    meets such an owner it polls for release for the whole wait (about 5 s) and then reports `unverified`
+    (`lookup-deferred`); later writes of the same process report it at once while that owner holds the lock. A sync scan
     stops at the first busy lock and reports `journal_busy: true` with the lock report; if nothing else is left to send
     it reports `status: pending` with `reason: journal-busy` (category `journal-busy`). The next scan journals the file.
     Leftover `*.tmp` files in the journal folder are removed by the scan while it holds `journal.lock`, so a writer's
@@ -372,7 +376,9 @@ and its file identity stayed unchanged for 5 s. The first matching row wins; onl
   (a local time); when that local time is ambiguous (the daylight-saving fall-back hour) it takes the earliest candidate,
   which can only make a live owner read as live. Any other failure gives `unknown` (unverifiable), never a guess. It
   measured about 0.4 to 0.8 s. On macOS it reads `ps -o lstart=`. The runtime's own writes (hooks) never run the
-  lookup: such an owner is reported `unverified` (`lookup-deferred`) immediately. The rule is one-sided: a quickly
+  lookup: the first time a process meets such an owner it polls for release for the whole wait (about 5 s for the
+  journal lock) and then reports it `unverified` (`lookup-deferred`); later writes of the same process report it at
+  once while that owner holds the lock. The rule is one-sided: a quickly
   reused PID whose new process started within 5 s of the old owner reads as live, which costs availability until the
   process that reused the PID exits, never an unsafe takeover.
 - Locks written by older runtimes (schema 1) are judged by the one-sided rules above and are `unverifiable` where they
@@ -391,7 +397,10 @@ and its file identity stayed unchanged for 5 s. The first matching row wins; onl
   acknowledged outbox file open) are retried for up to 5 s. The retry is reported as `retry: { code, attempts,
   waited_ms }` (inside `lock` for a lock, as `outbox_retry` for the outbox), also when it succeeded. If it still fails
   the result is busy with `lock-in-use`, or pending `outbox-unlink-failed`, and a later run recovers it.
-- Waits: `sync.lock` is tried once (a live owner gives `busy` at once). `journal.lock` waits up to about 5 s.
+- Waits: `sync.lock` is tried once (a live owner gives `busy` at once). `journal.lock` waits up to about 5 s, but a process
+  waits for a given live owner (same lock file and token) at most once: after that owner has outlasted one whole wait,
+  later calls of the same process return busy at once. Each call still re-judges the owner, so a lock whose owner ended
+  is recovered as usual.
 - **Machine identity** is a hash of the host name, so host names must be unique among the OS instances that share a
   store. WSL's host name defaults to the Windows one, so the host does not tell them apart: a lock left by Windows or by
   WSL is `unverifiable` from the other because the platform differs.

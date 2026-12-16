@@ -26,7 +26,8 @@
 // Rows 1 to 7 are cheap and decided at once. Row 8 is deferred: with waitMs > 0 the lock is first polled for release; then the
 // lookup runs once (expensive: true) or the call reports `unverified` (expensive: false). Expensive live and unverifiable
 // verdicts are cached by token for the process lifetime; dead is never cached. On linux row 7 reads /proc/<pid>/stat through
-// deps.processStart, which is cheap there.
+// deps.processStart, which is cheap there. A holder instance (file and token) judged live or deferred that has outlasted a
+// whole waitMs poll is not polled again by this process: later calls report it busy at once (still re-judged each call).
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { closeSync, fstatSync, linkSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
@@ -568,6 +569,7 @@ export function acquireOwnerLock({ file, label, kind, waitMs = 0, guardWaitMs = 
     const content = JSON.stringify(ownerRecord({ kind, token, deps: ctx })) + '\n';
     const guardText = JSON.stringify(ownerRecord({ kind: GUARD_KIND, token, deps: ctx })) + '\n';
     let last = null, guardUntil = null, retry = null, expensiveGuardTried = false, blockedDeferred = false, polling = false;
+    let liveKey = null, liveSince = 0; // the cheap-live holder instance last seen in this call and when it was first seen
     for (let round = 0; round < ROUND_LIMIT; round++) {
       const created = createExclusive(file, content, ctx, 'publish:' + name);
       if (created.status === 'created' || created.status === 'created-unlinked') {
@@ -584,7 +586,7 @@ export function acquireOwnerLock({ file, label, kind, waitMs = 0, guardWaitMs = 
       const state = readLock(file, kind);
       if (state.missing) continue;
       const elapsed = ctx.monotonic() - started;
-      let judged = null;
+      let judged = null, roundLive = false;
       polling = false;
       if (state.error) last = makeReport(label, errorFields(state.error));
       else if (state.invalid) {
@@ -597,6 +599,13 @@ export function acquireOwnerLock({ file, label, kind, waitMs = 0, guardWaitMs = 
         const holder = state.holder;
         const info = statInfo(file);
         let verdict = judgeCheap(holder, ctx), immediate = verdict.verdict === 'unverifiable';
+        if (verdict.verdict === 'live') {
+          const key = cacheKey(file, holder.token);
+          roundLive = true;
+          // A live instance first met in round 0 has held the lock since this call started; a later one, from now.
+          if (key !== liveKey) { liveKey = key; liveSince = round === 0 ? started : ctx.monotonic(); }
+          if (polledTokens.has(key)) immediate = true; // this instance already outlasted a whole poll: busy at once
+        } else liveKey = null;
         if (verdict.verdict === 'deferred') {
           const key = cacheKey(file, holder.token);
           const cached = verdictCache.get(key);
@@ -641,6 +650,7 @@ export function acquireOwnerLock({ file, label, kind, waitMs = 0, guardWaitMs = 
       if (now >= limit) {
         if (blockedDeferred && expensive && !expensiveGuardTried) continue; // one guard lookup before giving up
         if (polling) continue; // the poll for release is over: judge the holder once more (lookup or unverified)
+        if (roundLive && waitMs > 0 && now - liveSince >= waitMs) polledTokens.add(liveKey); // outlasted a whole poll
         return { held: false, report: last ?? makeReport(label, errorFields('busy')) };
       }
       ctx.pause(Math.max(1, Math.min(pollMs, limit - now)));

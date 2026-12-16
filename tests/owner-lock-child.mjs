@@ -26,7 +26,23 @@ export const realAlive = pid => {
 };
 export const hostHashOf = name => createHash('sha256').update('kordrun-host:' + name).digest('hex').slice(0, 16);
 
-/** Real process knowledge. processStart answers 'unknown' (the process table is not consulted), so any live owner is judged conservatively. */
+/**
+ * Field 22 (starttime, clock ticks since boot) of /proc/<pid>/stat as { ticks }, like production (owner-lock.mjs procStartTicks):
+ * null when the process does not exist (ENOENT or ESRCH), 'unknown' for anything else.
+ */
+export function linuxProcessStart(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  let content;
+  try { content = readFileSync('/proc/' + pid + '/stat', 'utf8'); } catch (error) { return error?.code === 'ENOENT' || error?.code === 'ESRCH' ? null : 'unknown'; }
+  const ticks = Number(content.slice(content.lastIndexOf(')') + 2).split(' ')[19]);
+  return Number.isSafeInteger(ticks) ? { ticks } : 'unknown';
+}
+
+/**
+ * Real process knowledge. On Linux processStart reads the start ticks of the pid from /proc (as production does), so a live
+ * holder is judged live by the cheap rule and waited for; on other platforms it answers 'unknown' (the process table is not
+ * consulted), so any live owner is judged conservatively.
+ */
 export function realDeps(over = {}) {
   const name = hostname();
   let bootId = null, pidNamespace = null, startTicks = null;
@@ -37,7 +53,7 @@ export function realDeps(over = {}) {
   return {
     platform: process.platform, hostname: name, hostHash: hostHashOf(name), bootId, pidNamespace,
     self: { pid: process.pid, startMs: Math.round(performance.timeOrigin), startTicks },
-    alive: realAlive, processStart: () => 'unknown', now: () => Date.now(), monotonic: () => performance.now(), pause: ms => waitSync(ms),
+    alive: realAlive, processStart: process.platform === 'linux' ? linuxProcessStart : () => 'unknown', now: () => Date.now(), monotonic: () => performance.now(), pause: ms => waitSync(ms),
     testExit: () => {}, testSignal: () => {}, ...over,
   };
 }

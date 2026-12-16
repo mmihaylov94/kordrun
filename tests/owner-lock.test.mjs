@@ -233,6 +233,140 @@ test('AC4: an expensive live or unverifiable verdict is cached by token for the 
   }
 });
 
+test('memo: a live holder instance that outlasted a whole poll in this process returns busy at once on later calls; a new token is polled normally (linux, cheap rule)', t => {
+  const machine = { platform: 'linux', boot_id: 'boot-1', pid_namespace: NS };
+  const W = 2000;
+  const planted = plant(t, record({ machine, owner_start_ticks: 555 }));
+  const d = makeDeps({ linux: true, alive: true, processStart: { ticks: 555 } });
+  const attempt = () => acquireOwnerLock({ file: planted.file, label: LABEL, kind: KIND, waitMs: W, deps: d.deps });
+  const waited = () => d.calls.pause.reduce((sum, ms) => sum + ms, 0);
+  const first = attempt();
+  assert.equal(first.held, false);
+  assert.equal(first.report.verdict, 'live', JSON.stringify(first.report));
+  assert.equal(first.report.reason, 'owner-alive');
+  assert.ok(waited() >= W && waited() < W + 500, 'the first call polled for about the whole waitMs: ' + waited() + ' ms');
+  assert.equal(readFileSync(planted.file, 'utf8'), planted.bytes, 'the live holder\'s lock is untouched');
+  const pausesAfterFirst = d.calls.pause.length, clockAfterFirst = d.clock.now;
+  const second = attempt();
+  assert.equal(second.held, false);
+  assert.deepEqual(second.report, first.report, 'the same live report');
+  assert.equal(d.calls.pause.length, pausesAfterFirst, 'the second call does not pause');
+  assert.equal(d.clock.now, clockAfterFirst, 'and the clock did not move');
+  assert.equal(readFileSync(planted.file, 'utf8'), planted.bytes);
+  assert.equal(attempt().held, false, 'every later call is the same');
+  assert.equal(d.calls.pause.length, pausesAfterFirst);
+  // The holder's token changes (the lock was released and taken again): a new instance, polled normally.
+  const next = record({ machine, owner_start_ticks: 555 });
+  writeFileSync(planted.file, JSON.stringify(next) + '\n');
+  const before = waited();
+  const third = attempt();
+  assert.equal(third.held, false);
+  assert.equal(third.report.verdict, 'live');
+  assert.equal(third.report.token, next.token, 'the report names the new holder');
+  assert.ok(waited() - before >= W && waited() - before < W + 500, 'the new token was polled for about the whole waitMs: ' + (waited() - before) + ' ms');
+  const pausesAfterThird = d.calls.pause.length;
+  assert.equal(attempt().held, false);
+  assert.equal(d.calls.pause.length, pausesAfterThird, 'and then it is remembered too');
+  // A call without a poll (waitMs 0) is never affected and never takes a live lock.
+  const direct = acquireOwnerLock({ file: planted.file, label: LABEL, kind: KIND, waitMs: 0, deps: d.deps });
+  assert.equal(direct.held, false);
+  assert.equal(direct.report.verdict, 'live');
+});
+
+test('memo, row 8 counterpart: an instance that outlasted a whole poll is not polled again, also on the observer path (expensive false): unverified at once, no lookup', t => {
+  const planted = plant(t, record());
+  const d = makeDeps({ alive: true, processStart: { ms: START } });
+  const attempt = () => acquireOwnerLock({ file: planted.file, label: LABEL, kind: KIND, waitMs: 1500, expensive: false, deps: d.deps });
+  const first = attempt();
+  assert.equal(first.held, false);
+  assert.equal(first.report.verdict, 'unverified');
+  assert.ok(d.calls.pause.reduce((sum, ms) => sum + ms, 0) >= 1500, 'the first call polled for the whole waitMs');
+  const pauses = d.calls.pause.length, clock = d.clock.now;
+  const second = attempt();
+  assert.deepEqual(second.report, first.report);
+  assert.equal(d.calls.pause.length, pauses, 'no second poll');
+  assert.equal(d.clock.now, clock);
+  assert.equal(d.calls.processStart.length, 0, 'no lookup on the observer path');
+  assert.equal(readFileSync(planted.file, 'utf8'), planted.bytes);
+});
+
+// The memo edge cases (decision 010): each test plants its own lock (new file, new tokens), so no memo of another test applies.
+const LINUX_MACHINE = { platform: 'linux', boot_id: 'boot-1', pid_namespace: NS };
+const pausedMs = d => d.calls.pause.reduce((sum, ms) => sum + ms, 0);
+
+test('memo edge: a holder whose token changes during one call is not memoized by that call: the report names the new token, and a later call still polls', t => {
+  const W = 2000;
+  const planted = plant(t, record({ machine: LINUX_MACHINE, owner_start_ticks: 555 }));
+  const second = record({ machine: LINUX_MACHINE, owner_start_ticks: 555 });
+  // The lock is rewritten with a new token after 20 pauses of 50 ms (1000 ms into the first call, half of waitMs).
+  const d = makeDeps({ linux: true, alive: true, processStart: { ticks: 555 }, onPause: count => { if (count === 20) writeFileSync(planted.file, JSON.stringify(second) + '\n'); } });
+  const attempt = () => acquireOwnerLock({ file: planted.file, label: LABEL, kind: KIND, waitMs: W, deps: d.deps });
+  const first = attempt();
+  assert.equal(first.held, false);
+  assert.equal(first.report.verdict, 'live', JSON.stringify(first.report));
+  assert.equal(first.report.token, second.token, 'the report names the holder seen last');
+  assert.ok(pausedMs(d) >= W && pausedMs(d) < W + 500, 'the first call polled for the whole waitMs: ' + pausedMs(d) + ' ms');
+  // Neither instance was seen for a whole waitMs in that call (the new one for only half of it): nothing is remembered.
+  const before = pausedMs(d);
+  const later = attempt();
+  assert.equal(later.held, false);
+  assert.equal(later.report.token, second.token);
+  assert.ok(pausedMs(d) - before >= W && pausedMs(d) - before < W + 500, 'a later call polls again for the whole waitMs: ' + (pausedMs(d) - before) + ' ms');
+  // That later call saw the new instance for the whole wait: now it is remembered.
+  const remembered = pausedMs(d);
+  assert.equal(attempt().held, false);
+  assert.equal(pausedMs(d), remembered, 'after a whole wait on one instance, later calls return at once');
+  // The first instance was never remembered: when it is the holder again it is polled.
+  writeFileSync(planted.file, planted.bytes);
+  const beforeFirst = pausedMs(d);
+  const again = attempt();
+  assert.equal(again.report.token, planted.token);
+  assert.ok(pausedMs(d) - beforeFirst >= W, 'the instance that was replaced mid-call was not remembered: ' + (pausedMs(d) - beforeFirst) + ' ms');
+});
+
+test('memo edge: a waitMs 0 call never records a memo: a live holder first met only by waitMs 0 calls is still polled for the whole waitMs by the next call that waits', t => {
+  const W = 2000;
+  const planted = plant(t, record({ machine: LINUX_MACHINE, owner_start_ticks: 555 }));
+  const d = makeDeps({ linux: true, alive: true, processStart: { ticks: 555 } });
+  const attempt = waitMs => acquireOwnerLock({ file: planted.file, label: LABEL, kind: KIND, waitMs, deps: d.deps });
+  for (let call = 0; call < 3; call++) {
+    const quick = attempt(0);
+    assert.equal(quick.held, false);
+    assert.equal(quick.report.verdict, 'live');
+  }
+  assert.equal(d.calls.pause.length, 0, 'waitMs 0 never pauses');
+  const waited = attempt(W);
+  assert.equal(waited.held, false);
+  assert.equal(waited.report.verdict, 'live');
+  assert.ok(pausedMs(d) >= W && pausedMs(d) < W + 500, 'the first call that waits polls for the whole waitMs: ' + pausedMs(d) + ' ms');
+  const pauses = d.calls.pause.length;
+  assert.equal(attempt(W).held, false);
+  assert.equal(d.calls.pause.length, pauses, 'and only now is the instance remembered');
+  assert.equal(readFileSync(planted.file, 'utf8'), planted.bytes);
+});
+
+test('memo edge: a memoized holder whose owner has ended is recovered by the next call (the memo never blocks a lock of a dead owner)', t => {
+  const W = 1500;
+  const planted = plant(t, record({ machine: LINUX_MACHINE, owner_start_ticks: 555 }));
+  let ownerAlive = true;
+  const d = makeDeps({ linux: true, alive: pid => (pid === 4321 ? ownerAlive : true), processStart: { ticks: 555 } });
+  const attempt = () => acquireOwnerLock({ file: planted.file, label: LABEL, kind: KIND, waitMs: W, deps: d.deps });
+  const first = attempt();
+  assert.equal(first.held, false);
+  assert.ok(pausedMs(d) >= W, 'the instance outlasted a whole wait');
+  const pauses = d.calls.pause.length;
+  assert.equal(attempt().held, false, 'remembered: busy at once');
+  assert.equal(d.calls.pause.length, pauses);
+  assert.equal(readFileSync(planted.file, 'utf8'), planted.bytes, 'the live holder\'s lock is untouched');
+  ownerAlive = false; // the owner ends
+  const taken = attempt();
+  assert.equal(taken.held, true, 'the lock of the ended owner is recovered: ' + JSON.stringify(taken.report));
+  assert.notEqual(tokenOnDisk(planted.file), planted.token, 'the old holder\'s lock is gone');
+  assert.equal(tokenOnDisk(planted.file), taken.token);
+  taken.release();
+  assert.ok(!existsSync(planted.file));
+});
+
 test('AC28 / m1: with expensive false the lookup is never made: after the poll the answer is unverified and the lock is untouched', t => {
   const run = acquire(t, record(), { alive: true, processStart: { ms: START + 99_999 } }, { waitMs: 500, expensive: false });
   assert.equal(run.calls.processStart.length, 0, 'no lookup on the observer path');
