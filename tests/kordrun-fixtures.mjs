@@ -26,6 +26,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { REPO, initRepository, isolatedGitEnv } from './config-fixtures.mjs';
+import { requestJson } from '../tools/cli/health-probe.mjs';
 
 export { REPO };
 export const FIXTURES_FILE = fileURLToPath(import.meta.url);
@@ -148,12 +149,17 @@ export async function freePort() {
   throw new Error('No free test port in ' + TEST_PORT_RANGE.first + '-' + TEST_PORT_RANGE.last + ' (claims in ' + PORT_CLAIM_DIR + ').');
 }
 
-/** The collector's /health or null. A stopped collector refuses the connection at once; the timeout only matters for a busy one (parallel suites on a loaded machine). */
+/**
+ * The collector's /health or null. A stopped collector refuses the connection at once; the timeout only matters for a
+ * busy one (parallel suites on a loaded machine). Built on the CLI's requestJson (tools/cli/health-probe.mjs): its
+ * timeout counts only responsive time, so a stall of this test process does not discard an answer that is already
+ * there, and requestJson opens a fresh connection each time (no agent, `connection: close`), so a pooled keep-alive
+ * socket that the collector closed while this process was stalled is never reused and reset (ECONNRESET), which
+ * would report a live collector as gone. A 2xx reply gives its body (null when not JSON); anything else gives null.
+ */
 export async function getHealth(port, { timeoutMs = 5000 } = {}) {
-  try {
-    const response = await fetch('http://127.0.0.1:' + port + '/health', { signal: AbortSignal.timeout(timeoutMs) });
-    return response.ok ? await response.json() : null;
-  } catch { return null; }
+  const result = await requestJson({ port, path: '/health', timeoutMs });
+  return result && result.status >= 200 && result.status < 300 ? result.body : null;
 }
 
 export async function postLogs(port, payload) {

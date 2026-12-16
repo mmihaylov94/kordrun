@@ -63,6 +63,9 @@ function runIn(env, applying, { patch = {}, shell = SHELL, prior = null, context
 const evidenceOf = (env, result) => readTaskJson(env.p, env.taskPath, result.out.evidence_path);
 const relOf = (env, result) => inTask(env.taskPath, result.out.evidence_path);
 const TOOLS = { tools: { node: '26.0.0' } };
+/** Issue #22: every configured call that reaches admission logs one request entry under evidence/requests/. */
+const isRequest = name => /(^|\/)evidence\/requests\//.test(name);
+const withoutRequests = files => Object.fromEntries(Object.entries(files).filter(([name]) => !isRequest(name)));
 
 // ---------------------------------------------------------------------------------------------------------------
 // D028 regression: shell resolution follows symbolic links (Ubuntu's /bin/sh -> dash, /usr/bin/pwsh -> the install directory)
@@ -192,7 +195,12 @@ test('verify run: a live admission holder makes another call wait a bounded time
   assert.deepEqual(calls, [], 'nothing ran');
   assert.equal(executions(p.root).length, 0);
   const filesAfter = p.taskFiles(taskPath);
-  assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(filesBefore).sort(), 'nothing was written or removed');
+  // Issue #22: the refusal is logged as one request entry (evidence/requests/); nothing else is written or removed.
+  const logged = Object.keys(filesAfter).filter(isRequest);
+  assert.equal(logged.length, 1, 'one request entry: ' + logged.join(', '));
+  const entry = JSON.parse(filesAfter[logged[0]].toString('utf8'));
+  assert.deepEqual([entry.request_type, entry.status, entry.code, entry.exit_code], ['run', 'refused', 'run-in-progress', 3]);
+  assert.deepEqual(Object.keys(filesAfter).filter(name => !logged.includes(name)).sort(), Object.keys(filesBefore).sort(), 'nothing else was written or removed');
   assert.ok(filesAfter[LOCK].equals(filesBefore[LOCK]), 'the live holder\'s lock is untouched');
 });
 
@@ -318,7 +326,8 @@ test('verify run: an unfinished run whose command status is unknown refuses with
   assert.deepEqual(calls, [[2147483000, false], [2147483001, true]], 'the runner and the command tree were both checked');
   assert.equal(executions(p.root).length, 0);
   const filesAfter = p.taskFiles(taskPath);
-  assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(filesBefore).sort(), 'nothing was written');
+  assert.equal(Object.keys(filesAfter).filter(isRequest).length, 1, 'the refusal is logged as one request entry');
+  assert.deepEqual(Object.keys(withoutRequests(filesAfter)).sort(), Object.keys(filesBefore).sort(), 'nothing else was written');
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -560,14 +569,14 @@ test('verify run: an interrupted run keeps its completed commands and a retry ex
   assert.equal(kept.length, 1, 'the completed command\'s result file is kept');
 
   // Repair M1: while the orphaned command of the cut-off run is still alive, a retry runs nothing and changes nothing.
-  const filesBefore = p.taskFiles(taskPath);
+  const filesBefore = withoutRequests(p.taskFiles(taskPath));
   const refused = runIn(env, MANY);
   assert.equal(refused.status, 3, refused.raw);
   assert.equal(refused.out.kind, 'kordrun-precondition');
   assert.equal(refused.out.code, 'run-in-progress');
   assert.deepEqual(executionIds(p.root), ids.slice(0, 2), 'the refused retry executed nothing');
-  const filesAfter = p.taskFiles(taskPath);
-  assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(filesBefore).sort(), 'the refused retry wrote no file');
+  const filesAfter = withoutRequests(p.taskFiles(taskPath));
+  assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(withoutRequests(filesBefore)).sort(), 'the refused retry wrote no file except its request entry');
   for (const [name, bytes] of Object.entries(filesBefore)) assert.ok(bytes.equals(filesAfter[name]), name + ' is unchanged');
   // Once the orphan has ended the retry resumes the same run.
   await held.finish();
@@ -591,10 +600,9 @@ test('verify run: a retry with other inputs leaves the partial run untouched, li
   await interrupt(env, MANY, ids[1]);
   const partial = Object.fromEntries(Object.entries(p.taskFiles(taskPath)).filter(([name]) => name.startsWith('evidence/')));
   assert.ok(Object.keys(partial).length > 0);
-  // Other decisions (a changed reason is enough: the decisions hash is part of the run identity).
-  const other = decisions(MANY);
-  other.rules[0].reason = 'a different reason for the same decision';
-  const retried = runIn(env, null, { decided: other });
+  // Other inputs: another execution context. (Issue #22: a changed reason alone is not another input. The request key ignores
+  // reason text, so a reworded retry of the same request resumes this run, joins or is already verified instead.)
+  const retried = runIn(env, MANY, { context: { tools: { node: '26.0.1' } } });
   assert.equal(retried.status, 0, retried.raw);
   assert.equal(retried.out.status, 'recorded', 'a new run, not a resumed one');
   assert.equal(retried.out.abandoned_runs.length, 1);
@@ -604,9 +612,7 @@ test('verify run: a retry with other inputs leaves the partial run untouched, li
   assert.notEqual(inTask(taskPath, retried.out.evidence_path).split('-')[0], Object.keys(partial)[0].split('-')[0], 'a new number was allocated');
 
   // Repair m5: abandoned_runs lists only the runs this call abandoned; the earlier one stays on disk and is not listed again.
-  const third = decisions(MANY);
-  third.rules[0].reason = 'yet another reason for the same decision';
-  const next = runIn(env, null, { decided: third });
+  const next = runIn(env, MANY, { context: { tools: { node: '26.0.2' } } });
   assert.equal(next.status, 0, next.raw);
   assert.equal(next.out.status, 'recorded');
   assert.deepEqual(next.out.abandoned_runs, [], 'the run abandoned by an earlier call is not relisted');
@@ -621,10 +627,9 @@ test('verify run: an abandoned run whose recorded PIDs belong to a live unrelate
   const { p, taskPath } = env;
   const ids = selectV2(p, taskPath, decisions(MANY)).out.run.map(item => item.command_id);
   await interrupt(env, MANY, ids[1]);
-  // A call with other inputs abandons the interrupted run and finishes a new one, which lists the old one as abandoned.
-  const other = decisions(MANY);
-  other.rules[0].reason = 'a different reason for the same decision';
-  const second = runIn(env, null, { decided: other });
+  // A call with other inputs (another execution context; issue #22: reason text alone is not another input) abandons the
+  // interrupted run and finishes a new one, which lists the old one as abandoned.
+  const second = runIn(env, MANY, { context: { tools: { node: '26.0.1' } } });
   assert.equal(second.status, 0, second.raw);
   assert.equal(second.out.abandoned_runs.length, 1);
   const stateFile = join(p.root, ...taskPath.split('/'), 'evidence', '001-run', 'state.json');
@@ -643,9 +648,7 @@ test('verify run: an abandoned run whose recorded PIDs belong to a live unrelate
   let calls = 0;
   for (const label of ['a third set of inputs', 'a fourth set of inputs']) {
     calls += 1;
-    const next = decisions(MANY);
-    next.rules[0].reason = label;
-    const run = runIn(env, null, { decided: next });
+    const run = runIn(env, MANY, { context: { tools: { node: '26.0.' + (calls + 1) + '1' } } });
     assert.equal(run.status, 0, label + ': ' + run.raw);
     assert.notEqual(run.out.code, 'run-in-progress', label);
     assert.equal(run.out.status, 'recorded', label);
@@ -685,22 +688,22 @@ test('verify run: SIGTERM to the runtime kills the command tree and exits 143 (r
 // ---------------------------------------------------------------------------------------------------------------
 // Criterion 19: already verified, failed, --rerun
 
-test('verify run: the same snapshot and inputs are already verified (zero executions); failed evidence needs --rerun (criterion 19)', t => {
+test('verify run: the same snapshot and inputs are already verified (zero executions); failed evidence needs --rerun --reason (criterion 19)', t => {
   const env = fixture(t);
   const { p, taskPath } = env;
   const first = runIn(env, MANY);
   assert.equal(first.status, 0, first.raw);
   const executed = executions(p.root).length;
-  const filesBefore = Object.keys(p.taskFiles(taskPath)).sort();
+  const filesBefore = Object.keys(withoutRequests(p.taskFiles(taskPath))).sort();
   const again = runIn(env, MANY);
   assert.equal(again.status, 0, again.raw);
   assert.equal(again.out.status, 'already-verified');
   assert.equal(again.out.evidence_path, first.out.evidence_path);
   assert.equal(again.out.evidence_sha256, first.out.evidence_sha256);
   assert.equal(executions(p.root).length, executed, 'no command ran again');
-  assert.deepEqual(Object.keys(p.taskFiles(taskPath)).sort(), filesBefore, 'and nothing new was written');
+  assert.deepEqual(Object.keys(withoutRequests(p.taskFiles(taskPath))).sort(), filesBefore, 'and nothing new was written except the request entry');
 
-  // Failed evidence for a snapshot: refused without --rerun, rerun on request. The last command fails so the order is unambiguous.
+  // Failed evidence for a snapshot: refused without --rerun, rerun on request (issue #22: --rerun needs --reason). The last command fails so the order is unambiguous.
   const failing = fixture(t, { slug: 'run-failed' });
   const ids = selectV2(failing.p, failing.taskPath, decisions(MANY)).out.run.map(item => item.command_id);
   const last = ids.at(-1);
@@ -715,7 +718,10 @@ test('verify run: the same snapshot and inputs are already verified (zero execut
   assert.match(refused.raw, /rerun/i);
   assert.equal(executions(failing.p.root).length, count, 'a refused rerun executes nothing');
   unlinkSync(join(failing.p.root, '.scratch/exec', 'fail-' + last));
-  const rerun = runIn(failing, MANY, { extra: ['--rerun'] });
+  const bare = runIn(failing, MANY, { extra: ['--rerun'] });
+  assert.equal(bare.status, 2, '--rerun without --reason is a usage error: ' + bare.raw);
+  assert.equal(executions(failing.p.root).length, count, 'a usage error executes nothing');
+  const rerun = runIn(failing, MANY, { extra: ['--rerun', '--reason', 'the failing check was fixed'] });
   assert.equal(rerun.status, 0, rerun.raw);
   assert.equal(rerun.out.status, 'recorded');
   assert.ok(executions(failing.p.root).length > count);
@@ -748,14 +754,15 @@ test('verify run: a command over its limit is killed with its whole process tree
   assert.equal(existsSync(join(p.root, '.scratch/exec/grandchild-assemble')), false, 'the process tree was killed');
 });
 
+// Criterion 20 only needs the requested limits (logged); shortening them to 1.5 s killed the ordinary fake checks under load, so the real delay is kept.
 test('verify run: commands without expected_minutes use --timeout-minutes (default 60) (criterion 20)', t => {
   const env = fixture(t);
-  const fg = installFakeGh(join(env.p.dir, 'fake'), { responses: {} }, { timerScale: true });
+  const fg = installFakeGh(join(env.p.dir, 'fake'), { responses: {} }, { timerScale: 'log' });
   const first = runIn(env, ['checks'], { run: fg.options(), extra: ['--timeout-minutes', '7'] });
   assert.equal(first.status, 0, first.raw);
   assert.ok(fg.timers().some(item => item.ms === 7 * 60000), 'the --timeout-minutes value armed the limit: ' + JSON.stringify(fg.timers()));
   const second = fixture(t, { slug: 'run-default' });
-  const other = installFakeGh(join(second.p.dir, 'fake'), { responses: {} }, { timerScale: true });
+  const other = installFakeGh(join(second.p.dir, 'fake'), { responses: {} }, { timerScale: 'log' });
   assert.equal(runIn(second, ['checks'], { run: other.options() }).status, 0);
   assert.ok(other.timers().some(item => item.ms === 60 * 60000), 'the default limit is 60 minutes: ' + JSON.stringify(other.timers()));
 });

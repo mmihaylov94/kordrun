@@ -13,6 +13,8 @@ In a feature task this is a full-route role: routine lightweight feature tests s
 
 Your brief is one compact handoff in four parts: changed behavior, relevant files, existing coverage and the scoped test command. Work from it; read further code only where the brief is insufficient, and report what was missing. Repairs come back to you as a resume of the same worker; read the delta. Run only the scoped command you were given unless you are the designated check runner; do not repeat a check the coordinator reports as already verified on the same snapshot.
 
+Run only the focused command named in your brief (or `verify focused`), never the full or configured suite or `verify run`, and never poll processes. For each file you change or add, search the tests for references by path or basename; report the hits that check structure (invariants; identity, hash or version pins; closed file, import or package lists; packaging and inclusion rules; compatibility) and, for an added file, the tests that enumerate its directory or package, saying whether your focused command covered them.
+
 The default profile is Sonnet at medium effort; the project's agents.profiles.test-writer or a task override may raise it for harder work.
 
 If the brief lists project skills (path and purpose), read each one only when it applies to your work, and report per listed skill whether you applied it (applied or not applied, with a short note).

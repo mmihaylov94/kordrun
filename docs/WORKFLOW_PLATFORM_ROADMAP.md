@@ -282,6 +282,10 @@ and local MCP access, independent of cross-machine resume and broader search. Mi
 and fresh-client retrieval are tested against disposable PostgreSQL. Real client enrollment,
 LAN connectivity and production migration remain unverified. Hosted access is outside this change.
 
+## Verification coordination and repair rounds (issue #22)
+
+Task `2026-12-14-verification-coordination` adds, to `runtime verify run`, a request key with joining of identical requests, `--wait-minutes` queueing, a writer-dispatch gate, per-worktree `exclusive_group` locks, early stop on changed content and `--rerun --reason` accounting. It adds `runtime verify focused` and `runtime verify stats`, the `repair-round` audit event with a per-finding-set budget across scopes, and dispatch `review_areas` with result `review_coverage` that block `ready` while outstanding. This is not a numbered step. It is fixture-tested only, with no live Dayflow or Claude acceptance. The group lock is per worktree, not machine-wide. Hosted CI results are reported in the pull request. See [WORKFLOW.md](../plugin/docs/WORKFLOW.md) and [AUDIT.md](../plugin/docs/AUDIT.md).
+
 ## Next week implementation pipeline
 
 - **Vector search.** Add semantic retrieval over the existing PostgreSQL document revisions. Preserve exact and structured search, provenance, immutable source evidence and project-scoped access. Keep indexing and embeddings retryable and outside the ingest transaction.

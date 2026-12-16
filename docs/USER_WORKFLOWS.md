@@ -248,7 +248,17 @@ directory with them. A linked install directory (symbolic link or junction) is n
 and the link stays. The warning `collector-dir-kept` is shown whenever the directory is left in place (unrelated
 entries remain, or it cannot be removed because it is a link or still in use); the collector is still reported removed. Then run `npm uninstall -g kordrun`.
 Health waits make one final probe after their deadline, and `status` retries a missed probe once, so a loaded
-machine is less likely to report a healthy collector as stopped.
+machine is less likely to report a healthy collector as stopped. The `kordrun` command's health probe timeouts count
+only time during which the CLI process was responsive, so a collector that holds its own port is no longer reported as
+a port conflict only because the CLI process itself stalled (heavy I/O, a suspended laptop or VM). If the collector
+also stalls, the probe can still time out. Limitations: the `/control/stop` request keeps the collector's 3-second
+wall-clock timeout whenever `kordrun` stops the collector (for example `update`, `rollback`, `remove`, `recover`
+or `service stop`). If that request is missed during a stall, the stop falls back, after its wait, to a verified stop
+of the collector's supervisor process; a process that cannot be verified is not stopped, and the stop is reported as
+failed. The standalone
+collector's own probes also keep wall-clock timeouts: its `status` and `main` commands when run directly
+(`node <install>/app/collector.mjs ...`) and its startup port check. Both stay until a future, deliberate collector
+release, because changing them changes the collector identity.
 
 **Exit codes.** 0 ok; 1 refused, nothing changed; 2 usage (including a flag the command does not accept); 3 not
 installed; 4 installed but the collector is not healthy, or `init` installed the plugin but the collector part
@@ -539,14 +549,14 @@ fixture-tested, and one live Dayflow pilot was run (task 2026-12-09-lightweight-
   exits 3 `task-locked` with nothing written. See [AUDIT.md](../plugin/docs/AUDIT.md), Batched recording.
 - **`verify run`** (version 2 configurations):
   `runtime verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>]
-  [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--rerun]` selects the commands like
+  [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--wait-minutes <n>] [--rerun --reason <text>]` selects the commands like
   `verify select`, executes only the `run` entries from the committed configuration one after another
   (per-command limit `expected_minutes` x3, otherwise `--timeout-minutes`, default 60), saves scrubbed output
   tails (the last 64 KiB per stream) with hashes of the raw output, writes schema 3 evidence and checks it.
   Its `status` is `recorded`, `resumed` (after an interruption only the remaining commands run),
   `already-verified` (unchanged passed evidence; nothing runs) or `changed-during-run` (files changed during
   the run; never passes). Exit 3 `failed-evidence-exists` refuses to repeat failed evidence for the same
-  inputs without `--rerun`; exit 3 `shell-unavailable` means the declared shell (pwsh or powershell.exe;
+  inputs without `--rerun --reason <text>`; exit 3 `shell-unavailable` means the declared shell (pwsh or powershell.exe;
   /bin/sh or Git Bash) is missing and nothing ran; exit 3 `run-in-progress` means another call still owns
   the task's run (its runner or command is alive, including while it publishes its evidence) or is being admitted
   (nothing ran; retry after it ends); exit 3 `run-status-unknown` (Windows) means
@@ -793,6 +803,12 @@ Route records, batched records (their `batch` envelope field) and schema 3 verif
 need a runtime whose `runtime help` lists `verify run` and `ci wait`. Once a task holds any of them, an older runtime
 cannot read the whole task: resume, render, report and the token export refuse it. Install the newer plugin on every
 machine before using these on a task; there is no rollback for such a task either.
+
+The `repair-round` event, dispatch `repair_round` and `review_areas` fields, result `review_coverage` and the
+stricter `verify run --rerun --reason` (verification coordination, issue #22) need a runtime whose `runtime help`
+lists `verify focused`. One such record makes an older runtime fail verification for the whole task, and an older
+runtime's `--rerun` without `--reason` is not refused. Install the newer plugin on every machine first; there is
+no rollback for such a task.
 
 Dispatch `agent` and `skills` fields and result `reported_application` (project skills and specialist agents)
 need a runtime whose `runtime help` lists `routing`. One record with any of them makes an older runtime fail

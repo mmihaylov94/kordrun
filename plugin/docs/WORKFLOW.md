@@ -330,7 +330,7 @@ unchanged and a `device` section when device acceptance applies; `verify check` 
 
 For a version 2 configuration, prefer one call: `runtime verify run <task-dir> --decisions <file> --shell
 powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>]
-[--rerun]`. It computes the same selection, route and run lines as `verify select` and executes only the `run`
+[--wait-minutes <n>] [--rerun --reason <text>]`. It computes the same selection, route and run lines as `verify select` and executes only the `run`
 entries, one after another through the declared shell (stdin closed; never reused or covered commands). Each
 command's limit is its configured `expected_minutes` x3, otherwise `--timeout-minutes` (default 60, at most
 1440); a timed-out command's process tree is killed and it fails with `timed_out: true`. It writes
@@ -343,7 +343,28 @@ a live pilot must show how often). Scrubbing also replaces the user name as a wh
 runners every word `runner` becomes `<user>`) and redacts the value (6 or more characters) of any environment
 variable whose name contains KEY, TOKEN, SECRET or PASSWORD wherever it appears; both are fail-safe but can make
 output harder to read. Evidence records the shell only by label (`pwsh`, `powershell.exe`,
-`bash.exe` or `sh` for the Linux `/bin/sh`, which is resolved through symbolic links).
+`bash.exe` or `sh` for the Linux `/bin/sh`, which is resolved through symbolic links). Independently of the tail and
+its withholding, each command's output is streamed through a structured digest
+(`tools/workflow/output-diagnostics.mjs`): every line is scrubbed, and only validated facts are kept in the
+per-command result's `diagnostics` field, `{schema: 1, formats, counts: {tests, passed, failed, cancelled, skipped,
+todo} | null, duration_ms, summaries, summaries_truncated, failures: [{format, category, location, frame}] (at most
+50), failures_truncated, lines_skipped}`. Counts and the duration are summed over complete summary blocks (a node `ℹ`
+or TAP `#` summary line counts only at the start of a line, so indented copies inside failure details are ignored); at
+most 1000 blocks are kept per command, the sums cover the kept blocks only, and `summaries_truncated` reports the
+rest. `counts` is null when no complete summary block was seen. `results[].counts` in the evidence copies `counts`
+(null without a digest, for example a command resumed from an older run). The printed `commands[]` entries carry
+`diagnostics` (`counts`, `duration_ms`, `failures`) for the commands this call executed; it is null for joined, reused
+and already-verified results, whose digests stay in the per-command entries of the run that executed them. `category`
+is one of `assertion`, `timeout`, `cancelled`, `uncaught-exception`, `unhandled-rejection`, `hook`, `subtests`,
+`error` and `unknown`. `location` and `frame` (the first stack frame inside the repository) are `{file, line, column}`
+only when the path is repository-relative (after removing a leading `<repo>`), matches a plain path pattern without
+`..` and is at most 200 characters, is a regular file inside the repository, and fails no leak check; otherwise null.
+Test titles, messages, stack text, actual and expected values, absolute paths, environment values and any other free
+text are never stored, so a withheld stream still yields counts and failure locations. Built-in extractors:
+`node-test` (spec reporter), `tap`, `pytest` (failing files only, no line) and `junit-summary` (Maven Surefire and
+Gradle totals, counts only); another build system is supported by adding an extractor to `DEFAULT_EXTRACTORS`; the
+extractor contract (state, `blocks`, `failures` with `frames`, and the optional `extra` counters) is documented in the
+header of `tools/workflow/output-diagnostics.mjs`. The digest is advisory: it never decides a verdict or an exit code.
 
 Its JSON (`kordrun-verification-run`) has `configured`, `status`, `evidence_path`, `evidence_sha256`, `check`
 (`status`, `verdict`, `device_status`, `route_summary`, `pending`), `commands` (`command_id`, `action`,
@@ -356,10 +377,10 @@ passed evidence for the same snapshot and inputs, nothing runs, also with `--rer
 (content changed while it ran: `evidence/NNN-after-content.json` is written, the evidence never passes, exit 1).
 Exit 0 means current and passed (as `verify check`), 1 not passed, 2 invalid input (version 1 is `usage.v2-only`
 and keeps `verify select` and `verify check`), 3 a precondition: `config-changed-unresolved` (run `resume`),
-`failed-evidence-exists` (failed evidence for the same snapshot and inputs; fix the cause or pass `--rerun`) or
+`failed-evidence-exists` (failed evidence for the same snapshot and inputs; fix the cause or pass `--rerun --reason <text>`) or
 `shell-unavailable` (pwsh or powershell.exe; /bin/sh or Git Bash outside System32; nothing ran) or
 `run-in-progress` (`state.json` of an unfinished run records an owner or a child process that is still alive,
-including an owner that is publishing its evidence, or another call holds the admission lock; nothing ran; retry
+including an owner that is publishing its evidence, or another call or a writer dispatch record holds the admission lock; nothing ran; retry
 after it ends) or `run-status-unknown` (Windows only: the process listing needed to tell whether that
 command is still running failed, so it is not provably stopped; details `run_dir`, `command_id`, `runner_alive`,
 `command_status: "unknown"`; nothing ran). The listing is Windows PowerShell's `Get-CimInstance Win32_Process`;
@@ -383,7 +404,10 @@ exclusively created `evidence/verify-run.lock.break`; under it the lock is read 
 when it is still the lock judged stale (same token), and acquisition is then retried by exclusive creation. A break
 file left by an ended recoverer is removed by the same rule (30 s age limit). Known limit: two calls that judge the
 same leftover break file stale at the same moment can both proceed; that needs a recoverer that died inside its few
-file operations plus concurrent calls. Shell lookup searches only absolute
+file operations plus concurrent calls. As a defensive check against that limit, verify run confirms the lock is still
+its own before its claim, and the runtime recorder, which takes the same lock for a writer dispatch, confirms it
+immediately before writing the records; otherwise the recorder refuses with `verify-run-admission:` and writes
+nothing. Shell lookup searches only absolute
 PATH entries, and on Windows skips a bash.exe in System32 or WindowsApps also when it is reached through a link or
 junction from another PATH directory. When the runtime receives SIGINT, SIGTERM or SIGHUP, or exits, it kills the running
 command's process tree; a hard kill (SIGKILL, or closing the console on Windows) bypasses that and can leave the
@@ -408,6 +432,71 @@ Approval boundary: `verify run` is one coordinator tool call. The commands it ex
 not checked one by one against Claude permission rules; the boundary is that call plus the committed version
 2 argv. A broad allow rule for `node` or `plugin-runtime.mjs` therefore lets `verify run` run without a fresh
 prompt. Kordrun adds no such permission rule.
+
+Coordination (issue #22; fixture-tested only; no live Dayflow or Claude acceptance). Only the coordinator calls
+`verify run`; workers run the focused command named in their brief or `verify focused`.
+- Focused set by impact as well as behavior: for each changed or added file, search the test tree for
+  references by path or basename and include the referencing tests that check structure (invariants;
+  identity, hash or version pins; closed file, import or package lists; packaging and inclusion rules;
+  compatibility). For an added file, also include the tests that enumerate its directory or package. Writers
+  report these impact hits with their results, reviewers check that the focused set covers them, and the
+  coordinator confirms the set before authorizing broad verification. This adds no full-suite run.
+- Request key: a hash of the decisions (reason and rationale text ignored), fingerprint, configuration, shell
+  label, platform, prior, context, annotations and command argv (so `--arg` changes it). `--timeout-minutes` is
+  excluded, so a joiner inherits the owner's outcome. `already-verified` compares keys.
+- `--wait-minutes <n>` (0 to 1440, default 0). A call with the same key as the active run joins it and returns
+  `status: "joined"` with the owner's evidence and exit code (a join file under `NNN-run/joins/`; joins of dead
+  callers are marked abandoned). Joining needs `--wait-minutes` above 0: at 0 an identical request is refused too.
+  A different key waits for the run to end and queues; at 0 it is refused at once
+  with `run-in-progress` (details `request_key`, `same_request`, `waited_ms`). Do not retry-poll after it. A long
+  wait is still bounded by the Bash tool timeout.
+- `--rerun` requires `--reason` (1 to 500 characters) and `--reason` requires `--rerun`; either alone is exit 2.
+  The reason is recorded in `NNN-coordination.json` with a rerun code (`explicit`, `previous-invalidated`,
+  `inputs-changed`, `previous-interrupted`, `request-changed`). A second explicit rerun of the same key after a
+  failed one is refused `rerun-without-new-evidence`: record a checkpoint instead.
+- Early stop: after each command but the last the runtime takes a manifest; if it changed, the run stops, the
+  evidence covers only the commands that ran, and the coordination file records the invalidation and
+  `stopped_before`.
+- `writer-dispatch-active` (exit 3) refuses a run while a writer dispatch (ownership not exactly `READ ONLY`) is
+  unfinished; details list `dispatch_ids` and the recovery (finish, cancel or fail them in the records). It is
+  checked after `already-verified`; if the task records cannot be read it refuses (fails closed). At publication
+  the recheck only sets `writer_dispatch_during_run` in the coordination file and does not fail the evidence.
+  The recorder refuses a writer dispatch while a run is active, and holds the same admission lock
+  (`evidence/verify-run.lock`) while it records one, so a writer and a run are never admitted together; a run
+  in admission makes it refuse with `verify-run-admission:` (AUDIT.md, Verification coordination). Such a
+  record creates the task's `evidence/` directory, which holds the lock, when it does not exist yet.
+- Commands with an `exclusive_group` run under a per-worktree lock in the git directory
+  (`kordrun/resource-locks`), held only while a command of that group runs. A call that cannot get it within
+  `--wait-minutes` is refused `resource-busy`; the completed prefix stays resumable. The lock records the running command's child PID and start
+  time and is judged stale only when the runner and that command's process tree have ended (an unknown status is
+  not stale). Recovery of a stale lock (F001/RF1) never moves or removes a lock other than the one judged stale, so
+  a live lock is never exposed as free and at most one live owner exists: recoverers of one lock instance take
+  exclusively created guard files next to it (`<group>.lock.break-*`, a new one when an earlier recoverer died
+  holding its guard), and under the guard the lock is read again and removed only while it still carries the
+  judged token (or, for content that is not a lock, unchanged for 5 s, the same file identity). A lock whose file
+  identity cannot be checked is never judged. A new lock counts as held only after the same check, and leftover
+  guard files are removed once a lock is held. A call that finds a recovery in progress waits for it up to 5 s,
+  also with `--wait-minutes 0`; if that recovery still blocks the check of its new lock at the limit, the call is
+  refused `resource-busy` with `holder_pid: null` and leaves its own unconfirmed lock file, which names the
+  calling process and is recovered once that process has ended. A holder or guard from another host
+  or platform, or a reused PID, cannot be judged and fails closed (`resource-busy`): remove
+  `<git-dir>/kordrun/resource-locks/<group>.lock` (and its `.break-*` files) by hand only after confirming its
+  holder ended. Theoretical limit: on a file system without file creation times, an inode number reused while an
+  earlier guard chain of the same file identity is only partly deleted could let two recoverers hold guards at
+  once. On a file system without hard links, a recoverer killed while creating its guard can leave an
+  unreadable guard that needs the same manual removal. The lock is per
+  worktree, not machine-wide: two worktrees can still collide on a shared device, adb or port.
+- An interrupted run resumes by request key (reason text does not matter), so a reworded retry runs only the
+  remaining commands.
+- Files: `evidence/requests/NNNNNN.json` logs every configured call (also joins, refusals and focused calls);
+  `evidence/NNN-coordination.json` holds waits, reruns and invalidation.
+- `runtime verify focused <task-dir> --command <id> [--arg <a>]... --shell powershell|posix [--wait-minutes <n>]`
+  runs one configured command under the same group lock for a worker: it returns scrubbed output tails, writes
+  only a request entry, never evidence, and never satisfies a gate. `--arg` needs `extra_args` on the command
+  (otherwise exit 2). `runtime verify stats <task-dir>` is read-only and prints counts (executions, duplicates,
+  joins, queue and wait times, reruns, refusals, repair rounds, outstanding review areas).
+- Protocol, not enforced: the coordinator makes no repository edits while a run is active, and reviewers and
+  drafters stay read only during that window.
 
 For CI, `runtime ci wait <task-dir> --pr <n> --gates <file> [--head <sha>] [--timeout-minutes 30 (max 120)]
 [--interval-seconds 60 (15 to 3600)] [--settle-minutes 5] [--once]` polls the exact head (`--head`, otherwise
@@ -501,7 +590,7 @@ the transition):
 | `scope-breadth` | The work needs more than one implementer slice or a parallel test-writer slice |
 | `ambiguity` | An unresolved material question changes interfaces or acceptance, or two or more viable designs exist |
 | `risk-audit`, `risk-gate`, `risk-security`, `risk-config-contract`, `risk-public-interface` | The change touches audit records, a delivery or verification gate, security, the configuration contract or a public interface |
-| `repair-exhausted` | Two repair rounds were used (asserted by the coordinator; the recorder does not count rounds) |
+| `repair-exhausted` | Two repair rounds were used (checked against `repair-round` records when the scope has any; otherwise asserted by the coordinator) |
 | `reviewer-escalation` | The reviewer reports a design-level blocker |
 
 The recorder enforces the route when a dispatch is recorded (new, resume and replacement alike), using the
@@ -522,14 +611,19 @@ unrestricted because it cannot be told apart from a legacy task.
 ### Lightweight feature workflow
 
 1. Record the route (`lightweight` / `default`) with a checkpoint and the implementer dispatch in one batch.
-2. One implementer makes the change and writes focused tests and the affected docs within its ownership.
-   Its brief carries goal, exclusions, acceptance criteria and checks; there is no planner or critic.
+2. One implementer makes the change and writes focused tests and the affected docs within its ownership,
+   and runs a focused set chosen by impact as well as behavior (see Coordination above). Its brief carries
+   goal, exclusions, acceptance criteria and checks; there is no planner or critic.
    Routine tests stay with the implementer: a lightweight feature never dispatches a test writer (the
    recorder refuses it).
-3. Freeze non-audit writes, capture the manifest and run the checks (`verify run` for a version 2
-   configuration, project guidance otherwise). Give the actual results to an independent code reviewer,
-   who also checks the tests and docs.
-4. Fixes go back to the same implementer, then the same reviewer re-reviews; at most two repair rounds.
+3. Writers finish first; confirm that their focused sets cover the reported impact hits. Freeze non-audit
+   writes, capture the manifest and run the checks (`verify run` for a version 2 configuration, project
+   guidance otherwise; only the coordinator runs it, with no repository edits while it is active). Give the actual results to an independent code reviewer, who also checks the tests and
+   docs and reports per requested review area.
+4. Consolidate the findings by owner into one `repair-round` record and resume only the owners; the same
+   implementer fixes, then the round's independent reviewer re-reviews the targeted areas. At most two repair
+   rounds; a third needs a recorded user authorization, otherwise checkpoint. Outstanding review areas block
+   `ready`.
 5. Escalate to full (trigger code and reason) as soon as a trigger applies, then continue with the full
    workflow from the matching step. Delivery, required CI, pending manual acceptance and the final outcome
    are unchanged.
@@ -544,12 +638,19 @@ Used after `--full`, an explicit request for the full workflow, or an escalation
 4. Independent critic reviews once. Accept/reject/defer each finding with reasons and evidence.
    Resume planner for material corrections; targeted critic follow-up only for disputed blockers.
 5. Implementer and test writer overlap only with disjoint ownership and settled interfaces.
-   Writers do not run shared checks concurrently. Join, then finish integrated test coverage.
-6. Freeze non-audit writes; capture runtime fingerprint --manifest. In parallel use one check runner,
-   independent code reviewer and read-only documentation drafter. Join before any fixes. Give actual
-   test results to the reviewer before closing its gate.
-7. Resume original owners for fixes and same reviewer for targeted re-review. At most two repair
-   rounds; unresolved blockers produce a checkpoint, not a replacement agent to reset the limit.
+   Writers run only focused commands (`verify focused` or the command in their brief), chosen by impact as
+   well as behavior (see Coordination above) and reported with their impact hits, never the full suite or
+   `verify run`. Join, then finish integrated test coverage; writers finish before formal verification.
+6. Confirm that the writers' focused sets cover their reported impact hits, then freeze non-audit writes;
+   capture runtime fingerprint --manifest. The coordinator alone calls `verify run`
+   and makes no repository edits while it is active; the independent code reviewer (with requested
+   `review_areas`) and the documentation drafter are read only during that window. Join before any fixes.
+   Give actual test results to the reviewer before closing its gate.
+7. Consolidate findings by owner into a `repair-round` record; resume only those owners and the round's
+   independent reviewer for targeted re-review. At most two repair rounds; round 3 only with a recorded
+   user authorization, otherwise a checkpoint, not a replacement agent to reset the limit. Record
+   `review_coverage` in each review result; outstanding areas block `ready` of their delivery (the PR), also
+   across follow-ups and new commits, until a later review reports them `covered` (AUDIT.md).
 8. Apply consolidated exact reviewed prose changes. Substantive documentation/instruction changes
    return through affected verification/review. Inspect the final diff and reconcile all open items.
 9. Use commit and CI guidance. Wait for every worker. Never merge automatically.
@@ -572,7 +673,8 @@ command. Do not resend unrelated background. The recorder does not check the fou
   existing verification evidence for the same snapshot: with a version 2 configuration run `verify run`,
   which returns `already-verified` without executing anything when current evidence covers the fingerprint;
   otherwise run `runtime fingerprint --compare <saved-manifest.json>` and inspect the delta. Never ask a worker to repeat
-  a check that already passed on the same snapshot.
+  a check that already passed on the same snapshot. The test writer runs only the scoped command from its
+  handoff (or `verify focused`), never `verify run`.
 
 ## Bug workflow
 
@@ -606,7 +708,8 @@ visual/device/browser acceptance; unit tests do not establish usability. Capture
 environment, before/after content manifest, exit status, coverage and limitations. Failed/no-tests-found
 or unavailable required checks are never PASS. One justified scoped or full route per stable snapshot.
 Reuse checks only after inspecting manifest delta and environment; instruction/config changes are
-not automatically prose-only. No second full suite just for stage transitions or audit closure.
+not automatically prose-only. No second full suite just for stage transitions or audit closure. A rerun of
+unchanged inputs needs `--rerun --reason`, and the reason is recorded in the coordination file.
 
 An explicit request to run /kordrun:task, /kordrun:bug or /kordrun:follow-up (direct or routed from pasted text)
 authorizes verified branch commit, push and PR

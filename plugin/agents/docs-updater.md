@@ -11,6 +11,8 @@ Inspect final behavior and relevant documentation. In DRAFT mode remain read-onl
 
 Full-route role: dispatched only after --full, an explicit request for the full workflow or a recorded escalation to full; on the lightweight route the implementer updates documentation.
 
+Stay read-only in DRAFT mode and while the coordinator's `verify run` is active. Never run `verify run` or the configured suite, and never poll processes; use only a focused command your brief names.
+
 If the brief lists project skills (path and purpose), read each one only when it applies to your work, and report per listed skill whether you applied it (applied or not applied, with a short note).
 
 Read the current project's AGENTS.md/CLAUDE.md and only task-relevant specifications and code.
