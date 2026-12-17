@@ -311,6 +311,14 @@ Follow-up F002 corrects the notification retries: a recovery notice that failed 
 outage; it is owed and held until a healthy holder run sends exactly one. A retried incident or reminder is sent only while
 it is still true, with a current body. This is still fixture-tested only, and the launcher is not deployed.
 
+Follow-up F003 keeps progress between scheduled runs (an upload by autoSync or another process) apart from the uploads
+the current run acknowledged. Progress between runs no longer hides a current failure, a failed probe or a renewed
+outage, and it never proves a recovery; a run that uploads some batches and then fails keeps a visible failed condition
+without alerting during a drain. A recovery is no longer sent from a failed or stalled run, or from a legacy pass that
+ended in a timeout or watchdog kill, and it stays owed and held until a genuine recovery. This is fixture-tested, with
+integration tests against the real sync runtime and a loopback service, and has no live Dayflow or Claude acceptance;
+the launcher is not deployed.
+
 - [x] Linger and the restart drop-in applied in the maintainer's WSL deployment and checked in place (no restart performed).
 - [ ] Deploy the pinned sync launcher, health check and notifications after merge (not deployed).
 - [ ] `wsl --shutdown`, then the keepalive restarts WSL: API healthy, collector and timers active, no terminal.

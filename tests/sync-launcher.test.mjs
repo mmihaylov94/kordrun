@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { tempDir } from './config-fixtures.mjs';
 import { lockProcessSpace } from '../tools/workflow/task-record.mjs';
 import * as launcher from '../tools/workflow/sync-launcher.mjs';
+import * as auditSync from '../tools/workflow/audit-sync.mjs';
 import { ownerLockDeps, ownerRecord } from '../tools/workflow/owner-lock.mjs';
 import { createProject, defaultConfig, RUNTIME } from './runtime-fixtures.mjs';
 import { PIN_WARNING, isPinnedEntry, syncLauncherCommand } from '../tools/cli/sync-launcher-cli.mjs';
@@ -2069,4 +2070,951 @@ test('F002 N9b a failed recovery in a merge run is retried by the next healthy r
   await walk(rg, at(45, 70));
   assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [45, 'recovery']], 'exactly one recovery at the next healthy run: ' + JSON.stringify(deliveredOf(rg)));
   assert.ok(rg.delivered[1].body.includes(stampAt(0)), 'it names the merged incident (since minute 0): ' + rg.delivered[1].body);
+});
+
+// =====================================================================================================================
+// Follow-up F003 (decision 001): this run's evidence versus progress between runs. Section A drives the launcher with the
+// REAL audit-sync runtime (syncMain for the launcher's `sync --all`, autoSync for background uploads) against an isolated
+// central store and a loopback service whose health and upload answers the test controls. Only Date is simulated (the
+// launcher clock, last_success_at, acked_at and backoff agree); timers stay real; the notifier is injected. Every user
+// location is redirected into a temporary folder and KORDRUN_REQUIRE_OVERRIDES is set: nothing of this machine is read or written.
+// =====================================================================================================================
+
+/** Loopback service: `health` answers GET /v1/health; `upload(projectId, okSoFarThisRun)` returns 'ok', a status code or 'refuse' (connection reset). */
+async function f3Service(t) {
+  const s = { health: 200, upload: () => 'ok', posts: [], accepted: 0, okThisRun: {}, revisions: new Map() };
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const path = req.url.split('?')[0];
+      if (req.method === 'GET' && path.endsWith('/v1/health')) { res.writeHead(s.health, { 'content-type': 'application/json' }); res.end(s.health === 200 ? '{"status":"ok"}' : '{"error":"unavailable"}'); return; }
+      if (req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(path.includes('/request-keys') ? '{"source_keys":[],"next_after":null}' : '{"documents":[]}'); return; }
+      const project = decodeURIComponent(path.split('/')[3] ?? '');
+      const mode = s.upload(project, s.okThisRun[project] ?? 0);
+      if (mode === 'refuse') { req.socket.destroy(); return; }
+      if (mode !== 'ok') { res.writeHead(Number(mode), { 'content-type': 'application/json' }); res.end('{"error":"unavailable"}'); return; }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      s.posts.push({ project, docs: body.documents.map(doc => doc.path) });
+      s.okThisRun[project] = (s.okThisRun[project] ?? 0) + 1; s.accepted += 1;
+      const documents = body.documents.map(doc => { const key = project + ':' + doc.path; const revision = (s.revisions.get(key) ?? 0) + 1; s.revisions.set(key, revision); return { path: doc.path, sha256: doc.sha256, revision, new: true }; });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ batch_id: 'batch-' + s.accepted, status: 'accepted', documents, records: [], requests: { inserted: body.requests.length, existing: 0 } }));
+    });
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  server.unref();
+  t.after(() => new Promise(done => { server.closeAllConnections?.(); server.close(() => done()); }));
+  s.url = 'http://127.0.0.1:' + server.address().port;
+  s.resetRun = project => { if (project) s.okThisRun[project] = 0; else s.okThisRun = {}; };
+  return s;
+}
+
+/**
+ * The real-runtime rig. `projects` = [{ name, id }] (one fixture repository and one started task each), `notify(message, kind, minute)` ->
+ * { ok, code }, `launcherConfig` (extra launcher configuration), `realLock` (the real owner lock on launcher.lock with the simulated clock).
+ * Returns { service, projects, moveTo(minute), run(minute), autoSync(name), foreignLock(), clearLock(), captured, ... }.
+ */
+async function f3Rig(t, { projects = [{ name: 'alpha', id: 'rt-alpha' }], notify = () => ({ ok: true, code: null }), launcherConfig = {}, realLock = false } = {}) {
+  const dir = tempDir(t, 'kordrun-f003-');
+  const service = await f3Service(t);
+  const syncDir = join(dir, 'sync store'), credDir = join(dir, 'credentials'), home = join(dir, 'home');
+  for (const folder of [credDir, home]) mkdirSync(folder, { recursive: true });
+  const central = join(dir, 'audit-central.json');
+  writeFileSync(central, JSON.stringify({ schema_version: 1, sync_dir: syncDir, credential_dir: credDir, service_url: service.url }));
+  const list = [];
+  for (const spec of projects) {
+    const config = { ...defaultConfig(), project: { id: spec.id, name: spec.name }, schema_version: 3, audit: { storage: 'central', summary: true } };
+    const project = createProject(t, { config, name: spec.name });
+    const credential = join(credDir, spec.id + '.json');
+    writeFileSync(credential, JSON.stringify({ schema_version: 1, kind: 'kordrun-audit-credential', project: spec.id, credential: 'kordrun-ak1.0123456789abcdef.' + 'x'.repeat(43) }), { mode: 0o600 });
+    if (process.platform !== 'win32') chmodSync(credential, 0o600);
+    // The environment of every runtime call: the fixture's, without any KORDRUN_ or DAYFLOW_ value of this machine, every user location redirected.
+    const env = Object.fromEntries(Object.entries(project.env).filter(([name]) => !/^(KORDRUN|DAYFLOW)_/i.test(name)));
+    Object.assign(env, { HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), LOCALAPPDATA: join(home, 'Local'), XDG_DATA_HOME: join(home, 'xdg-data'), XDG_CONFIG_HOME: join(home, 'xdg-config'),
+      KORDRUN_REQUIRE_OVERRIDES: '1', DAYFLOW_REQUIRE_OVERRIDES: '1', KORDRUN_AUDIT_CENTRAL_FILE: central });
+    // Real time: create the task with the real runtime (its own autoSync uploads the initial documents).
+    const started = await runChildProcess([RUNTIME, 'start', 'sync-task', '--prompt-file', project.prompt], { cwd: project.root, env });
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    const taskPath = JSON.parse(started.stdout).taskPath;
+    const files = auditSync.centralTaskFiles(project.root, { id: spec.id, tasksRoot: config.tasks.root, repositorySlug: config.repository.slug, summary: true }, { env });
+    const tree = join(syncDir, 'projects', spec.id, 'tree', ...taskPath.split('/'));
+    let n = 0;
+    list.push({ name: spec.name, id: spec.id, root: project.root, env, files, taskPath, tree,
+      writeDoc(label = 'doc') { n += 1; const file = join(tree, label + '-' + n + '.md'); writeFileSync(file, '# ' + label + ' ' + n + '\n'); return file; } });
+  }
+  // Simulated time from here on: the first whole hour at least a day after the real setup, so that every real timestamp of the setup is older.
+  const base = Math.ceil((Date.now() + 24 * HOUR) / HOUR) * HOUR;
+  t.mock.timers.enable({ apis: ['Date'], now: base });
+  let mono = 1000;
+  const root = join(dir, 'launcher-state');
+  mkdirSync(root, { recursive: true });
+  const parsed = parseLauncherConfig(JSON.stringify({ schema_version: 1, distro: 'TestDistro', uid: 1000, ...launcherConfig,
+    projects: list.map(p => ({ name: p.name, cwd: p.root, node: process.execPath, runtime: RUNTIME })) }));
+  assert.ok(parsed.config, JSON.stringify(parsed.problems));
+  const config = parsed.config;
+  const byCwd = new Map(list.map(p => [p.root, p]));
+  const notifies = [], captured = [];
+  let pid = 7000;
+  const lockDeps = ownerLockDeps({ now: () => Date.now(), monotonic: () => mono });
+  const minuteNow = () => Math.round((Date.now() - base) / MIN);
+  const deps = {
+    root, now: () => Date.now(), monotonic: () => mono, pid: 4242, uptimeMs: () => 3 * HOUR, timer: () => () => {}, killTree: () => {},
+    probeHealth: launcher.createHealthProbe({ url: service.url }),
+    wslExec: async () => ({ status: 0, stdout: 'ActiveState=active\nSubState=running\nNRestarts=0\n', stderr: '' }),
+    notify: async message => {
+      const kind = /lock cleared/i.test(message.title) ? 'lock-cleared' : /recover/i.test(message.title) ? 'recovery' : /still failing/i.test(message.title) ? 'reminder' : /needs attention/i.test(message.title) ? 'incident' : 'other';
+      const sent = notify(message, kind, minuteNow());
+      notifies.push({ minute: minuteNow(), kind, ok: sent.ok, code: sent.code, title: message.title, body: message.body });
+      return sent;
+    },
+    // The launcher's spawn of `runtime sync --all --deadline-seconds D`, shimmed in-process onto the real syncMain.
+    spawn: (argv, { cwd }) => {
+      const p = byCwd.get(cwd);
+      const done = (async () => {
+        service.resetRun(p.id);
+        const r = await auditSync.syncMain(argv[2], argv.slice(3), { files: p.files, env: p.env, requireTask: taskPath => auditSync.requireLocalTask(p.files, taskPath) });
+        captured.push({ minute: minuteNow(), project: p.name, exitCode: r.exitCode, output: r.output });
+        return { exitCode: r.exitCode, stdout: JSON.stringify(r.output), stderr: '', error: null };
+      })();
+      return { pid: pid++, done };
+    },
+    ...(realLock ? { lockDeps } : { acquireLock: () => ({ held: true, token: 'fake', release() {} }) }),
+  };
+  const readJson = name => { try { return JSON.parse(readFileSync(join(root, name), 'utf8')); } catch { return null; } };
+  const moveTo = minute => { t.mock.timers.setTime(base + minute * MIN); mono = 1000 + minute * MIN; };
+  const minuteOf = value => (typeof value === 'string' ? Math.round((Date.parse(value) - base) / MIN * 100) / 100 : null);
+  const condLabel = key => { if (key === '*') return '*'; const [project, task] = key.split('\t'); return project + '/' + (task === '*' ? '*' : 'task'); };
+  /** One launcher run at `minute`: everything an assertion needs, read back from the files the launcher saved. */
+  async function run(minute) {
+    moveTo(minute);
+    const before = readJson('state.json');
+    const firstNotify = notifies.length, firstCapture = captured.length;
+    const result = await runLauncher({ config, deps });
+    const after = readJson('state.json');
+    const latest = result.latest;
+    const status = readLauncherStatus({ root, config, nowMs: Date.now() });
+    const sent = notifies.slice(firstNotify);
+    const syncs = captured.slice(firstCapture).map(c => {
+      const prev = normalizeState(before).projects?.[c.project] ?? {};
+      const cls = classifyProject(c.output, { exitCode: c.exitCode, previous: prev, nowMs: Date.parse(latest?.started_at ?? new Date().toISOString()), intervalMinutes: config.interval_minutes, reminderHours: config.reminder_hours });
+      return { project: c.project, exit: c.exitCode, tasks: (c.output.tasks ?? []).map(task => ({ status: task.status, category: task.category, batches: task.progress?.batches ?? 0, pending: task.pending?.documents ?? null })),
+        outcomes: cls.tasks.map(item => item.outcome), kinds: cls.tasks.map(item => item.kind ?? null), project_health: cls.health, acknowledged: cls.acknowledged };
+    });
+    return {
+      minute, exit: result.exitCode, health: latest?.health ?? null, serviceHealthy: latest?.service?.healthy ?? null, syncs,
+      projects: (latest?.projects ?? []).map(p => ({ name: p.name, category: p.category, health: p.health, exit: p.exit_code, batches: p.progress?.batches ?? 0 })),
+      conditions: Object.fromEntries(Object.entries(after?.conditions ?? {}).map(([key, value]) => [condLabel(key), { kind: value.kind, runs: value.runs, observed_ms: value.observed_ms, since: minuteOf(value.since) }])),
+      incident: after?.incident ? { status: after.incident.status, since: minuteOf(after.incident.since), id: minuteOf(after.incident.incident_id) } : null,
+      owed: after?.recovery_owed ? { id: minuteOf(after.recovery_owed.incident_id), attempts: after.recovery_owed.attempts } : null,
+      delivered: sent.filter(item => item.ok).map(item => item.kind), failed: sent.filter(item => !item.ok).map(item => item.kind),
+      titles: sent.filter(item => item.ok).map(item => item.title), bodies: sent.filter(item => item.ok).map(item => item.body),
+      pending: latest?.notification_pending ?? null, statusExit: status.exitCode, statusPending: status.status.pending_notification?.state ?? null,
+      statusLastCode: status.status.pending_notification?.last_code ?? null,
+    };
+  }
+  /** autoSync of one project's task at the current simulated time (the record and hook path of the runtime), with the fixture environment. */
+  async function autoSync(name) {
+    const p = list.find(item => item.name === name) ?? list[0];
+    service.resetRun(p.id);
+    const r = await auditSync.autoSync(p.files, p.taskPath, { env: p.env });
+    return { status: r.status, category: r.category, batches: r.progress?.batches ?? 0 };
+  }
+  const foreignLock = () => writeFileSync(join(root, 'launcher.lock'), JSON.stringify({ ...ownerRecord({ kind: launcher.LAUNCHER_LOCK_KIND, deps: lockDeps }), pid: 987654, token: 'foreign-token',
+    machine: { platform: 'plan9', host_hash: 'f'.repeat(16), boot_id: null, pid_namespace: null } }) + '\n');
+  const clearLock = () => rmSync(join(root, 'launcher.lock'), { force: true });
+  return { base, dir, root, config, service, projects: list, moveTo, run, autoSync, foreignLock, clearLock, notifies, captured, minuteOf };
+}
+
+const f3Outage = rig => { rig.service.health = 503; rig.service.upload = () => 503; };
+const f3Healthy = rig => { rig.service.health = 200; rig.service.upload = () => 'ok'; };
+const f3FirstRecoveryFails = () => { let failed = false; return (message, kind) => (kind === 'recovery' && !failed ? (failed = true, { ok: false, code: 'toast-failed' }) : { ok: true, code: null }); };
+/** Asserts the fields present in `expected` against one run record. `conditions` maps label to kind; `owed` and `incident` compare minutes. */
+function f3Expect(r, expected, label) {
+  const say = what => label + ', minute ' + r.minute + ': ' + what;
+  const same = (field, value, actual) => assert.deepEqual(actual, value, say(field + ' ' + JSON.stringify(actual) + ', expected ' + JSON.stringify(value)));
+  if ('exit' in expected) same('exit', expected.exit, r.exit);
+  if ('health' in expected) same('run health', expected.health, r.health);
+  if ('conditions' in expected) same('conditions', expected.conditions, Object.fromEntries(Object.entries(r.conditions).map(([key, value]) => [key, value.kind])));
+  if ('incident' in expected) same('incident', expected.incident, Object.fromEntries(Object.keys(expected.incident).map(key => [key, r.incident?.[key]])));
+  if ('owed' in expected) same('recovery_owed', expected.owed, expected.owed === null || r.owed === null ? r.owed : Object.fromEntries(Object.keys(expected.owed).map(key => [key, r.owed[key]])));
+  if ('delivered' in expected) same('delivered notices', expected.delivered, r.delivered);
+  if ('failed' in expected) same('failed sends', expected.failed, r.failed);
+  if ('pending' in expected) same('notification_pending', expected.pending, r.pending);
+  if ('statusExit' in expected) same('status exit', expected.statusExit, r.statusExit);
+  if ('statusPending' in expected) same('status pending_notification.state', expected.statusPending, r.statusPending);
+}
+
+/** The outage 0-30 (503 on both endpoints), the incident delivered at 30; every condition shape is asserted at every run. */
+async function f3Outage030(rig, label, { star }) {
+  const [alpha] = rig.projects;
+  const conditions = { 'alpha/task': 'http-5xx', ...(star ? { '*': 'service' } : {}) };
+  rig.moveTo(0); alpha.writeDoc('outage');
+  if (star) f3Outage(rig); else rig.service.upload = () => 503;
+  const runs = [];
+  for (const minute of at(0, 30)) {
+    const r = await rig.run(minute);
+    runs.push(r);
+    f3Expect(r, minute < 30
+      ? { exit: 0, health: 'failed', conditions, incident: { status: 'degraded', since: 0 }, owed: null, delivered: [], pending: false, statusExit: 0 }
+      : { exit: 0, health: 'failed', conditions, incident: { status: 'open', id: 0 }, owed: { id: 0, attempts: 0 }, delivered: ['incident'], pending: false, statusExit: 4 }, label);
+  }
+  assert.deepEqual(runs[6].titles, ['Kordrun audit sync needs attention']);
+  return runs;
+}
+
+test('F003 case 1 (main sequence, real runtime): an upload by another process at minute 37 does not mask the renewed outage at 40 and 45: the incident restarts at 40, the recovery stays owed and held, and exactly one recovery is delivered at 50', { timeout: 240000 }, async t => {
+  const rig = await f3Rig(t, { notify: f3FirstRecoveryFails() });
+  const [alpha] = rig.projects;
+  const conditions = { 'alpha/task': 'http-5xx', '*': 'service' };
+  await f3Outage030(rig, 'main', { star: true });
+  f3Healthy(rig);
+  const r35 = await rig.run(35);
+  f3Expect(r35, { exit: 0, health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: { id: 0, attempts: 1 }, delivered: [], failed: ['recovery'], pending: true, statusExit: 4, statusPending: 'retrying' }, 'main');
+  assert.equal(r35.statusLastCode, 'toast-failed');
+  rig.moveTo(36); alpha.writeDoc('between');
+  rig.moveTo(37);
+  const auto = await rig.autoSync('alpha');
+  assert.deepEqual([auto.status, auto.batches], ['synced', 1], 'the automatic upload at minute 37 succeeded: ' + JSON.stringify(auto));
+  rig.moveTo(40); alpha.writeDoc('again'); f3Outage(rig);
+  const r40 = await rig.run(40);
+  assert.equal(r40.syncs[0].tasks[0].category, 'http-5xx', 'the runtime reports the 503: ' + JSON.stringify(r40.syncs));
+  assert.equal(r40.syncs[0].tasks[0].batches, 0, 'and nothing was acknowledged in this run');
+  const held = { exit: 0, health: 'failed', conditions, incident: { status: 'degraded', since: 40 }, owed: { id: 0, attempts: 1 }, delivered: [], failed: [], pending: true, statusExit: 4, statusPending: 'held' };
+  f3Expect(r40, held, 'main');
+  assert.deepEqual([r40.conditions['alpha/task'].runs, r40.conditions['*'].runs], [1, 1], 'both conditions are observed (timed) from minute 40');
+  assert.equal(r40.projects[0].health, 'failed', 'the project is failed, not progressing');
+  const r45 = await rig.run(45);
+  f3Expect(r45, held, 'main');
+  assert.deepEqual([r45.conditions['alpha/task'].runs, r45.conditions['*'].runs], [2, 2]);
+  f3Healthy(rig);
+  const r50 = await rig.run(50);
+  f3Expect(r50, { exit: 0, health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: null, delivered: ['recovery'], pending: false, statusExit: 0 }, 'main');
+  assert.equal(r50.titles[0], 'Kordrun audit sync recovered');
+  assert.ok(r50.bodies[0].includes(stampOf(rig.base)), 'the recovery names the incident of minute 0: ' + r50.bodies[0]);
+  const r55 = await rig.run(55);
+  f3Expect(r55, { exit: 0, health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: null, delivered: [], pending: false, statusExit: 0 }, 'main');
+});
+
+test('F003 case 1 control (guard): the same sequence without the upload at minute 37 is correct on the old code: held at 40 and 45, one recovery at 50, none at 55', { timeout: 240000 }, async t => {
+  const rig = await f3Rig(t, { notify: f3FirstRecoveryFails() });
+  const [alpha] = rig.projects;
+  await f3Outage030(rig, 'control', { star: true });
+  f3Healthy(rig);
+  f3Expect(await rig.run(35), { health: 'healthy', owed: { id: 0, attempts: 1 }, failed: ['recovery'], pending: true, statusPending: 'retrying' }, 'control');
+  rig.moveTo(40); alpha.writeDoc('again'); f3Outage(rig);
+  const held = { health: 'failed', conditions: { 'alpha/task': 'http-5xx', '*': 'service' }, incident: { status: 'degraded', since: 40 }, owed: { id: 0, attempts: 1 }, delivered: [], pending: true, statusExit: 4, statusPending: 'held' };
+  f3Expect(await rig.run(40), held, 'control');
+  f3Expect(await rig.run(45), held, 'control');
+  f3Healthy(rig);
+  const r50 = await rig.run(50);
+  f3Expect(r50, { health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: null, delivered: ['recovery'], pending: false, statusExit: 0 }, 'control');
+  f3Expect(await rig.run(55), { delivered: [], owed: null, pending: false }, 'control');
+});
+
+test('F003 case 2 (variant A, real runtime): health answers 200 throughout and only the upload returns 503: the same expectations without the service condition', { timeout: 240000 }, async t => {
+  const rig = await f3Rig(t, { notify: f3FirstRecoveryFails() });
+  const [alpha] = rig.projects;
+  await f3Outage030(rig, 'variant A', { star: false });
+  rig.service.upload = () => 'ok';
+  f3Expect(await rig.run(35), { health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: { id: 0, attempts: 1 }, delivered: [], failed: ['recovery'], pending: true, statusExit: 4, statusPending: 'retrying' }, 'variant A');
+  rig.moveTo(36); alpha.writeDoc('between');
+  rig.moveTo(37);
+  assert.equal((await rig.autoSync('alpha')).status, 'synced');
+  rig.moveTo(40); alpha.writeDoc('again'); rig.service.upload = () => 503;
+  const held = { exit: 0, health: 'failed', conditions: { 'alpha/task': 'http-5xx' }, incident: { status: 'degraded', since: 40 }, owed: { id: 0, attempts: 1 }, delivered: [], failed: [], pending: true, statusExit: 4, statusPending: 'held' };
+  const r40 = await rig.run(40);
+  f3Expect(r40, held, 'variant A');
+  assert.equal(r40.serviceHealthy, true, 'the probe is healthy');
+  assert.equal(r40.projects[0].health, 'failed');
+  f3Expect(await rig.run(45), held, 'variant A');
+  rig.service.upload = () => 'ok';
+  f3Expect(await rig.run(50), { health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: null, delivered: ['recovery'], pending: false, statusExit: 0 }, 'variant A');
+  f3Expect(await rig.run(55), { delivered: [], pending: false }, 'variant A');
+});
+
+/** Variant B: the launcher.lock is blocked 0-30 (pre-lock notice at 30), another process uploads at 32, the lock is cleared and the outage returns at 35. */
+async function f3VariantB(t, { holderAtMinus5 }) {
+  const rig = await f3Rig(t, { realLock: true, launcherConfig: { retention: { days: 14, max_runs: 10 } } });
+  const [alpha] = rig.projects;
+  f3Healthy(rig);
+  if (holderAtMinus5) f3Expect(await rig.run(-5), { exit: 0, health: 'healthy', delivered: [] }, 'variant B');
+  rig.moveTo(0); rig.foreignLock();
+  const blocked = [];
+  for (const minute of at(0, 30)) blocked.push(await rig.run(minute));
+  assert.ok(blocked.every(r => r.exit === 5), 'blocked runs exit 5: ' + blocked.map(r => r.exit));
+  assert.deepEqual(blocked.map(r => r.delivered), [[], [], [], [], [], [], ['incident']], 'only the pre-lock notice at 30: ' + JSON.stringify(blocked.map(r => r.delivered)));
+  assert.equal(blocked[6].titles[0], 'Kordrun sync launcher needs attention');
+  rig.moveTo(31); alpha.writeDoc('during-lock');
+  rig.moveTo(32);
+  assert.equal((await rig.autoSync('alpha')).status, 'synced', 'the automatic upload at minute 32 succeeded');
+  rig.moveTo(34); rig.clearLock(); alpha.writeDoc('after-lock'); f3Outage(rig);
+  return rig;
+}
+
+test('F003 case 3 (variant B, real runtime and real launcher lock): the upload at 32 does not close the merged incident at 35; "lock cleared" is sent, no recovery; open at 40 and 45; one recovery at 50', { timeout: 240000 }, async t => {
+  const rig = await f3VariantB(t, { holderAtMinus5: true });
+  const open = { exit: 0, health: 'failed', conditions: { 'alpha/task': 'http-5xx', '*': 'service' }, incident: { status: 'open', id: 0 }, owed: { id: 0 }, pending: false, statusExit: 4 };
+  const r35 = await rig.run(35);
+  f3Expect(r35, { ...open, delivered: ['lock-cleared'] }, 'variant B');
+  assert.equal(r35.titles[0], 'Kordrun sync launcher lock cleared');
+  f3Expect(await rig.run(40), { ...open, delivered: [] }, 'variant B');
+  f3Expect(await rig.run(45), { ...open, delivered: [] }, 'variant B');
+  f3Healthy(rig);
+  const r50 = await rig.run(50);
+  f3Expect(r50, { health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: null, delivered: ['recovery'], pending: false, statusExit: 0 }, 'variant B');
+  assert.ok(r50.bodies[0].includes(stampOf(rig.base)), 'the recovery names the merged incident (since minute 0): ' + r50.bodies[0]);
+  f3Expect(await rig.run(55), { delivered: [], pending: false }, 'variant B');
+});
+
+test('F003 case 3 X1 (variant B first sighting, real runtime): with no holder run before the lock, the upload at 32 is a first sighting at 35 and still does not mask the outage', { timeout: 240000 }, async t => {
+  const rig = await f3VariantB(t, { holderAtMinus5: false });
+  const open = { exit: 0, health: 'failed', conditions: { 'alpha/task': 'http-5xx', '*': 'service' }, incident: { status: 'open', id: 0 }, pending: false, statusExit: 4 };
+  f3Expect(await rig.run(35), { ...open, delivered: ['lock-cleared'] }, 'variant B first sighting');
+  f3Expect(await rig.run(40), { ...open, delivered: [] }, 'variant B first sighting');
+  f3Healthy(rig);
+  f3Expect(await rig.run(50), { health: 'healthy', conditions: {}, incident: { status: 'ok' }, owed: null, delivered: ['recovery'], pending: false, statusExit: 0 }, 'variant B first sighting');
+  f3Expect(await rig.run(55), { delivered: [] }, 'variant B first sighting');
+});
+
+test('F003 case 4 X2 (real runtime): an upload by another process, then a connection reset with a failed probe at 40 and 45: the failure is observed with its own kind and timed', { timeout: 240000 }, async t => {
+  const rig = await f3Rig(t, { notify: f3FirstRecoveryFails() });
+  const [alpha] = rig.projects;
+  await f3Outage030(rig, 'X2', { star: true });
+  f3Healthy(rig);
+  await rig.run(35);
+  rig.moveTo(36); alpha.writeDoc('between');
+  rig.moveTo(37);
+  assert.equal((await rig.autoSync('alpha')).status, 'synced');
+  rig.moveTo(40); alpha.writeDoc('again'); rig.service.health = 503; rig.service.upload = () => 'refuse';
+  const r40 = await rig.run(40);
+  const kind = r40.syncs[0].tasks[0].category;
+  assert.notEqual(kind, 'synced', 'the runtime reports a failure category: ' + JSON.stringify(r40.syncs));
+  f3Expect(r40, { health: 'failed', conditions: { 'alpha/task': kind, '*': 'service' }, incident: { status: 'degraded', since: 40 }, delivered: [], pending: true, statusExit: 4, statusPending: 'held' }, 'X2');
+  assert.deepEqual([r40.conditions['alpha/task'].runs, r40.conditions['*'].runs], [1, 1], 'observed at 40');
+  const r45 = await rig.run(45);
+  assert.deepEqual([r45.conditions['alpha/task'].runs, r45.conditions['alpha/task'].observed_ms], [2, 5 * MIN], 'and timed: five minutes of observed time at 45');
+});
+
+test('F003 case 5 X3 (real runtime): one batch is acknowledged in the run and then the upload fails, with no earlier condition: a failure condition exists, task and project are failed, nothing is timed and nothing is notified', { timeout: 240000 }, async t => {
+  const rig = await f3Rig(t);
+  const [alpha] = rig.projects;
+  f3Healthy(rig);
+  f3Expect(await rig.run(-5), { health: 'healthy', conditions: {} }, 'X3');
+  // Two revisions of one path give two batches: the first stays in the outbox after a failed autoSync, the second is journaled by the next one.
+  rig.service.upload = () => 503;
+  rig.moveTo(1); const file = alpha.writeDoc('two-revisions'); await rig.autoSync('alpha');
+  rig.moveTo(2); writeFileSync(file, '# changed\n'); await rig.autoSync('alpha');
+  rig.service.upload = (project, okSoFar) => (okSoFar >= 1 ? 503 : 'ok');
+  const r5 = await rig.run(5);
+  assert.equal(r5.syncs[0].tasks[0].category, 'http-5xx', JSON.stringify(r5.syncs));
+  assert.equal(r5.syncs[0].tasks[0].batches, 1, 'one batch was acknowledged before the failure');
+  f3Expect(r5, { exit: 0, health: 'failed', conditions: { 'alpha/task': 'http-5xx' }, delivered: [], failed: [], pending: false }, 'X3');
+  assert.deepEqual(r5.syncs[0].outcomes, ['held'], 'the task is held, not progressing');
+  assert.equal(r5.syncs[0].project_health, 'failed');
+  assert.equal(r5.projects[0].health, 'failed', 'the project is failed');
+  const condition = r5.conditions['alpha/task'];
+  assert.deepEqual([condition.runs, condition.observed_ms, condition.since], [0, 0, 5], 'a held-created condition is not timed and starts now: ' + JSON.stringify(condition));
+  assert.notEqual(r5.incident.status, 'open');
+  f3Healthy(rig);
+  f3Expect(await rig.run(10), { health: 'healthy', conditions: {}, delivered: [], pending: false }, 'X3');
+});
+
+test('F003 case 5 X4 (real runtime, two projects): alpha recovers while beta uploads a batch and then gets 503: no recovery while beta fails, one when beta clears', { timeout: 300000 }, async t => {
+  const rig = await f3Rig(t, { projects: [{ name: 'alpha', id: 'rt-alpha' }, { name: 'beta', id: 'rt-beta' }], launcherConfig: { parallel: false } });
+  const [alpha, beta] = rig.projects;
+  rig.moveTo(0); alpha.writeDoc('outage'); f3Outage(rig);
+  for (const minute of at(0, 30)) await rig.run(minute);
+  rig.moveTo(33); const file = beta.writeDoc('two-revisions'); await rig.autoSync('beta');
+  rig.moveTo(34); writeFileSync(file, '# changed\n'); await rig.autoSync('beta');
+  rig.service.health = 200; rig.service.upload = (project, okSoFar) => (project === 'rt-beta' && okSoFar >= 1 ? 503 : 'ok');
+  const r35 = await rig.run(35);
+  assert.equal(r35.syncs.find(item => item.project === 'beta').tasks[0].batches, 1, 'beta acknowledged one batch');
+  assert.equal(r35.syncs.find(item => item.project === 'beta').exit, 1, 'and then failed');
+  f3Expect(r35, { health: 'failed', conditions: { 'beta/task': 'http-5xx' }, incident: { status: 'open', id: 0 }, delivered: [], pending: false, statusExit: 4 }, 'X4');
+  assert.deepEqual([r35.conditions['beta/task'].runs, r35.conditions['beta/task'].observed_ms], [0, 0], 'held-created: not timed');
+  assert.equal(r35.projects.find(item => item.name === 'beta').health, 'failed');
+  f3Healthy(rig);
+  const r40 = await rig.run(40);
+  f3Expect(r40, { health: 'healthy', conditions: {}, incident: { status: 'ok' }, delivered: ['recovery'], owed: null, pending: false, statusExit: 0 }, 'X4');
+  assert.ok(r40.bodies[0].includes(stampOf(rig.base)));
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F003 section B: scripted runtime output. H is progress between runs (a last_success_at newer than the task memory, or a
+// first sighting), C is this run's own acknowledged uploads (a progress count above 0; in legacy mode the invocation window).
+
+/** One scripted task result: `success` is its last_success_at, `progress` the batches this run acknowledged. */
+function f3Task(category, { task = B1, status = null, success = null, progress = 0, pending = 12 } = {}) {
+  const statuses = { busy: 'busy', 'journal-busy': 'pending', budget: 'pending', backoff: 'backoff', rejected: 'rejected' };
+  return syncTask({ task, status: status ?? statuses[category] ?? 'offline', category, reason: category, pending: docs(pending), pending_before: docs(pending),
+    progress: { batches: progress, documents: progress, revisions: 0, requests: 0 }, ...(success ? { last_success_at: success } : {}) });
+}
+const outsideAt = minute => iso(T0 + minute * MIN);
+const conditionsOf = rg => rg.read('state.json')?.conditions ?? {};
+const taskKey = (project = 'alpha', task = B1) => project + '\t' + task;
+
+test('F003 case 4 (scripted): historical progress before network, timeout and http-5xx failures never delays the incident: it opens 30 minutes after the first failing run, with an outside success between every failing run', async t => {
+  for (const category of ['network', 'timeout', 'http-5xx']) {
+    const rg = sceneRig(t, { tasksAt: (project, min) => [f3Task(category, { success: outsideAt(min - 2) })] });
+    const steps = await timeline(rg, at(0, 40));
+    assert.deepEqual(toasts(steps), [[30, 'incident']], category + ': ' + JSON.stringify(toasts(steps)));
+    assert.ok(steps.every(step => step.latest.projects[0].health === 'failed' && step.health === 'failed'), category + ': project and run health are failed at every run: ' + steps.map(step => step.latest.projects[0].health));
+    const condition = conditionsOf(rg)[taskKey()];
+    assert.deepEqual([condition?.kind, condition?.runs], [category, 9], category + ': the condition is observed at every run: ' + JSON.stringify(condition));
+  }
+});
+
+test('F003 case 6 (scripted): busy and journal-busy with progress between runs are progressing and clear; with nothing new they are unresolved from the first sighting again', async t => {
+  for (const category of ['busy', 'journal-busy']) {
+    const rg = sceneRig(t, { tasksAt: (project, min) => [f3Task(category, { success: min >= 5 ? outsideAt(3) : null })] });
+    const [zero] = await timeline(rg, [0]);
+    assert.equal(conditionsOf(rg)[taskKey()]?.kind, category, category + ': nothing new is unresolved from the first run');
+    assert.equal(zero.latest.projects[0].health, 'stalled');
+    const [five] = await timeline(rg, [5]);
+    assert.equal(five.latest.projects[0].health, 'progressing', category + ': progress between runs is progressing');
+    assert.equal(conditionsOf(rg)[taskKey()], undefined, category + ': and the condition is cleared');
+    const [ten] = await timeline(rg, [10]);
+    assert.equal(ten.latest.projects[0].health, 'stalled', category + ': the same success again is nothing new');
+    assert.equal(conditionsOf(rg)[taskKey()]?.kind, category);
+  }
+});
+
+test('F003 case 6 (scripted): busy or journal-busy with progress between runs and a failed probe: the service condition is observed and the run is failed', async t => {
+  for (const category of ['busy', 'journal-busy']) {
+    const rg = sceneRig(t, { tasksAt: (project, min) => [f3Task(category, { success: min >= 5 ? outsideAt(3) : null })], probeAt: min => min !== 5 });
+    const steps = await timeline(rg, [0, 5]);
+    assert.equal(steps[1].health, 'failed', category + ': the run is failed');
+    assert.equal(conditionsOf(rg)['*']?.kind, 'service', category + ': the failed probe is observed: ' + JSON.stringify(conditionsOf(rg)));
+    assert.equal(conditionsOf(rg)['*']?.runs, 1);
+    assert.equal(conditionsOf(rg)[taskKey()], undefined, category + ': the task itself is progressing and cleared');
+  }
+});
+
+test('F003 case 6 (scripted): a recovery is held while a task progresses on progress between runs alone (busy, journal-busy, budget), and is sent once a run has current evidence', async t => {
+  for (const category of ['busy', 'journal-busy', 'budget']) {
+    const rg = retryRig(t, { tasksAt: (project, min) => [min <= 30 ? tk(B1, 'unreachable') : min === 35 ? f3Task(category, { success: outsideAt(33) }) : tk(B1, 'synced')], probeAt: min => min > 30 });
+    const first = await walk(rg, at(0, 35));
+    assert.deepEqual(deliveredOf(rg), [[30, 'incident']], category + ': no recovery at 35: ' + JSON.stringify(deliveredOf(rg)));
+    assert.equal(first.at(-1).latest.notification_pending, true, category + ': the held recovery is pending');
+    const status = launcher.readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+    assert.deepEqual([status.exitCode, status.status.pending_notification?.state], [4, 'held'], category + ': status shows it as held with exit 4');
+    await walk(rg, at(40, 55));
+    assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [40, 'recovery']], category + ': one recovery once a run is synced: ' + JSON.stringify(deliveredOf(rg)));
+    assert.ok(rg.delivered[1].body.includes(stampAt(0)), category + ': it names the incident of minute 0');
+  }
+});
+
+test('F003 case 7 (scripted): progress in one project or task never hides the failure of another: two projects, two tasks, and a failed probe next to progress between runs', async t => {
+  const alphaBusy = min => f3Task('busy', { task: A1, success: outsideAt(min - 2) });
+  const two = sceneRig(t, { projects: ['alpha', 'beta'], tasksAt: (project, min) => (project === 'alpha' ? [alphaBusy(min)] : [f3Task('network', { success: outsideAt(min - 2) })]) });
+  const steps = await timeline(two, at(0, 40));
+  assert.deepEqual(toasts(steps), [[30, 'incident']], 'alpha progresses between runs, beta fails: ' + JSON.stringify(toasts(steps)));
+  assert.equal(conditionsOf(two)[taskKey('beta')]?.kind, 'network');
+  assert.equal(conditionsOf(two)[taskKey('alpha', A1)], undefined, 'and alpha is cleared');
+  const tasks = sceneRig(t, { tasksAt: (project, min) => [tk(A1, 'budget-progress'), f3Task('http-5xx', { success: outsideAt(min - 2) })] });
+  assert.deepEqual(toasts(await timeline(tasks, at(0, 40))), [[30, 'incident']], 'one task drains with acknowledged uploads, the other fails with progress between runs');
+  assert.equal(conditionsOf(tasks)[taskKey()]?.kind, 'http-5xx');
+  const probe = sceneRig(t, { projects: ['alpha', 'beta'], tasksAt: (project, min) => (project === 'alpha' ? [alphaBusy(min)] : [tk(B1, 'synced')]), probeAt: () => false });
+  const down = await timeline(probe, at(0, 40));
+  assert.deepEqual(toasts(down), [[30, 'incident']], 'a failed probe is not hidden by progress between runs in one project: ' + JSON.stringify(toasts(down)));
+  assert.equal(conditionsOf(probe)['*']?.kind, 'service');
+});
+
+// Legacy mode (a runtime that refuses --deadline-seconds): classifyProject over fabricated status and task output.
+const f3LegacyEntry = (success, pending = 1) => ({ task: A1, pending_documents: Array.from({ length: pending }, (_, index) => 'doc-' + index), pending_revisions: 0, pending_requests: 0, outbox_batches: 0, last_success_at: success, rejected: null });
+function f3Legacy({ before, after, run, memory = null }) {
+  return classifyProject({ status_before: legacyStatus(before), status_after: legacyStatus(after), runs: run ? [{ task: A1, exitCode: 1, watchdogKilled: false, spawnError: null, attempted_at: iso(T0), ...run }] : [], status_error: null },
+    { legacy: true, previous: memory ? { tasks: { [A1]: memory } } : {}, nowMs: T0 });
+}
+const f3OldMemory = { seen_at: iso(T0 - 5 * MIN), last_success_at: iso(T0 - 10 * MIN), synced_at: iso(T0 - 5 * MIN), first_seen_at: iso(T0 - 60 * MIN), pending: 1, blocked: 0 };
+const offline = (error, success) => ({ output: { status: 'offline', last_error: error, last_success_at: success } });
+
+test('F003 case 8 (legacy): progress that rests on the task memory alone (no status_before entry) is not acknowledgement: offline, timeout and a watchdog kill stay unresolved failures', () => {
+  const outside = iso(T0 - 3 * MIN);
+  const memoryOnly = f3Legacy({ before: [], after: [f3LegacyEntry(outside)], run: offline('http-503', outside), memory: f3OldMemory });
+  assert.deepEqual([memoryOnly.tasks[0].outcome, memoryOnly.tasks[0].kind, memoryOnly.health], ['unresolved', 'network', 'failed'], 'offline: ' + JSON.stringify(memoryOnly.tasks[0]));
+  const timeout = f3Legacy({ before: [], after: [f3LegacyEntry(outside)], run: offline('timeout', outside), memory: f3OldMemory });
+  assert.deepEqual([timeout.tasks[0].outcome, timeout.tasks[0].kind], ['unresolved', 'network'], 'a timeout with only memory H is a network failure, not budget: ' + JSON.stringify(timeout.tasks[0]));
+  const watchdog = f3Legacy({ before: [], after: [f3LegacyEntry(outside)], run: { output: null, exitCode: null, watchdogKilled: true }, memory: f3OldMemory });
+  assert.deepEqual([watchdog.tasks[0].outcome, watchdog.tasks[0].kind], ['unresolved', 'watchdog-killed'], 'a watchdog kill with only memory H stays a failure: ' + JSON.stringify(watchdog.tasks[0]));
+});
+
+test('F003 case 8 (legacy, guard): a success that is already in status_before (an upload between runs) is unresolved, and a timeout or watchdog kill after progress inside the window stays budget and is progressing', () => {
+  const outside = iso(T0 - 3 * MIN), inside = iso(T0 - 6000), older = iso(T0 - 10 * MIN);
+  const between = f3Legacy({ before: [f3LegacyEntry(outside)], after: [f3LegacyEntry(outside)], run: offline('http-503', outside), memory: f3OldMemory });
+  assert.deepEqual([between.tasks[0].outcome, between.tasks[0].kind], ['unresolved', 'network'], 'the baseline already holds the success: ' + JSON.stringify(between.tasks[0]));
+  const timeout = f3Legacy({ before: [f3LegacyEntry(older)], after: [f3LegacyEntry(inside, 0)], run: offline('timeout', inside), memory: f3OldMemory });
+  assert.deepEqual([timeout.tasks[0].outcome, timeout.tasks[0].kind, timeout.health], ['progressing', 'budget', 'progressing'], 'F001 rule kept for the invocation window: ' + JSON.stringify(timeout.tasks[0]));
+  const watchdog = f3Legacy({ before: [f3LegacyEntry(older)], after: [f3LegacyEntry(inside, 0)], run: { output: null, exitCode: null, watchdogKilled: true }, memory: f3OldMemory });
+  assert.deepEqual([watchdog.tasks[0].outcome, watchdog.tasks[0].kind], ['progressing', 'budget'], JSON.stringify(watchdog.tasks[0]));
+});
+
+test('F003 case 8 (legacy): an acknowledgement inside the invocation window followed by a failure is a held task with failed health, not progressing', () => {
+  const inside = iso(T0 - 6000), older = iso(T0 - 10 * MIN);
+  const held = f3Legacy({ before: [f3LegacyEntry(older, 2)], after: [f3LegacyEntry(inside, 1)], run: offline('http-503', inside), memory: f3OldMemory });
+  assert.deepEqual([held.tasks[0].outcome, held.tasks[0].kind, held.health], ['held', 'network', 'failed'], JSON.stringify(held.tasks[0]));
+  assert.equal(held.acknowledged, true, 'the window acknowledgement is current-run evidence');
+});
+
+test('F003 case 8 (legacy whole run): a window acknowledgement followed by a failure creates the held condition (not timed); the same failure without new progress is then observed and timed', async t => {
+  const plan = { before: null, after: null, calls: 0, sync: null };
+  const script = argv => {
+    if (argv.includes('--deadline-seconds')) return USAGE_REFUSAL();
+    if (argv[3] === 'status') { plan.calls += 1; return { exitCode: 0, stdout: JSON.stringify(legacyStatus([plan.calls === 1 ? plan.before : plan.after])) }; }
+    return { exitCode: 1, stdout: JSON.stringify(plan.sync) };
+  };
+  const failure = success => ({ kind: 'kordrun-audit-sync', task: A1, status: 'offline', last_error: 'http-503', last_success_at: success, pending: { ...SYNCED, documents: 1 } });
+  const rg = rig(t, { script });
+  const inside5 = iso(T0 + 5 * MIN - 6000);
+  Object.assign(plan, { before: f3LegacyEntry(iso(T0 - 10 * MIN), 2), after: f3LegacyEntry(inside5, 1), sync: failure(inside5), calls: 0 });
+  const first = await rg.run(5 * MIN);
+  const created = rg.read('state.json').conditions[taskKey('alpha', A1)];
+  assert.ok(created, 'the held condition exists after the run: ' + JSON.stringify(rg.read('state.json').conditions));
+  assert.deepEqual([created.kind, created.runs, created.observed_ms], ['network', 0, 0], 'created with this run kind and not timed: ' + JSON.stringify(created));
+  assert.equal(first.latest.projects[0].health, 'failed');
+  assert.equal(first.latest.health, 'failed');
+  assert.deepEqual(rg.calls.notifies, []);
+  Object.assign(plan, { before: f3LegacyEntry(inside5, 1), after: f3LegacyEntry(inside5, 1), sync: failure(inside5), calls: 0 });
+  const second = await rg.run(5 * MIN);
+  const timed = rg.read('state.json').conditions[taskKey('alpha', A1)];
+  assert.equal(timed?.runs, 1, 'the next run, with nothing acknowledged in its window, observes and times it: ' + JSON.stringify(timed));
+  assert.equal(second.latest.projects[0].health, 'failed');
+});
+
+test('F003 case 9 (scripted): a failed recovery send, then an outage masked by an outside upload, then the genuine recovery: exactly one recovery, at the genuine recovery', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [min <= 30 ? tk(B1, 'unreachable') : min === 35 ? tk(B1, 'synced') : min < 50 ? f3Task('http-5xx', { success: outsideAt(37) }) : tk(B1, 'synced')],
+    probeAt: min => min > 30 && min < 40 || min >= 50, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  const steps = await walk(rg, at(0, 60));
+  assert.deepEqual(failedOf(rg), [[35, 'recovery']]);
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [50, 'recovery']], 'nothing during the masked outage 40-45: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(0)));
+  assert.ok(pendingOf(steps, 40, 45).every(value => value === true), 'held recovery is pending during the outage');
+});
+
+test('F003 case 9 (scripted): a renewed outage masked by an outside upload that lasts long enough to open a new incident: the recovery names the new incident', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [min <= 30 ? tk(B1, 'unreachable') : min === 35 ? tk(B1, 'synced') : min < 100 ? f3Task('http-5xx', { success: outsideAt(37) }) : tk(B1, 'synced')],
+    probeAt: min => min > 30 && min < 40 || min >= 100, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  await walk(rg, at(0, 110));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [70, 'incident'], [100, 'recovery']], JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(40)), 'the new incident starts at 40, not later: ' + rg.delivered[1].body);
+  assert.ok(rg.delivered[2].body.includes(stampAt(40)), 'the recovery names the new incident: ' + rg.delivered[2].body);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F003 section C: table-driven invariants through runLauncher with scripted spawn output. One launcher run per combination of
+// category group x evidence x probe x prior state, written into a state.json as the previous version of the launcher saves it.
+// I1 failed or stalled health leaves conditions. I2 a delivered recovery needs a healthy run, no conditions, an ok incident and no
+// task progressing on progress between runs alone. I3 an explicit failure is observed with its kind (no C) or exists after the run
+// (C). I4 a failed probe with no current-run acknowledgement observes the service condition. I5 an owed recovery outside an open
+// incident is pending with status exit 4. I6 progress between runs never changes the result of a failure category.
+// I7 the service condition and the run health use the same current-run evidence.
+
+const MATRIX_NOW = T0 + 24 * HOUR;
+const MATRIX_GROUPS = ['synced', 'busy', 'journal-busy', 'budget', 'http-5xx', 'network', 'rejected'];
+const MATRIX_FAILURES = ['http-5xx', 'network'];
+const MATRIX_EVIDENCE = ['none', 'H', 'H-first', 'C', 'C+H'];
+const MATRIX_PROBES = ['ok', 'failed', 'null'];
+const MATRIX_PRIORS = ['ok', 'degraded-same', 'ok-owed', 'open-same'];
+const matrixMemoryAt = iso(MATRIX_NOW - 60 * MIN);
+
+/** The scripted runtime result of the task under test for one group and evidence. */
+function matrixTask(group, evidence) {
+  const success = evidence === 'H' || evidence === 'H-first' || evidence === 'C+H' ? iso(MATRIX_NOW - 3 * MIN) : matrixMemoryAt;
+  const batches = evidence === 'C' || evidence === 'C+H' ? 1 : 0;
+  const shape = {
+    synced: { status: 'synced', category: 'synced', pending: 0 }, busy: { status: 'busy', category: 'busy', pending: 2, lock: { token: 'tok', verdict: 'live' } },
+    'journal-busy': { status: 'pending', category: 'journal-busy', pending: 2 }, budget: { status: 'pending', category: 'budget', pending: 2 },
+    'http-5xx': { status: 'offline', category: 'http-5xx', pending: 2 }, network: { status: 'offline', category: 'network', pending: 2 }, rejected: { status: 'rejected', category: 'rejected', pending: 2 },
+  }[group];
+  const { pending, ...fields } = shape;
+  return syncTask({ task: B1, ...fields, reason: group, pending: docs(pending), pending_before: docs(pending + 1), last_success_at: success,
+    progress: { batches, documents: batches, revisions: 0, requests: 0 } });
+}
+/** state.json as the launcher saves it: the task memory (absent for a first sighting), the earlier condition and the incident. */
+function matrixState(group, evidence, prior) {
+  const state = normalizeState(null);
+  state.last_run_at = iso(MATRIX_NOW - 5 * MIN);
+  state.last_run_duration_ms = 0;
+  if (evidence !== 'H-first') {
+    state.projects = { alpha: { tasks: { [B1]: { seen_at: iso(MATRIX_NOW - 5 * MIN), last_success_at: matrixMemoryAt, synced_at: iso(MATRIX_NOW - 5 * MIN), first_seen_at: iso(MATRIX_NOW - 2 * HOUR), pending: 2, blocked: 0 } } } };
+  }
+  const kind = group === 'synced' ? 'network' : group;
+  const earlier = { kind, since: iso(MATRIX_NOW - 10 * MIN), last_seen: iso(MATRIX_NOW - 5 * MIN), runs: 3, observed_ms: 10 * MIN };
+  if (prior === 'degraded-same') {
+    state.conditions = { [taskKey()]: earlier };
+    state.incident = { status: 'degraded', since: iso(MATRIX_NOW - 10 * MIN), consecutive_non_healthy: 3, observed_ms: 10 * MIN, last_observed_at: iso(MATRIX_NOW - 5 * MIN), incident_id: null, notified_at: null, last_reminder_at: null };
+  } else if (prior === 'open-same') {
+    state.conditions = { [taskKey()]: earlier };
+    state.incident = { status: 'open', since: iso(MATRIX_NOW - 60 * MIN), consecutive_non_healthy: 12, observed_ms: 40 * MIN, last_observed_at: iso(MATRIX_NOW - 5 * MIN), incident_id: iso(MATRIX_NOW - 60 * MIN), notified_at: iso(MATRIX_NOW - 30 * MIN), last_reminder_at: null };
+  } else if (prior === 'ok-owed') {
+    state.recovery_owed = { incident_id: iso(MATRIX_NOW - 90 * MIN), attempts: 1, first_attempt_at: iso(MATRIX_NOW - 85 * MIN), last_code: 'toast-failed' };
+  }
+  return state;
+}
+
+let matrixCache = null;
+/** Runs every combination once (a fresh state each time on one rig) and caches the observations for the invariant tests. */
+async function runMatrix(t) {
+  if (matrixCache) return matrixCache;
+  let current = null, probe = UP, index = 0;
+  const rg = rig(t, { script: () => ({ exitCode: current.status === 'synced' ? 0 : 1, stdout: JSON.stringify(syncOut([current])) }), probe: () => probe() });
+  mkdirSync(rg.root, { recursive: true });
+  const rows = [];
+  for (const group of MATRIX_GROUPS) for (const evidence of MATRIX_EVIDENCE) for (const probeMode of MATRIX_PROBES) for (const prior of MATRIX_PRIORS) {
+    current = matrixTask(group, evidence);
+    probe = probeMode === 'ok' ? UP : probeMode === 'failed' ? DOWN : () => ({ ok: null, status: null, code: 'no-service-url' });
+    writeFileSync(join(rg.root, 'state.json'), JSON.stringify(matrixState(group, evidence, prior)));
+    rg.clock.now = MATRIX_NOW; rg.clock.mono = 1000 + index * 10 * MIN;
+    rg.deps.pid = 10000 + index; index += 1;
+    const before = rg.calls.notifies.length;
+    const result = await runLauncher({ config: rg.config, deps: rg.deps });
+    const state = rg.read('state.json');
+    const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: MATRIX_NOW });
+    const sent = rg.calls.notifies.slice(before).map(message => kindOf(message.title));
+    rows.push({ group, evidence, probe: probeMode, prior, label: [group, evidence, 'probe ' + probeMode, 'prior ' + prior].join(' / '),
+      exit: result.exitCode, health: result.latest?.health, projectHealth: result.latest?.projects?.[0]?.health, conditions: state?.conditions ?? {},
+      incident: state?.incident?.status, owed: state?.recovery_owed ?? null, delivered: sent, pending: result.latest?.notification_pending, statusExit: status.exitCode,
+      statusPending: status.status.pending_notification?.state ?? null });
+  }
+  matrixCache = rows;
+  return rows;
+}
+const matrixReport = (violations, total) => violations.length + ' of ' + total + ' combinations violate it, for example: ' + violations.slice(0, 6).join(' | ');
+const isFailureGroup = group => MATRIX_FAILURES.includes(group);
+const isCurrentRunEvidence = evidence => evidence === 'C' || evidence === 'C+H';
+const isHistoricalAlone = row => ['busy', 'journal-busy', 'budget'].includes(row.group) && (row.evidence === 'H' || row.evidence === 'H-first');
+
+test('F003 invariants I1: a run whose health is failed or stalled leaves a non-empty condition set', async t => {
+  const rows = await runMatrix(t);
+  assert.equal(rows.length, MATRIX_GROUPS.length * MATRIX_EVIDENCE.length * MATRIX_PROBES.length * MATRIX_PRIORS.length);
+  assert.ok(rows.every(row => row.exit === 0), 'every run completes');
+  const violations = rows.filter(row => ['failed', 'stalled'].includes(row.health) && Object.keys(row.conditions).length === 0).map(row => row.label + ' (health ' + row.health + ')');
+  assert.deepEqual(violations, [], 'I1: ' + matrixReport(violations, rows.length));
+});
+
+test('F003 invariants I2: a delivered recovery means a healthy, progressing or neutral run, an empty condition set, an ok incident, and no task progressing on progress between runs alone', async t => {
+  const rows = await runMatrix(t);
+  const violations = rows.filter(row => row.delivered.includes('recovery') && !(['healthy', 'progressing', 'neutral'].includes(row.health) && Object.keys(row.conditions).length === 0 && row.incident === 'ok' && !isHistoricalAlone(row)))
+    .map(row => row.label + ' (health ' + row.health + ', conditions ' + Object.keys(row.conditions).length + ', incident ' + row.incident + ')');
+  assert.deepEqual(violations, [], 'I2: ' + matrixReport(violations, rows.length));
+  assert.ok(rows.some(row => row.delivered.includes('recovery')), 'the table does contain genuine recoveries');
+  assert.ok(rows.filter(row => row.delivered.length > 1 || row.delivered.some(kind => kind !== 'recovery')).length === 0, 'no combination sends anything but at most one recovery');
+});
+
+test('F003 invariants I3: an explicit failure without current-run evidence is observed in that run with its kind; with current-run evidence a condition with its kind exists after the run', async t => {
+  const rows = (await runMatrix(t)).filter(row => isFailureGroup(row.group));
+  const violations = rows.filter(row => {
+    const condition = row.conditions[taskKey()];
+    const earlier = row.prior === 'degraded-same' || row.prior === 'open-same';
+    if (isCurrentRunEvidence(row.evidence)) return !(condition?.kind === row.group && condition.runs === (earlier ? 3 : 0));
+    return !(condition?.kind === row.group && condition.runs === (earlier ? 4 : 1));
+  }).map(row => row.label + ' (condition ' + JSON.stringify(row.conditions[taskKey()] ?? null) + ')');
+  assert.deepEqual(violations, [], 'I3: ' + matrixReport(violations, rows.length));
+});
+
+test('F003 invariants I4 and I7: a failed probe with no current-run acknowledgement in any task observes the service condition; with one the service condition is carried, not created, and run health agrees', async t => {
+  const rows = (await runMatrix(t)).filter(row => row.probe === 'failed');
+  const violations = rows.filter(row => {
+    const service = row.conditions['*'];
+    if (isCurrentRunEvidence(row.evidence)) return service !== undefined;
+    return !(service?.kind === 'service' && service.runs === 1 && row.health === 'failed');
+  }).map(row => row.label + ' (service condition ' + JSON.stringify(row.conditions['*'] ?? null) + ', health ' + row.health + ')');
+  assert.deepEqual(violations, [], 'I4/I7: ' + matrixReport(violations, rows.length));
+  const quiet = (await runMatrix(t)).filter(row => row.probe !== 'failed' && row.conditions['*'] !== undefined).map(row => row.label);
+  assert.deepEqual(quiet, [], 'a healthy or unknown probe never creates the service condition');
+});
+
+test('F003 invariants I5: a recovery that is owed but not delivered outside an open incident is notification_pending with status exit 4', async t => {
+  const rows = await runMatrix(t);
+  const owedOutside = rows.filter(row => row.owed !== null && row.incident !== 'open');
+  assert.ok(owedOutside.length > 0, 'the table has held recoveries');
+  const violations = owedOutside.filter(row => !(row.pending === true && row.statusExit === 4)).map(row => row.label + ' (pending ' + row.pending + ', exit ' + row.statusExit + ')');
+  assert.deepEqual(violations, [], 'I5: ' + matrixReport(violations, owedOutside.length));
+  const held = owedOutside.filter(row => row.statusPending !== 'held' && row.statusPending !== 'retrying');
+  assert.deepEqual(held.map(row => row.label), [], 'status labels them held or retrying');
+});
+
+test('F003 invariants I6: for failure categories, progress between runs never changes the result of a run: with and without it (or on a first sighting) conditions, incident, health, notices and pending are identical', async t => {
+  const rows = await runMatrix(t);
+  const signature = row => JSON.stringify({ health: row.health, project: row.projectHealth, incident: row.incident, delivered: row.delivered, pending: row.pending, statusExit: row.statusExit, owed: row.owed !== null,
+    conditions: Object.fromEntries(Object.entries(row.conditions).map(([key, value]) => [key, [value.kind, value.runs, value.observed_ms]])) });
+  const find = (group, evidence, probe, prior) => rows.find(row => row.group === group && row.evidence === evidence && row.probe === probe && row.prior === prior);
+  const violations = [];
+  let pairs = 0;
+  for (const group of MATRIX_FAILURES) for (const probe of MATRIX_PROBES) for (const prior of MATRIX_PRIORS) {
+    for (const [plain, withH] of [['none', 'H'], ['none', 'H-first'], ['C', 'C+H']]) {
+      pairs += 1;
+      if (signature(find(group, plain, probe, prior)) !== signature(find(group, withH, probe, prior))) violations.push(group + ' / ' + plain + ' vs ' + withH + ' / probe ' + probe + ' / prior ' + prior);
+    }
+  }
+  assert.ok(pairs > 0);
+  assert.deepEqual(violations, [], 'I6: ' + matrixReport(violations, pairs));
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F003 repair round 1 (decision 002): R1 a legacy timeout or watchdog pass after window progress never proves recovery
+// (hold reason `interrupted`), R3 the matrix pins the status label, R4 a pre-lock merge with a recovery held for H alone.
+
+/** A legacy runtime (it refuses --deadline-seconds) whose `sync status` and `sync <task>` answers are set per run through `plan`. */
+function f3LegacyRig(t, { probe = () => UP(), lock = false } = {}) {
+  const plan = { before: null, after: null, calls: 0, sync: null, hang: false };
+  const script = argv => {
+    if (argv.includes('--deadline-seconds')) return USAGE_REFUSAL();
+    if (argv[3] === 'status') { plan.calls += 1; return { exitCode: 0, stdout: JSON.stringify(legacyStatus([plan.calls === 1 ? plan.before : plan.after])) }; }
+    if (plan.hang) return { hang: true };
+    return { exitCode: plan.sync.status === 'synced' ? 0 : 1, stdout: JSON.stringify(plan.sync) };
+  };
+  const rg = (lock ? lockRig : rig)(t, { script, probe: () => probe(rg) });
+  const minute = () => Math.round((rg.clock.now - T0) / MIN);
+  const output = (status, error, success, pending) => ({ kind: 'kordrun-audit-sync', task: A1, status, last_error: error, last_success_at: success, pending: { ...SYNCED, documents: pending } });
+  rg.minute = minute;
+  rg.plan = plan;
+  rg.output = output;
+  /** One run at an absolute minute; `set` fills the plan first. Returns the run result with the notices it sent and the saved state. */
+  rg.runAtMinute = async (min, set, { afterSpawn = null } = {}) => {
+    Object.assign(plan, { before: null, after: null, sync: null, hang: false, calls: 0 }, set);
+    const sent = rg.calls.notifies.length;
+    const delta = T0 + min * MIN - rg.clock.now;
+    const running = rg.run(delta);
+    if (afterSpawn) await afterSpawn();
+    const result = await running;
+    return { result, notices: rg.calls.notifies.slice(sent).map(message => kindOf(message.title)), bodies: rg.calls.notifies.slice(sent).map(message => message.body), state: rg.read('state.json') };
+  };
+  return rg;
+}
+
+/** The reviewer's scenario up to minute 30: unresolved network failures with nothing new in the window, the incident notice at 30. */
+async function f3LegacyOutage(rg) {
+  const old = iso(T0 - 60 * MIN);
+  const kinds = [];
+  for (const min of at(0, 30)) {
+    const run = await rg.runAtMinute(min, { before: f3LegacyEntry(old, 2), after: f3LegacyEntry(old, 2), sync: rg.output('offline', 'http-503', old, 1) });
+    kinds.push(run.notices);
+  }
+  assert.deepEqual(kinds, [[], [], [], [], [], [], ['incident']], 'the incident notice is delivered at 30: ' + JSON.stringify(kinds));
+  return old;
+}
+
+/** Minute 35: a pass that ended in a failure after a window acknowledgement and was converted to budget (progressing). Asserts the repaired behaviour. */
+async function f3LegacyAssertHeld(rg, run, label) {
+  const state = run.state;
+  assert.equal(state.conditions[taskKey('alpha', A1)], undefined, label + ': the F001 rule stays, the converted task is progressing and its condition is cleared: ' + JSON.stringify(state.conditions));
+  assert.equal(run.result.latest.projects[0].category, 'budget', label + ': the task is budget');
+  assert.equal(run.result.latest.projects[0].health, 'progressing', label + ': and progressing');
+  assert.deepEqual(run.notices, [], label + ': no recovery is delivered at 35: ' + JSON.stringify(run.notices));
+  assert.equal(state.incident.status, 'ok');
+  assert.equal(Date.parse(state.recovery_owed?.incident_id), T0, label + ': the recovery stays owed for the minute-0 incident: ' + JSON.stringify(state.recovery_owed));
+  assert.equal(state.recovery_owed?.held_reason, 'interrupted', label + ': held because the pass was interrupted');
+  assert.equal(run.result.latest.notification_pending, true, label + ': the held recovery is pending');
+  const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual([status.exitCode, status.status.pending_notification?.state, status.status.recovery_owed?.held_reason], [4, 'held', 'interrupted'], label + ': status shows it as held');
+}
+async function f3LegacyGenuine(rg, label) {
+  const inside35 = iso(T0 + 35 * MIN - 6000), inside40 = iso(T0 + 40 * MIN - 6000);
+  const forty = await rg.runAtMinute(40, { before: f3LegacyEntry(inside35, 2), after: f3LegacyEntry(inside40, 0), sync: rg.output('synced', null, inside40, 0) });
+  assert.deepEqual(forty.notices, ['recovery'], label + ': a genuine synced run delivers exactly one recovery: ' + JSON.stringify(forty.notices));
+  assert.ok(forty.bodies[0].includes(stampAt(0)), label + ': it names the minute-0 incident: ' + forty.bodies[0]);
+  assert.equal(forty.state.recovery_owed, null);
+  const fortyFive = await rg.runAtMinute(45, { before: f3LegacyEntry(inside40, 0), after: f3LegacyEntry(inside40, 0), sync: null });
+  assert.deepEqual(fortyFive.notices, [], label + ': none at 45');
+}
+
+test('F003 R1 (legacy, timeout): a pass that ends in a timeout after a success inside the window is progressing budget and clears its condition, but never proves recovery: the recovery is held as interrupted, then delivered once at the genuine recovery', async t => {
+  const rg = f3LegacyRig(t);
+  const old = await f3LegacyOutage(rg);
+  const inside35 = iso(T0 + 35 * MIN - 6000);
+  const run = await rg.runAtMinute(35, { before: f3LegacyEntry(old, 2), after: f3LegacyEntry(inside35, 1), sync: rg.output('offline', 'timeout', inside35, 1) });
+  await f3LegacyAssertHeld(rg, run, 'timeout');
+  await f3LegacyGenuine(rg, 'timeout');
+});
+
+test('F003 R1 (legacy, watchdog kill): a pass killed by the watchdog after a success inside the window is progressing budget but never proves recovery', async t => {
+  const rg = f3LegacyRig(t);
+  const old = await f3LegacyOutage(rg);
+  const inside35 = iso(T0 + 35 * MIN - 6000);
+  const before = rg.calls.spawns.length;
+  const run = await rg.runAtMinute(35, { before: f3LegacyEntry(old, 2), after: f3LegacyEntry(inside35, 1), hang: true }, { afterSpawn: async () => {
+    await rg.spawned(before + 2);
+    const watchdog = rg.calls.timers.filter(timer => timer.ms === (120 + 60) * 1000 && !timer.cancelled).at(-1);
+    assert.ok(watchdog, 'the per-task watchdog of 180 s is armed: ' + rg.calls.timers.map(timer => timer.ms));
+    watchdog.fn();
+  } });
+  assert.equal(rg.calls.kills.length, 1, 'the watchdog killed the task run');
+  await f3LegacyAssertHeld(rg, run, 'watchdog');
+  await f3LegacyGenuine(rg, 'watchdog');
+});
+
+test('F003 R1 (legacy, failed probe): the outage started while the probe was healthy, so no service condition exists; at 35 the probe fails too and the converted pass still does not prove recovery (the acknowledgement suppresses the service condition)', async t => {
+  const rg = f3LegacyRig(t, { probe: rig35 => (rig35.minute() === 35 ? DOWN() : UP()) });
+  const old = await f3LegacyOutage(rg);
+  assert.equal(rg.read('state.json').conditions['*'], undefined, 'no service condition before 35');
+  const inside35 = iso(T0 + 35 * MIN - 6000);
+  const run = await rg.runAtMinute(35, { before: f3LegacyEntry(old, 2), after: f3LegacyEntry(inside35, 1), sync: rg.output('offline', 'timeout', inside35, 1) });
+  assert.equal(run.state.conditions['*'], undefined, 'the acknowledgement in the window is current-run evidence: no service condition');
+  await f3LegacyAssertHeld(rg, run, 'failed probe');
+  await f3LegacyGenuine(rg, 'failed probe');
+});
+
+test('F003 R3 (matrix, status label): every recovery held outside an open incident (conditions, a non-ok incident, run health, progress between runs alone) is labelled held by status, never retrying', async t => {
+  const rows = (await runMatrix(t)).filter(row => row.owed !== null && row.incident !== 'open');
+  assert.ok(rows.length > 0);
+  const wrong = rows.filter(row => row.statusPending !== 'held').map(row => row.label + ' (label ' + row.statusPending + ', conditions ' + Object.keys(row.conditions).length + ', incident ' + row.incident + ', health ' + row.health + ')');
+  assert.deepEqual(wrong, [], 'R3: ' + matrixReport(wrong, rows.length));
+  const reasons = new Set(rows.map(row => (Object.keys(row.conditions).length > 0 ? 'conditions' : row.incident !== 'ok' ? 'incident' : ['failed', 'stalled'].includes(row.health) ? 'run-health' : isHistoricalAlone(row) ? 'historical' : 'other')));
+  assert.ok(reasons.has('conditions') && reasons.has('historical'), 'the held rows include conditions and progress between runs alone: ' + [...reasons]);
+});
+
+test('F003 R3 (matrix, status label): a recovery whose send fails in an otherwise healthy run is labelled retrying, pending, with status exit 4', async t => {
+  let current = null;
+  const rg = rig(t, { script: () => ({ exitCode: current.status === 'synced' ? 0 : 1, stdout: JSON.stringify(syncOut([current])) }), probe: () => UP(), notify: () => ({ ok: false, code: 'toast-failed' }) });
+  mkdirSync(rg.root, { recursive: true });
+  const rows = [];
+  let index = 0;
+  for (const evidence of ['none', 'H', 'C']) for (const prior of ['ok-owed', 'open-same']) {
+    current = matrixTask('synced', evidence);
+    writeFileSync(join(rg.root, 'state.json'), JSON.stringify(matrixState('synced', evidence, prior)));
+    rg.clock.now = MATRIX_NOW; rg.clock.mono = 1000 + index * 10 * MIN;
+    rg.deps.pid = 20000 + index; index += 1;
+    const result = await runLauncher({ config: rg.config, deps: rg.deps });
+    const state = rg.read('state.json');
+    const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: MATRIX_NOW });
+    rows.push({ label: 'synced / ' + evidence + ' / prior ' + prior, attempts: state.recovery_owed?.attempts, held: state.recovery_owed?.held_reason ?? null, pending: result.latest.notification_pending,
+      label2: status.status.pending_notification?.state, exit: status.exitCode, incident: state.incident.status });
+  }
+  assert.equal(rows.length, 6);
+  const wrong = rows.filter(row => !(row.attempts >= 1 && row.held === null && row.incident === 'ok' && row.label2 === 'retrying' && row.pending === true && row.exit === 4)).map(row => JSON.stringify(row));
+  assert.deepEqual(wrong, [], 'R3: the failed send is retrying, not held: ' + wrong.join(' | '));
+});
+
+test('F003 R4 (guard): a pre-lock incident delivered at 30, then a holder run at 35 with a busy task that progressed on H alone: incident ok, no "lock cleared", no recovery, held as historical, alerts empty; one recovery at 40, a clean synced run with no historical or interrupted marker', async t => {
+  const rg = retryRig(t, { lock: true, tasksAt: (project, min) => [min === 35 ? f3Task('busy', { success: outsideAt(33) }) : tk(B1, 'synced')] });
+  foreignLockText(rg);
+  await walk(rg, at(0, 30));
+  assert.equal(rg.delivered[0].title, 'Kordrun sync launcher needs attention', 'the pre-lock incident is delivered at 30');
+  assert.ok(alertFiles(rg).some(name => name.startsWith('prelock-') && name.endsWith('.notified')), 'and recorded in the ledger: ' + alertFiles(rg));
+  const [r35] = await walk(rg, [35], { hook: () => removeLock(rg) });
+  assert.deepEqual(r35.delivered.map(item => item.kind), [], 'nothing is delivered at 35: no "lock cleared", no recovery');
+  const state = rg.read('state.json');
+  assert.equal(state.incident.status, 'ok');
+  assert.equal(state.recovery_owed?.held_reason, 'historical', JSON.stringify(state.recovery_owed));
+  assert.equal(Date.parse(state.recovery_owed?.incident_id), T0, 'the obligation names the merged incident (since minute 0)');
+  assert.deepEqual(alertFiles(rg), [], 'the ledger is cleared after the merge');
+  assert.equal(r35.latest.notification_pending, true);
+  const status = launcher.readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual([status.exitCode, status.status.pending_notification?.state], [4, 'held']);
+  const later = await walk(rg, at(40, 50));
+  assert.deepEqual(later.map(step => step.delivered.map(item => item.kind)), [['recovery'], [], []], 'exactly one recovery at 40, a clean synced run');
+  assert.ok(rg.delivered.at(-1).body.includes(stampAt(0)), 'it names the merged incident: ' + rg.delivered.at(-1).body);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F003 repair round 2 (decision 003): N4 hold-reason precedence (state, then run-health, historical, interrupted) across two
+// projects, and an interrupted legacy pass in a pre-lock merge run. Guards for behaviour that already exists.
+
+const BETA_C = 'work/audit/c';
+/** Two projects through runLauncher: alpha is a legacy runtime (it refuses --deadline-seconds), beta a new one; `plan` holds the answers of the next run. */
+function f3MixedRig(t) {
+  const plan = { alpha: { before: null, after: null, calls: 0, sync: null }, beta: [] };
+  const script = (argv, { cwd }) => {
+    if (basename(cwd) === 'beta') return { exitCode: plan.beta.every(item => item.status === 'synced') ? 0 : 1, stdout: JSON.stringify(syncOut(plan.beta)) };
+    if (argv.includes('--deadline-seconds')) return USAGE_REFUSAL();
+    if (argv[3] === 'status') { plan.alpha.calls += 1; return { exitCode: 0, stdout: JSON.stringify(legacyStatus([plan.alpha.calls === 1 ? plan.alpha.before : plan.alpha.after])) }; }
+    return { exitCode: plan.alpha.sync.status === 'synced' ? 0 : 1, stdout: JSON.stringify(plan.alpha.sync) };
+  };
+  const rg = rig(t, { projects: ['alpha', 'beta'], script });
+  const output = (status, error, success, pending) => ({ kind: 'kordrun-audit-sync', task: A1, status, last_error: error, last_success_at: success, pending: { ...SYNCED, documents: pending } });
+  rg.step = async (min, { alpha, beta }) => {
+    Object.assign(plan.alpha, { before: null, after: null, sync: null, calls: 0 }, alpha);
+    plan.beta = beta;
+    const sent = rg.calls.notifies.length;
+    const result = await rg.run(T0 + min * MIN - rg.clock.now);
+    return { result, notices: rg.calls.notifies.slice(sent).map(message => kindOf(message.title)), state: rg.read('state.json') };
+  };
+  /** Alpha: a network failure with nothing new; beta: a failing task with an older success. Both unresolved from 0, the incident is notified at 30. */
+  rg.outage = async () => {
+    const old = iso(T0 - 60 * MIN), notices = [];
+    for (const min of at(0, 30)) notices.push((await rg.step(min, { alpha: { before: f3LegacyEntry(old, 2), after: f3LegacyEntry(old, 2), sync: output('offline', 'http-503', old, 1) }, beta: [f3Task('http-5xx', { success: old })] })).notices);
+    assert.deepEqual(notices, [[], [], [], [], [], [], ['incident']], 'the incident is notified at 30: ' + JSON.stringify(notices));
+    assert.equal(rg.read('state.json').incident.status, 'open');
+    assert.deepEqual(Object.keys(rg.read('state.json').conditions).sort(), [taskKey('alpha', A1), taskKey('beta', B1)]);
+    return old;
+  };
+  /** Alpha's interrupted pass at `min`: a success inside the invocation window, then a timeout. */
+  rg.interrupted = (min, previous) => { const inside = iso(T0 + min * MIN - 6000); return { before: f3LegacyEntry(previous, 2), after: f3LegacyEntry(inside, 1), sync: output('offline', 'timeout', inside, 1) }; };
+  return rg;
+}
+const projectOf = (run, name) => run.result.latest.projects.find(project => project.name === name);
+
+test('F003 N4 precedence: an interrupted legacy pass (alpha) and a busy task that progressed on between-runs evidence alone (beta) hold the recovery as historical, not interrupted', async t => {
+  const rg = f3MixedRig(t);
+  const old = await rg.outage();
+  const run = await rg.step(35, { alpha: rg.interrupted(35, old), beta: [f3Task('busy', { success: outsideAt(33) })] });
+  assert.deepEqual([projectOf(run, 'alpha').category, projectOf(run, 'alpha').health, projectOf(run, 'beta').category, projectOf(run, 'beta').health], ['budget', 'progressing', 'busy', 'progressing'], JSON.stringify(run.result.latest.projects));
+  assert.deepEqual(run.state.conditions, {}, 'no condition remains');
+  assert.equal(run.state.incident.status, 'ok');
+  assert.deepEqual(run.notices, [], 'no recovery: ' + JSON.stringify(run.notices));
+  assert.equal(Date.parse(run.state.recovery_owed?.incident_id), T0, JSON.stringify(run.state.recovery_owed));
+  assert.equal(run.state.recovery_owed?.held_reason, 'historical', 'both markers are present and the earlier reason wins: ' + JSON.stringify(run.state.recovery_owed));
+  assert.equal(run.result.latest.notification_pending, true);
+  const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual([status.exitCode, status.status.pending_notification?.state, status.status.recovery_owed?.held_reason], [4, 'held', 'historical']);
+});
+
+test('F003 N4 precedence: once a condition exists (another beta task fails with no evidence) the same two markers hold the recovery as state', async t => {
+  const rg = f3MixedRig(t);
+  const old = await rg.outage();
+  const first = await rg.step(35, { alpha: rg.interrupted(35, old), beta: [f3Task('busy', { success: outsideAt(33) })] });
+  assert.equal(first.state.recovery_owed?.held_reason, 'historical', 'the setup holds the recovery at 35');
+  const inside35 = iso(T0 + 35 * MIN - 6000);
+  const run = await rg.step(40, { alpha: rg.interrupted(40, inside35), beta: [f3Task('busy', { success: outsideAt(38) }), f3Task('http-5xx', { task: BETA_C, success: iso(T0 - 60 * MIN) })] });
+  assert.deepEqual([projectOf(run, 'alpha').health, projectOf(run, 'beta').health], ['progressing', 'failed'], JSON.stringify(run.result.latest.projects));
+  assert.deepEqual(Object.keys(run.state.conditions), [taskKey('beta', BETA_C)], 'the failing task is a condition: ' + JSON.stringify(run.state.conditions));
+  assert.notEqual(run.state.incident.status, 'ok');
+  assert.deepEqual(run.notices, [], 'nothing is delivered: ' + JSON.stringify(run.notices));
+  assert.equal(Date.parse(run.state.recovery_owed?.incident_id), T0, 'the obligation is kept: ' + JSON.stringify(run.state.recovery_owed));
+  assert.equal(run.state.recovery_owed?.held_reason, 'state', 'a condition outranks historical and interrupted: ' + JSON.stringify(run.state.recovery_owed));
+  assert.equal(run.result.latest.notification_pending, true);
+  const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual([status.exitCode, status.status.pending_notification?.state, status.status.recovery_owed?.held_reason], [4, 'held', 'state']);
+});
+
+test('F003 N4 precedence: an interrupted legacy pass alone (alpha, beta synced, no between-runs evidence) holds the recovery as interrupted', async t => {
+  const rg = f3MixedRig(t);
+  const old = await rg.outage();
+  const run = await rg.step(35, { alpha: rg.interrupted(35, old), beta: [tk(B1, 'synced')] });
+  assert.deepEqual([projectOf(run, 'alpha').category, projectOf(run, 'alpha').health, projectOf(run, 'beta').health], ['budget', 'progressing', 'healthy'], JSON.stringify(run.result.latest.projects));
+  assert.deepEqual(run.state.conditions, {});
+  assert.equal(run.state.incident.status, 'ok');
+  assert.deepEqual(run.notices, [], 'no recovery: ' + JSON.stringify(run.notices));
+  assert.equal(run.state.recovery_owed?.held_reason, 'interrupted', JSON.stringify(run.state.recovery_owed));
+  assert.equal(run.result.latest.notification_pending, true);
+  const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual([status.exitCode, status.status.pending_notification?.state, status.status.recovery_owed?.held_reason], [4, 'held', 'interrupted']);
+});
+
+test('F003 N4 merge: a pre-lock incident delivered at 30, then a holder run at 35 whose only task is a legacy pass interrupted after a window success: incident ok, no "lock cleared", no recovery, held as interrupted, alerts empty; one recovery at the next clean synced run', async t => {
+  const rg = f3LegacyRig(t, { lock: true });
+  foreignLockText(rg);
+  const old = iso(T0 - 60 * MIN);
+  const blocked = [];
+  for (const min of at(0, 30)) blocked.push(await rg.runAtMinute(min, {}));
+  assert.deepEqual(blocked.map(run => run.result.exitCode), blocked.map(() => 5), 'blocked until the lock is removed');
+  assert.deepEqual(blocked.map(run => run.notices), [[], [], [], [], [], [], ['incident']], 'the pre-lock incident is delivered at 30');
+  assert.equal(rg.calls.notifies.at(-1).title, 'Kordrun sync launcher needs attention');
+  assert.ok(alertFiles(rg).some(name => name.startsWith('prelock-') && name.endsWith('.notified')), 'and recorded in the ledger: ' + alertFiles(rg));
+  removeLock(rg);
+  const inside35 = iso(T0 + 35 * MIN - 6000);
+  const run = await rg.runAtMinute(35, { before: f3LegacyEntry(old, 2), after: f3LegacyEntry(inside35, 1), sync: rg.output('offline', 'timeout', inside35, 1) });
+  assert.deepEqual([run.result.latest.projects[0].category, run.result.latest.projects[0].health], ['budget', 'progressing'], JSON.stringify(run.result.latest.projects));
+  assert.equal(run.state.incident.status, 'ok');
+  assert.deepEqual(run.state.conditions, {});
+  assert.deepEqual(run.notices, [], 'no "lock cleared" and no recovery: ' + JSON.stringify(run.notices));
+  assert.equal(run.state.recovery_owed?.held_reason, 'interrupted', JSON.stringify(run.state.recovery_owed));
+  assert.equal(Date.parse(run.state.recovery_owed?.incident_id), T0, 'the obligation names the merged incident (since minute 0)');
+  assert.deepEqual(alertFiles(rg), [], 'the ledger is cleared after the merge');
+  assert.equal(run.result.latest.notification_pending, true);
+  const status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.deepEqual([status.exitCode, status.status.pending_notification?.state, status.status.recovery_owed?.held_reason], [4, 'held', 'interrupted']);
+  await f3LegacyGenuine(rg, 'merge');
 });

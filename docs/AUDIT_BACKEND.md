@@ -492,7 +492,7 @@ unit, and writes no `state.json`, `sync-latest.json` or `history.jsonl`; see [Sy
 5. Classify every listed task, update the conditions, merge a notified lock incident (see
    [Sync launcher lock](#sync-launcher-lock)), advance the incident machine and send local notifications, judged on the
    state after the merge and the advance: first the incident or reminder notice that is still true, or the owed recovery
-   notice when the run is healthy, then, if a lock incident was merged and the incident stays open, a "lock cleared"
+   notice when the run is healthy on its own evidence, then, if a lock incident was merged and the incident stays open, a "lock cleared"
    notice. A retained notice that is no longer true is dropped (see the retry rules under
    [Incident rules and notifications](#scheduled-sync-and-monitoring)).
 
@@ -502,19 +502,53 @@ and tries the flag again after 24 h. Tasks with only blocked documents are liste
 this change also lacks the new locks (mixed-version window).
 
 **Task outcomes.** The launcher classifies every task the runtime lists (every entry of `sync --all`, including those it
-did not reach; in legacy mode every task of `sync status` together with the per-task runs). Each gets one outcome:
+did not reach; in legacy mode every task of `sync status` together with the per-task runs).
+
+Two kinds of upload evidence are kept apart:
+- **Current-run evidence (C):** uploads this run acknowledged. In new mode that is the task's `progress` above 0. In
+  legacy mode it is the invocation window: a `last_success_at` in the run's output or in `status_after` later than the
+  task's entry in `status_before` (an entry that says "never" counts any success).
+- **Between-runs evidence (H):** a success that happened between scheduled runs, for example by autoSync, a manual
+  sync or another process. In new mode that is a `last_success_at` later than at the previous observation of the task
+  (a task seen for the first time counts a success within the last interval). In legacy mode it is a success later
+  than the task memory when `status_before` has no entry for the task.
+- Pending falling by itself is never evidence (in legacy mode it stays the `progress` display figure), and neither is
+  a `rejected` result.
+
+H says only that uploads worked at some earlier time. It says nothing about this run, so it can never hide a failure
+that this run observed. Each task gets one outcome:
 - `resolved`: `synced` and not rejected.
-- `progressing`: acknowledged uploads only, that is the runtime's `progress` above 0, or `last_success_at` later than at
-  the previous observation of that task (a task seen for the first time counts a success within the last interval).
-  Pending falling by itself is not progress, and neither is a `rejected` result.
-- `held`: a failure category (network, http, timeout, lock, watchdog) in a run that also acknowledged uploads. The
-  condition neither clears nor counts as an observed failure in that run.
+- `progressing`: a stalled kind (`busy`, `journal-busy`, `budget`, `backoff`) with C or H: another process or an
+  earlier pass is draining the task. When it rests on H alone it is marked `historical`: it clears the task's condition
+  but never proves a recovery (see the recovery obligation below).
+- `held`: an explicit failure (every failed kind except `rejected`: network, `service-unreachable`, timeout, tls, http,
+  `error`, `invalid-output`, `not-configured`, `lock-error`, `lock-unverifiable`) **in a run that itself acknowledged
+  uploads (C)** before failing. H never makes a failure held. See the partial-progress rule below. A legacy timeout or
+  watchdog kill is never `held`: with C it is a progressing `budget` pass (the legacy runtime has no deadline signal)
+  marked `interrupted`, which clears its condition but never proves a recovery; without C it is unresolved.
 - `waiting`: not reached (new mode), or planned but not attempted in this run (legacy mode, with uploadable pending). Its
   condition is carried unchanged. In legacy mode a listed task that was not attempted and has nothing pending and no
   rejection is `resolved`.
-- `unresolved(kind)`: everything else. The kind is the runtime category (`rejected`, `network`, `backoff`, `budget`
-  without progress, ...), and a busy or journal-busy lock is unresolved from its first sighting, with no extra
-  stall threshold.
+- `unresolved(kind)`: everything else, including an explicit failure with H alone or no evidence. The kind is the
+  runtime category (`rejected`, `network`, `backoff`, `budget` without progress, ...), and a busy or journal-busy lock
+  is unresolved from its first sighting, with no extra stall threshold. In legacy mode a timeout or watchdog kill
+  without C is unresolved (`network` or `watchdog-killed`).
+
+**Partial progress, then a failure (rule R-C).** When a run acknowledges some batches for a task and then ends in an
+explicit failure, the task is `held`:
+- its condition is created if absent (with this run's kind, `since` now, 0 runs and no observed time) or keeps its
+  runs and time and takes this run's kind;
+- it is visible: the task, project and run health are `failed`, and the condition shows in the summary and in `status`;
+- it is not observed in that run, so it adds no observed time and does not count toward the incident threshold;
+- it keeps the incident from closing and holds an owed recovery, because the condition set is not empty;
+- a later run clears it (resolved or progressing) or observes and times it (a failure without C), from that run on;
+- the 6 h `slow-drain` cap still applies.
+
+Why: a batch that keeps failing stays first in the outbox, so a persistent failure produces runs that upload nothing,
+and those are observed and timed as usual. A run that uploads something every time and still ends in a failure is an
+intermittent service that keeps draining, which must not alert after 30 minutes. Timing every such failure would alert
+during legitimate drains; ignoring it (the behaviour before F003) hid it completely when no condition existed and could
+let a recovery out of a run that exited 1.
 
 **Conditions.** `state.json` keeps the open conditions, written by the holder only. The keys are `<project>/<task>`
 (the task's sync condition), `<project>/<task>/blocked` (blocked documents), `<project>/*` (a project-level failure) and
@@ -523,7 +557,8 @@ did not reach; in legacy mode every task of `sync status` together with the per-
   `task-missing`, `listing-empty`, `state-corrupt`, `service`.
 - A kind change keeps `since`, so continuity holds across category changes and task order.
 - A task's condition is cleared only by observing that task `resolved` or `progressing`. A synced sibling task, a
-  healthy project, another project and a healthy probe never clear it, so **nothing masks another condition**.
+  healthy project, another project and a healthy probe never clear it, so **nothing masks another condition**. A `held`
+  task creates or keeps its condition without observing it (rule R-C above).
   **Restored connectivity alone is not recovery**: a healthy probe clears only the run-level `service` condition.
 - Blocked documents have their own key and are cleared only by observing a blocked count of 0; progress does not clear
   them.
@@ -543,18 +578,22 @@ did not reach; in legacy mode every task of `sync status` together with the per-
   `state.json` has no conditions (an upgrade).
 - **Rebuild rule:** until every listed task has been observed `resolved` or `progressing` at least once since the
   rebuild, the incident cannot close, even when the condition set is empty. A task whose progress rests only on the
-  first-sighting rule (a success within the last interval at its first sighting, no progress counts) is cleared or held
-  as before, but does not count as seen for this rule.
+  first-sighting rule (a success within the last interval at its first sighting, no progress counts) is cleared as
+  before when it is progressing, but does not count as seen for this rule.
 - Conditions of projects that are no longer in the configuration are dropped with a log event. If that empties the set
   and no condition was cleared by observation in that run, and the run merged no notified lock incident, the incident
   closes silently: its pending notice is dropped and a recovery owed for that incident ends. A recovery still owed for an **earlier** incident survives and is sent in
-  that healthy run. If a condition was cleared by observation, or the run merged a notified lock incident (its lock
-  has cleared), the incident closes with the one recovery notice.
+  that healthy run, subject to the recovery conditions below. If a condition was cleared by observation, or the run merged a notified lock incident (its lock
+  has cleared), the incident closes with the one recovery notice, subject to the recovery conditions below: when they do
+  not hold (for example a task progressed only on between-runs evidence), the incident still closes, the recovery stays
+  owed and held, and the next run that meets them sends it.
 - Display health of a condition: `blocked`, `busy`, `journal-busy`, `backoff`, `budget`, `slow-drain`, `task-missing`,
   `listing-empty`, `not-reached` and `state-corrupt` are `stalled`; every other kind (the failure categories, `service`,
-  `rejected`) is `failed`. `waiting` is `neutral`. Ranking: **failed > stalled > neutral > progressing > healthy**. A
-  project or run is `healthy` only when it has no condition and every task is resolved or progressing. A run is also
-  `failed` when the probe was unhealthy and no project made progress.
+  `rejected`) is `failed`. `waiting` is `neutral`; a `held` task has the health of its kind (`failed`). Ranking:
+  **failed > stalled > neutral > progressing > healthy**. A project or run is `healthy` only when it has no condition
+  and every task is resolved or progressing. A run is also `failed` when the probe was unhealthy and no task in any
+  project has current-run evidence (C); that same test decides whether the run-level `service` condition is observed,
+  so run health and conditions always agree, and progress between runs never hides a failed probe.
 
 **Incident rules and notifications.** The incident follows the condition set.
 - A run that observes at least one condition starts a degraded period. Time accumulates **once**, on observed time: each
@@ -569,8 +608,8 @@ did not reach; in legacy mode every task of `sync status` together with the per-
   `min_consecutive` runs (3) observed a condition and `boot_grace_minutes` (10) of system uptime have passed. A busy lock
   seen from the first run therefore opens the incident at about the 30-minute mark, within the slack `S` and the jitter of
   the start times, and not a whole interval later. One notification is sent.
-- A progressing drain that is not `slow-drain` opens no incident. Carried conditions (`held`, `waiting`) are not
-  observed, so they neither add time nor reset it.
+- A progressing drain that is not `slow-drain` opens no incident. Held and waiting conditions are not observed, so they
+  neither add time nor reset it; a held condition still keeps the incident from closing.
 - A reminder follows every `reminder_hours` (6) while it stays open: it is due when the time since the last reminder (or
   since the incident notice) plus `S` reaches `reminder_hours`, because the notice time is stamped after the toast.
 - It **closes only when the condition set is empty** through observation (and the rebuild rule allows it). Partial
@@ -578,20 +617,29 @@ did not reach; in legacy mode every task of `sync status` together with the per-
 - **Recovery obligation.** Once an attention notice is delivered (the incident notice, a reminder, or a lock incident
   that a holder run merges), a recovery notice is owed for the incident of the most recent such notice (`state.json`
   field `recovery_owed`). It is sent only by a holder run that is **healthy after its merge and incident advance**: no
-  open condition, no incomplete rebuild and the incident closed. In any other run it is **held**: not sent and not
-  counted as an attempt. A held recovery never delays an incident or reminder notice: a new outage is notified from its
-  own start, and the recovery that follows names the incident of the latest delivered notice. Runs that did not get the
-  lock (exit 5) and overlap runs never touch it.
+  open condition, no incomplete rebuild and the incident closed, and, since F003, **a run health of `healthy`,
+  `progressing` or `neutral`, no task that progressed on between-runs evidence alone** (the `historical` marker) **and no
+  legacy timeout or watchdog pass converted to a progressing `budget`** (the `interrupted` marker). A run that rests on
+  H alone may clear conditions and close the incident, but it does not prove recovery, because only this run's own
+  uploads show that sync works now; an interrupted legacy pass also clears its condition, but the run itself failed. In
+  any other run the recovery is **held**: not sent and not counted as an attempt; the hold reason is saved as
+  `recovery_owed.held_reason`: the first that applies of `state` (a condition, an incomplete rebuild or an incident that
+  is not closed), `run-health`, `historical` and `interrupted`. A `state.json` without it is still read. A held
+  recovery never delays an incident or reminder notice: a new outage is notified from its own start, and the recovery
+  that follows names the incident of the latest delivered notice. Runs that did not get the lock (exit 5) and overlap
+  runs never touch it.
 - **Retries.** A notice that fails to send is retried on later runs, but only while it is still true: a retained
   incident notice only while its incident is open and not yet notified, a retained reminder only while its incident is
   open and notified, and a recovery only in a healthy run (a failed recovery is retried by the next healthy run). A
   newly queued incident or due reminder takes the slot; a retained notice that is no longer true is dropped and logged
   (`notification_superseded:<kind>`). Every send, first or retried, builds its body from the current run's substate
   and conditions; the incident time and the attempt counters are kept.
-- **Invariant:** no recovery notice is ever delivered in a run that is not healthy, and after a delivered attention
-  notice the first healthy run whose toast succeeds delivers exactly one recovery notice, with no second one before a
-  new attention notice. The exceptions are a configuration close (above), a corrupt `state.json` (above) and a failed
-  write of `state.json`, after which a notice already sent can be sent again (see Limitations).
+- **Invariant:** no recovery notice is ever delivered in a run that is not healthy (in particular never in a `failed`
+  or `stalled` run, never on between-runs evidence alone, and never in a run with an interrupted legacy pass), and
+  after a delivered attention notice the first healthy run whose toast succeeds delivers exactly one recovery notice,
+  with no second one before a new attention notice. The exceptions are a configuration close (above), a corrupt
+  `state.json` (above) and a failed write of `state.json`, after which a notice already sent can be sent again (see
+  Limitations).
 - Bodies carry the counts of open condition kinds ("Open conditions: 2 blocked, 1 busy.")
   and never paths. For blocked documents they add the guidance below; for the two manual substates they point to
   [Safe manual recovery](#safe-manual-recovery). The titles are `Kordrun audit sync needs attention`, `Kordrun audit sync
@@ -645,8 +693,11 @@ the guidance points to [Sync launcher lock](#sync-launcher-lock) without an `unl
 incident or reminder notice waits to be delivered, or while a recovery is owed outside an open incident (held, or
 failing to send); during an open incident the owed recovery alone does not count. `pending_notification` gives `kind`,
 `state` (`retrying`, or `held` for a recovery that the last holder run could not send because sync was not yet
-healthy; `status` judges this from the state that run saved and runs no check of its own),
-`incident_id`, `attempts` and `last_code`; `recovery_owed` names the incident a recovery is owed for. Exit 4 while any of
+healthy, the run was failed or stalled, a task progressed on between-runs evidence alone, or a legacy pass was
+interrupted by a timeout or watchdog kill; `status` judges this from the state that run saved and runs no check of its own),
+`incident_id`, `attempts` and `last_code`; `recovery_owed` names the incident a recovery is owed for, with its
+`held_reason` (`state`, `run-health`, `historical` or `interrupted`; null after a send attempt or in an older state).
+Exit 4 while any of
 an open incident, a pending notification, a stale run or an active `launcher_lock` holds.
 
 **Install and upgrade (after merge; the packaged `kordrun` is not used by the scheduled task).**
@@ -710,6 +761,18 @@ an open incident, a pending notification, a stale run or an active `launcher_loc
   second recovery notice (known, not fixed).
 - While a due reminder keeps failing to send it is queued again on every run, so `status` shows `attempts` 1 and a
   `first_attempt_at` that moves forward; the body is current and delivery is unaffected (known, not fixed).
+- Legacy mode (a runtime without `--deadline-seconds`) cannot tell its own uploads from another process's upload that
+  lands inside the same invocation window (between `status_before` and `status_after`), so such an upload counts as
+  current-run evidence: an explicit failure that follows it is `held` (visible, failed, blocking recovery) rather than
+  observed and timed in that run (accepted, F003 G7). A timeout or watchdog kill that follows it is instead a
+  progressing `budget` pass marked `interrupted`: it clears the task's condition (the F001 rule, kept because the legacy
+  runtime has no deadline signal) and holds the recovery (`held_reason: interrupted`). Alternating "window success,
+  then timeout" and "timeout" runs therefore clear the condition on every converted pass and may never reach the
+  30-minute threshold (as before F003). The backstop is `slow-drain`: once the task has not been seen synced for 6 h,
+  the converted passes become an observed `slow-drain` condition that is timed, so the incident alerts about 30 minutes
+  later (at about 6.5 h with a healthy probe). With a failed probe the run-level `service` condition stays in the set
+  on the runs without a window success, so the incident does not reset and alerts much sooner. New mode counts only
+  the run's own acknowledged batches and is not affected.
 - A recovery guard (`launcher.lock.break-*`) left by an owner that cannot be verified also blocks `sync-launcher unlock`
   (outcome `recovering`); it is cleared by hand like the sync lock guards.
 
@@ -772,11 +835,17 @@ Each notice carries guidance for the case (below) and no path.
 
 **The next holder run** merges notified markers into the sync incident (it opens, with the earlier start and the
 marker's notification time, and a recovery is now owed for it) and deletes the ledger. Then the normal machine decides:
-if no sync condition is open, it closes with one `Kordrun audit sync recovered` notice, also when the same run drops
-the conditions of a project removed from the configuration (a merge is never a silent configuration close); otherwise it
-stays open and one
-`Kordrun sync launcher lock cleared` notice says the lock no longer blocks but audit sync still needs attention, with the
-current conditions. A lock incident and a sync incident are one incident. Because the merge marks the incident notified,
+- While sync conditions remain (or an incomplete rebuild keeps the incident from closing), the incident stays open and
+  one `Kordrun sync launcher lock cleared` notice says the lock no longer blocks but audit sync still needs attention,
+  with the current conditions.
+- With an empty condition set, the incident closes, also when the same run drops the conditions of a project removed
+  from the configuration (a merge is never a silent configuration close). One `Kordrun audit sync recovered` notice is
+  sent only if the recovery conditions hold (see the recovery obligation under
+  [Incident rules and notifications](#scheduled-sync-and-monitoring)). Otherwise, for example when a task progressed
+  only on between-runs evidence or a legacy pass was interrupted, neither notice is sent, the ledger is deleted, and the
+  recovery stays owed and held until the next run that meets them.
+
+A lock incident and a sync incident are one incident. Because the merge marks the incident notified,
 a retained, undelivered incident notice is no longer true and is dropped; a reminder that is due is still sent, with a
 current body, before the "lock cleared" notice. If the "lock cleared" notice cannot be shown, the markers are kept and
 it is retried on the next holder run. If the recovery notice cannot be shown, the ledger is still deleted: the owed

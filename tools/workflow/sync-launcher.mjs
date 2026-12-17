@@ -7,11 +7,15 @@
 // conditions, advances the incident state machine and sends deduplicated local notifications.
 //
 // Monitoring rules (follow-up F001, decisions 001 and 002):
-// - Conditions (DC1, M1, M3, M4): every listed task has one outcome (resolved, progressing = acknowledged uploads only,
-//   held, waiting, unresolved). Unresolved tasks, blocked documents, project-level failures, vanished tasks with unsent
-//   data, a listing that shrank to empty, the service and a corrupt state.json are conditions in state.conditions; only an
-//   observation clears one, so a resolved task, project or probe never masks another. A progressing task that has not been
-//   seen synced for reminder_hours is a slow-drain condition.
+// - Conditions (DC1, M1, M3, M4; F003 decision 001 CM1 to CM3): every listed task has one outcome (resolved, progressing,
+//   held, waiting, unresolved). Current-run evidence (C, this run's own acknowledged uploads) is kept apart from progress
+//   between runs (H, for example autoSync or another process): an explicit failure uses C only (held with C, unresolved
+//   without it), a stalled kind (busy, journal-busy, budget, backoff) is progressing with C or H. A held task's condition is
+//   created or keeps its kind, health failed, but it is neither observed nor timed (R-C). Unresolved tasks, blocked
+//   documents, project-level failures, vanished tasks with unsent data, a listing that shrank to empty, the service (a
+//   failed probe in a run without C in any task) and a corrupt state.json are conditions in state.conditions; only an
+//   observation clears one, so a resolved task, project or probe never masks another. A progressing or held task that has
+//   not been seen synced for reminder_hours is a slow-drain condition.
 // - Incident (DC2, B1, M2): it tracks the condition set, accumulates observed time (a gap neither counts nor resets),
 //   opens after incident_after_minutes of observed time (less a jitter slack S = min(interval / 2, 60 s); each run adds at
 //   most a cap that follows the real cadence, decision 003 R1), min_consecutive observed runs and the boot grace, and
@@ -21,7 +25,9 @@
 // - Notification retry (follow-up F002, decision 001): a delivered attention notice (incident, reminder, or a merged
 //   pre-lock incident) creates a recovery obligation (state.recovery_owed) naming that incident. The recovery is sent only
 //   by a holder run whose state after its merge and incident advance is healthy (no condition, no incomplete rebuild,
-//   incident ok); otherwise it is held without counting an attempt, and a failed send is retried by the next healthy run.
+//   incident ok), whose run health is not failed or stalled, in which no task progressed on H alone (F003 CM4) and no
+//   legacy timeout or watchdog pass was converted to a progressing budget (`interrupted`, F003 decision 002 R1);
+//   otherwise it is held without counting an attempt, and a failed send is retried by the next healthy run.
 //   A retained incident or reminder is retried only while it is still true, with a body built from the current run;
 //   otherwise it is dropped. A configuration close (never in a run that merged a notified lock incident) ends only the
 //   obligation of the incident it closes. Invariant: no recovery in an unhealthy run, and exactly one recovery after a
@@ -383,13 +389,22 @@ export function serviceAction(serviceState, diagnosis, nowMs, { autoStart = true
 // ---------------------------------------------------------------------------------------------------------------------
 // Classification (F001 decision 001 DC1 and DC4; decision 002 M1, M3 and m6)
 //
-// Every listed task gets one outcome: resolved (synced and not rejected), progressing (acknowledged uploads: the task's
-// own runtime progress above 0, or last_success_at later than at its previous observation), held (a failure category
-// with acknowledged uploads: the condition is neither cleared nor observed), waiting (not reached, or a legacy task
-// that was listed but not attempted with uploadable pending) or unresolved(kind). The check order is rejected, blocked
-// (a separate condition), failure categories, progressing, resolved. Busy and journal-busy are unresolved from the
-// first observation. A task with uploadable pending that has not been seen synced for reminder_hours is unresolved
-// (slow-drain) even while it progresses.
+// Every listed task gets one outcome: resolved (synced and not rejected), progressing, held, waiting (not reached, or a
+// legacy task that was listed but not attempted with uploadable pending) or unresolved(kind). The check order is
+// rejected, blocked (a separate condition), failure categories, progressing, resolved.
+// Evidence (F003 decision 001 CM1, amendment A1): C (current run) is this run's own acknowledged uploads: the task's
+// runtime progress count above 0; in legacy mode a last_success_at in the run's output or status_after later than the
+// task's status_before entry (the invocation window; another process inside the window also counts, G7). H (historical)
+// is progress between runs only: a last_success_at later than the task memory, a first sighting with a success within
+// the last interval, or in legacy mode the memory fallback when status_before has no entry. A pending drop is never
+// evidence. An explicit failure (every failed kind except rejected) uses C only: with C it is held (its condition is
+// created or keeps its kind, neither observed nor timed, health of its kind, rule R-C), without C it is unresolved, so H
+// never changes its outcome. The stalled kinds (busy, journal-busy, budget, backoff) are progressing with C or H (marked
+// `historical` on H alone, which never proves a recovery) and unresolved from the first observation without either. A
+// legacy timeout or watchdog kill is never held: with C it is converted to a progressing budget pass (F001 D3) marked
+// `interrupted`, which clears its condition but never proves a recovery (decision 002 R1); without C it is unresolved.
+// A task with uploadable pending that has not been seen synced for reminder_hours is unresolved (slow-drain) even while
+// it progresses or is held.
 
 /** Uploadable pending of a runtime pending object or status task (documents + revisions + requests + outbox), or null. Blocked documents are not counted. */
 export function pendingSum(value) {
@@ -427,14 +442,24 @@ function categoryOfStatus(task) {
     default: return 'error';
   }
 }
-/** The outcome of one observed task from its category and whether uploads were acknowledged (M1 check order). */
-function resolveOutcome(category, ack) {
+/**
+ * The outcome of one observed task from its category, its current-run evidence C and its between-runs evidence H (M1
+ * check order; F003 CM1): an explicit failure is held with C and unresolved without it (H is ignored); a stalled kind is
+ * progressing with C, progressing and `historical` with H alone, else unresolved.
+ */
+function resolveOutcome(category, current, between = false) {
   if (category === 'rejected') return { outcome: 'unresolved', kind: 'rejected' };
   if (category === 'synced') return { outcome: 'resolved', kind: null };
-  if (healthOfKind(category) === 'failed') return { outcome: ack ? 'held' : 'unresolved', kind: category };
-  return { outcome: ack ? 'progressing' : 'unresolved', kind: category };
+  if (healthOfKind(category) === 'failed') return { outcome: current ? 'held' : 'unresolved', kind: category };
+  if (current) return { outcome: 'progressing', kind: category };
+  return between ? { outcome: 'progressing', kind: category, historical: true } : { outcome: 'unresolved', kind: category };
 }
-const OUTCOME_HEALTH = { resolved: 'healthy', progressing: 'progressing', held: 'progressing', waiting: 'neutral' };
+/** Slow-drain (M1) replaces a progressing or held outcome; the `historical` and `interrupted` markers belong to a progressing outcome only. */
+function withSlowDrain(resolved, mem, pending, nowMs, reminderHours) {
+  return (resolved.outcome === 'progressing' || resolved.outcome === 'held') && slowDrainDue(mem, pending, nowMs, reminderHours) ? { outcome: 'unresolved', kind: 'slow-drain' } : resolved;
+}
+// F003 CM2: a held task shows the health of its kind (failed), never progressing.
+const OUTCOME_HEALTH = { resolved: 'healthy', progressing: 'progressing', waiting: 'neutral' };
 const outcomeHealth = item => OUTCOME_HEALTH[item.outcome] ?? healthOfKind(item.kind);
 /** A task memory entry after a counted observation (state.projects[name].tasks[task]). */
 function observedMemory(memory, { pending, blocked, success, synced, nowMs }) {
@@ -465,8 +490,11 @@ function summarize(items) {
  * watchdogKilled, spawnError, legacy, previous, nowMs, intervalMinutes, reminderHours }` where `previous` is
  * `state.projects[name]` (its `tasks` hold the per-task memory of earlier observations).
  * Returns `{ category, health, reason, pending_before, pending_after, blocked, journal_set_aside, progress, last_success_at,
- * listed, tasks: [{ task, outcome, kind, category, reason, counted, pending, blocked }], not_reached, acknowledged,
- * project_failure, task_states }`. `health` is this run's own view; carried conditions are added by updateConditions.
+ * listed, tasks: [{ task, outcome, kind, category, reason, counted, pending, blocked, historical?, interrupted?, first_sighting? }],
+ * not_reached, acknowledged, project_failure, task_states }`. `acknowledged` means current-run evidence (C) in any task only;
+ * `historical` marks a progressing outcome that rests on between-runs evidence (H) alone; `interrupted` (legacy mode only)
+ * marks a timeout or watchdog pass converted to a progressing budget. `health` is this run's own view; carried
+ * conditions are added by updateConditions.
  */
 export function classifyProject(output, { exitCode = null, watchdogKilled = false, spawnError = null, legacy = false, previous = {}, nowMs = Date.now(),
   intervalMinutes = DEFAULTS.interval_minutes, reminderHours = DEFAULTS.reminder_hours } = {}) {
@@ -500,18 +528,20 @@ export function classifyProject(output, { exitCode = null, watchdogKilled = fals
     blocked += taskBlocked;
     const mem = isObject(memory[task.task]) ? memory[task.task] : null;
     const success = typeof task.last_success_at === 'string' && Number.isFinite(parseTime(task.last_success_at)) ? task.last_success_at : null;
-    // M1: acknowledged uploads only; a first sighting counts a success within the last interval.
+    // M1 and F003 CM1: C is this run's acknowledged uploads; H is a success later than the task memory, or on a first
+    // sighting a success within the last interval (progress between runs, for example autoSync or another process).
     const firstSighting = !(mem && typeof mem.seen_at === 'string');
-    const ack = progressCount(task.progress) > 0 || (success !== null && (!firstSighting
+    const current = progressCount(task.progress) > 0;
+    const between = success !== null && (!firstSighting
       ? typeof mem.last_success_at !== 'string' || parseTime(success) > parseTime(mem.last_success_at)
-      : parseTime(success) >= nowMs - limits.intervalMs));
+      : parseTime(success) >= nowMs - limits.intervalMs);
     let category = typeof task.category === 'string' ? task.category : categoryOfStatus(task);
     if (category === 'synced' && task.rejected !== undefined && task.rejected !== null) category = 'rejected';
-    let resolved = resolveOutcome(category, ack);
-    if ((resolved.outcome === 'progressing' || resolved.outcome === 'held') && slowDrainDue(mem, after, nowMs, reminderHours)) resolved = { outcome: 'unresolved', kind: 'slow-drain' };
-    if (resolved.outcome === 'progressing' || resolved.outcome === 'held') acknowledged = true;
-    // R4: progress that rests only on the first-sighting rule (no progress counts) is marked; it never completes a rebuild.
-    const onlyFirstSighting = ack && firstSighting && progressCount(task.progress) === 0;
+    const resolved = withSlowDrain(resolveOutcome(category, current, between), mem, after, nowMs, reminderHours);
+    if (current) acknowledged = true;
+    // R4: an item whose H rests on a first sighting with no C is marked, whatever its outcome; the rebuild check reads the
+    // marker only on progressing items, so first-sighting progress never completes a rebuild.
+    const onlyFirstSighting = between && firstSighting && !current;
     items.push({ task: task.task, ...resolved, category: safeCode(category), reason: safeCode(task.reason ?? task.last_error ?? null), counted: true, pending: after, blocked: taskBlocked,
       ...(onlyFirstSighting ? { first_sighting: true } : {}) });
     memory[task.task] = observedMemory(mem, { pending: after, blocked: taskBlocked, success, synced: resolved.outcome === 'resolved', nowMs });
@@ -522,12 +552,12 @@ export function classifyProject(output, { exitCode = null, watchdogKilled = fals
   const listedItems = items.filter(item => item.task !== null);
   return { category: safeCode(chosen.category), health: chosen.health, reason: safeCode(chosen.reason), pending_before: pendingBefore, pending_after: pendingAfter, blocked,
     journal_set_aside: setAside, progress, last_success_at: lastSuccess, listed: listedItems.length, tasks: listedItems,
-    not_reached: listedItems.length > 0 && listedItems.every(item => item.outcome === 'waiting'), acknowledged: acknowledged || progressCount(progress) > 0,
+    not_reached: listedItems.length > 0 && listedItems.every(item => item.outcome === 'waiting'), acknowledged: acknowledged || progressCount(progress) > 0, // C only (CM3)
     project_failure: items.some(item => item.task === null) ? { kind: 'invalid-output', reason: 'task-not-object' } : null, task_states: memory };
 }
 
 const statusTasks = output => (isObject(output) && Array.isArray(output.tasks) ? output.tasks.filter(task => isObject(task) && typeof task.task === 'string') : []);
-/** The category of one legacy `sync <task>` run; `ack` means acknowledged uploads (pending fell and last_success_at advanced). */
+/** The category of one legacy `sync <task>` run; `ack` means current-run evidence C (a success inside the invocation window, F003 A1). */
 function legacyTaskCategory(run, ack) {
   if (run.spawnError) return { category: 'spawn-failed', reason: run.spawnError };
   if (run.watchdogKilled) return ack ? { category: 'budget', reason: 'watchdog' } : { category: 'watchdog-killed', reason: 'watchdog' };
@@ -588,12 +618,18 @@ function classifyLegacy(output, prev, memory, { nowMs, reminderHours }) {
     let success = laterTime(a?.last_success_at ?? null, run && isObject(run.output) ? run.output.last_success_at : null);
     if (run) {
       if (isObject(run.output)) lastSuccess = laterTime(lastSuccess, run.output.last_success_at);
-      const successBefore = typeof b?.last_success_at === 'string' ? b.last_success_at : (typeof mem?.last_success_at === 'string' ? mem.last_success_at : null);
-      const ack = typeof success === 'string' && (!successBefore || parseTime(success) > parseTime(successBefore));
-      const { category, reason } = legacyTaskCategory(run, ack);
-      let resolved = category === 'budget' && ack && (run.watchdogKilled || reason === 'timeout') ? { outcome: 'progressing', kind: 'budget' } : resolveOutcome(category, ack);
-      if ((resolved.outcome === 'progressing' || resolved.outcome === 'held') && slowDrainDue(mem, pending, nowMs, reminderHours)) resolved = { outcome: 'unresolved', kind: 'slow-drain' };
-      if (resolved.outcome === 'progressing' || resolved.outcome === 'held') acknowledged = true;
+      // F003 CM1 and A1: C is the invocation window (a success later than this task's status_before entry, which may say
+      // never); without a status_before entry, a success later than the task memory is H only. A pending drop is not evidence.
+      const newerThan = base => typeof success === 'string' && (!base || parseTime(success) > parseTime(base));
+      const current = b !== null && newerThan(typeof b.last_success_at === 'string' ? b.last_success_at : null);
+      const between = b === null && newerThan(typeof mem?.last_success_at === 'string' ? mem.last_success_at : null);
+      const { category, reason } = legacyTaskCategory(run, current);
+      // F001 D3: a timeout or watchdog kill after a window success is the legacy deadline, a progressing budget pass.
+      // F003 decision 002 R1: it is marked interrupted, because the run itself failed, so it never proves a recovery.
+      const interrupted = category === 'budget' && current && (run.watchdogKilled || reason === 'timeout');
+      const resolved = withSlowDrain(interrupted ? { outcome: 'progressing', kind: 'budget', interrupted: true } : resolveOutcome(category, current, between),
+        mem, pending, nowMs, reminderHours);
+      if (current) acknowledged = true;
       item = { task, ...resolved, category: safeCode(category), reason: safeCode(reason), counted: Boolean(counts), pending, blocked: taskBlocked };
     } else if (isObject(counts?.rejected)) {
       item = { task, outcome: 'unresolved', kind: 'rejected', category: 'rejected', reason: safeCode(counts.rejected.code ?? 'rejected'), counted: true, pending, blocked: taskBlocked };
@@ -641,14 +677,26 @@ export function legacyPlan(statusOutput, projectState, nowMs) {
 }
 
 /**
- * Run health: `overlap` when the launcher lock was held by a live, recent launcher; `failed` when the probe was
- * unhealthy and no project made progress; otherwise the worst project health, ranked failed > stalled > neutral >
- * progressing > healthy (decision 001 DC1), so a healthy project never masks a waiting one. No project is neutral.
+ * F003 CM3 and I7: RunC, the one predicate for current-run acknowledgements. True when any project has current-run
+ * evidence: its classifyProject `acknowledged` (C only, including legacy mode, amendment A1), or for an entry without
+ * that field (an older caller) a progress count above 0. runHolder computes it once and passes the same value to
+ * updateConditions (`service.progressed`) and classifyRun (`acknowledged`).
  */
-export function classifyRun({ service = null, projects = [], overlap = false } = {}) {
+export function runAcknowledged(projects) {
+  return (Array.isArray(projects) ? projects : []).some(project => isObject(project)
+    && (typeof project.acknowledged === 'boolean' ? project.acknowledged : progressCount(project.progress) > 0));
+}
+
+/**
+ * Run health: `overlap` when the launcher lock was held by a live, recent launcher; `failed` when the probe was
+ * unhealthy and the run has no current-run acknowledgement (RunC: `acknowledged` when given, else runAcknowledged of
+ * `projects`); otherwise the worst project health, ranked failed > stalled > neutral > progressing > healthy (decision
+ * 001 DC1), so a healthy project never masks a waiting one. No project is neutral.
+ */
+export function classifyRun({ service = null, projects = [], overlap = false, acknowledged = null } = {}) {
   if (overlap) return { health: 'overlap' };
   const list = Array.isArray(projects) ? projects : [];
-  const progressed = list.some(project => progressCount(project?.progress) > 0);
+  const progressed = typeof acknowledged === 'boolean' ? acknowledged : runAcknowledged(list);
   if (service?.healthy === false && !progressed) return { health: 'failed' };
   const chosen = worst(list.filter(project => Object.hasOwn(HEALTH_RANK, project?.health)));
   return { health: chosen ? chosen.health : 'neutral' };
@@ -687,10 +735,14 @@ const projectConditions = (conditions, name) => Object.entries(isObject(conditio
 /**
  * Advance `state.conditions` by one holder run (pure). `projects = [{ name, result, previous }]` where `result` is
  * classifyProject's and `previous` is the project's earlier state; `configured` lists the configured project names;
- * `service = { healthy, progressed }`; `corrupt` marks a run whose state.json could not be parsed.
+ * `service = { healthy, progressed }` where `progressed` is RunC (runAcknowledged: current-run evidence only, F003 I7);
+ * `corrupt` marks a run whose state.json could not be parsed.
  * Keys: `<project>\t<task>` (sync), `<project>\t<task>\tblocked`, `<project>\t*` (project level) and `*` (service or
  * state-corrupt). Each value is `{ kind, since, last_seen, runs, observed_ms }`; an observation adds
  * min(time since the previous observation, observationCapMs) to observed_ms (R1) and keeps `since` across kind changes.
+ * A held task (F003 CM2, rule R-C) creates its condition when absent as `{ kind, since: now, last_seen: null, runs: 0,
+ * observed_ms: 0 }`, or updates only the kind of an existing one; it is not observed and adds no time. A waiting task's
+ * condition is carried unchanged.
  * `cleared` counts the conditions cleared by observation in this run (R3); items marked `first_sighting` never count
  * as seen for a rebuild (R4).
  * Returns `{ conditions, observed, cleared, events, dropped, task_states, listed, rebuild, closable }`.
@@ -709,6 +761,11 @@ export function updateConditions(state, { projects = [], configured = [], servic
         observed_ms: finite(prev.observed_ms) + observedDelta(prev.last_seen, nowMs, capMs) }
       : { kind, since: at, last_seen: at, runs: 1, observed_ms: 0 };
     observed.add(key);
+  };
+  // F003 CM2: a held failure is visible and blocks closing and recovery, but is never observed or timed in this run.
+  const hold = (key, kind) => {
+    if (observed.has(key)) return;
+    next[key] = isObject(next[key]) ? { ...next[key], kind } : { kind, since: at, last_seen: null, runs: 0, observed_ms: 0 };
   };
   let cleared = 0;
   const clear = key => { if (Object.hasOwn(next, key)) { delete next[key]; cleared++; } };
@@ -758,7 +815,8 @@ export function updateConditions(state, { projects = [], configured = [], servic
       const key = conditionKey(name, item.task);
       if (item.outcome === 'resolved' || item.outcome === 'progressing') clear(key);
       else if (item.outcome === 'unresolved') observe(key, safeCode(item.kind));
-      // held and waiting: the condition is carried unchanged.
+      else if (item.outcome === 'held') hold(key, safeCode(item.kind));
+      // waiting: the condition is carried unchanged.
       if (item.counted) { if (item.blocked > 0) observe(conditionKey(key, 'blocked'), 'blocked'); else clear(conditionKey(key, 'blocked')); }
     }
     // M3: a task that vanished from a valid listing is task-missing while it had a condition or unsent or blocked data.
@@ -771,7 +829,8 @@ export function updateConditions(state, { projects = [], configured = [], servic
       else delete memory[task];
     }
   }
-  // The run level: state-corrupt in the run that found it; the service when the probe failed and nothing was uploaded.
+  // The run level: state-corrupt in the run that found it; the service when the probe failed and the run has no
+  // current-run acknowledgement (RunC; progress between runs never hides it, F003 CM3).
   if (corrupt) observe('*', 'state-corrupt');
   else if (service?.healthy === false && !service.progressed) observe('*', 'service');
   else if (isObject(next['*'])) {
@@ -814,6 +873,24 @@ export function notificationPending(state) {
 /** F002 RS2: a recovery may be sent only when the condition set is empty, no rebuild is incomplete and the incident is ok. */
 const recoveryHealthy = (size, closable, incident) => size === 0 && closable && incident.status === 'ok';
 /**
+ * F003 CM4: why an owed recovery was held in the last holder run, persisted additively as `recovery_owed.held_reason`
+ * (absent in older states and after a send attempt): `state` (conditions, an incomplete rebuild or a non-ok incident),
+ * `run-health` (the run was failed or stalled), `historical` (a task progressed on between-runs evidence alone) or
+ * `interrupted` (a legacy timeout or watchdog pass converted to a progressing budget, F003 decision 002 R1). When several
+ * apply, the first in this order is recorded.
+ */
+const RECOVERY_HOLD_REASONS = Object.freeze(['state', 'run-health', 'historical', 'interrupted']);
+/**
+ * F003 CM4 and decision 002 R1: the hold reason from `run.recovery_evidence = { health, historical, interrupted }`, in the
+ * order run-health, historical, interrupted, or null; callers that omit it keep F002's rule.
+ */
+function recoveryUnproven(evidence) {
+  if (!isObject(evidence)) return null;
+  if (evidence.health === 'failed' || evidence.health === 'stalled') return 'run-health';
+  if (evidence.historical === true) return 'historical';
+  return evidence.interrupted === true ? 'interrupted' : null;
+}
+/**
  * A complete launcher state with defaults; tolerant to an absent, older or malformed state.json. The old per-project
  * busy_* fields are accepted and dropped. `schema_version` stays 1; conditions, rebuild, the incident's observed_ms
  * and last_observed_at, last_run_duration_ms and recovery_owed are additive.
@@ -821,6 +898,7 @@ const recoveryHealthy = (size, closable, incident) => size === 0 && closable && 
  * { incident_id, attempts, first_attempt_at, last_code }` is the recovery obligation. Compatibility with a state written
  * before it: a pending `recovery` becomes the obligation with its counters, and an open, notified incident implies an
  * obligation for itself (it is the most recent notified incident, so it wins over an older pending recovery).
+ * F003 CM4: an optional `recovery_owed.held_reason` (RECOVERY_HOLD_REASONS) is kept; a state without it is accepted.
  */
 export function normalizeState(value) {
   const raw = isObject(value) ? value : {};
@@ -841,7 +919,10 @@ export function normalizeState(value) {
   }
   let owed = null;
   const o = raw.recovery_owed;
-  if (isObject(o)) owed = { incident_id: typeof o.incident_id === 'string' ? o.incident_id : null, ...counters(o) };
+  if (isObject(o)) {
+    owed = { incident_id: typeof o.incident_id === 'string' ? o.incident_id : null, ...counters(o) };
+    if (RECOVERY_HOLD_REASONS.includes(o.held_reason)) owed.held_reason = o.held_reason; // F003 CM4, additive
+  }
   else if (isObject(p) && p.kind === 'recovery') owed = { incident_id: typeof p.incident_id === 'string' ? p.incident_id : null, ...counters(p) };
   const openId = incident.incident_id ?? incident.since;
   if (incident.status === 'open' && incident.notified_at && (!owed || owed.incident_id !== openId)) owed = freshObligation(openId);
@@ -894,7 +975,7 @@ export function notificationText(pending) {
 
 /**
  * Advance the incident machine by one run (pure). `run = { health, substate, conditions?, observed?, closable?,
- * config_closed?, summary? }`: `conditions` is the size of the condition set after the run, `observed` whether the run
+ * config_closed?, summary?, recovery_evidence? }`: `conditions` is the size of the condition set after the run, `observed` whether the run
  * observed at least one condition (carried, held and waiting conditions are not observed), `closable` false while a
  * rebuilt state is incomplete (decision 002 M4), `config_closed` true when the set was emptied by dropping the
  * conditions of unconfigured projects (closed silently, M3). Without `conditions` the health decides: failed and stalled
@@ -911,6 +992,11 @@ export function notificationText(pending) {
  *   incident_id and the attempt counters are kept.
  * - RS2: the recovery obligation (state.recovery_owed) is sent only when the set is empty, the state is closable and the
  *   incident is ok; otherwise it is held (not sent, no attempt counted). It names the owed incident.
+ * - F003 CM4: with `run.recovery_evidence = { health, historical, interrupted }` (runHolder passes it) the recovery
+ *   additionally needs a run health other than failed or stalled, no task progressing on between-runs evidence alone and
+ *   no interrupted legacy budget pass (decision 002 R1); a caller that omits it keeps the F002 rule. A recovery held
+ *   outside an open incident records `recovery_owed.held_reason` (`state`, `run-health`, `historical` or `interrupted`,
+ *   the first that applies) and the event recovery_held; the reason is removed in every other run.
  * - RS4: a configuration close drops the pending attention notice and ends an obligation naming the closed incident; an
  *   obligation for an earlier incident survives.
  * `thresholds` = incident_after_minutes, reminder_hours, interval_minutes, min_consecutive, boot_grace_minutes;
@@ -975,15 +1061,20 @@ export function advanceIncident(state, run, nowMs, thresholds = {}, uptimeMs = n
     if (!valid) { events.push('notification_superseded:' + pending.kind); pending = null; }
     else pending = { ...pending, substate, summary };
   }
+  // F003 CM4: the hold reason describes this run only.
+  if (owed && Object.hasOwn(owed, 'held_reason')) { owed = { ...owed }; delete owed.held_reason; }
+  let notifications = [];
+  if (pending) notifications = [{ kind: pending.kind, incident_id: pending.incident_id, ...notificationText(pending) }];
+  else if (owed) {
+    const healthyState = recoveryHealthy(size, closable, incident);
+    const unproven = healthyState ? recoveryUnproven(run?.recovery_evidence) : 'state';
+    if (unproven === null) notifications = [{ kind: 'recovery', incident_id: owed.incident_id, ...notificationText({ kind: 'recovery', incident_id: owed.incident_id }) }];
+    else if (incident.status !== 'open') { owed = { ...owed, held_reason: unproven }; events.push('recovery_held'); } // F002 N5: held only outside an open incident (RS6)
+  }
   s.incident = incident;
   s.pending_notification = pending;
   s.recovery_owed = owed;
   s.last_run_at = at;
-  let notifications = [];
-  if (pending) notifications = [{ kind: pending.kind, incident_id: pending.incident_id, ...notificationText(pending) }];
-  else if (owed && recoveryHealthy(size, closable, incident)) {
-    notifications = [{ kind: 'recovery', incident_id: owed.incident_id, ...notificationText({ kind: 'recovery', incident_id: owed.incident_id }) }];
-  } else if (owed && incident.status !== 'open') events.push('recovery_held'); // F002 N5: held only outside an open incident (RS6)
   return { state: s, notifications, events };
 }
 
@@ -1439,8 +1530,10 @@ export function readLauncherStatus({ root, config, nowMs }) {
   const prelock = prelockStatus(root);
   const exitCode = s.incident.status === 'open' || isPending || stale || prelock !== null ? 4 : 0;
   const owed = s.recovery_owed && s.incident.status !== 'open' ? s.recovery_owed : null;
-  // A held recovery: the last holder run left conditions, an incomplete rebuild or a non-ok incident; otherwise it is failing to send.
-  const held = owed !== null && (Object.keys(s.conditions).length > 0 || s.rebuild !== null || s.incident.status !== 'ok');
+  // A held recovery: the last holder run recorded a hold reason (F003 CM4: also a failed or stalled run, progress between
+  // runs alone or an interrupted legacy pass), or (a state without one) left conditions, an incomplete rebuild or a non-ok
+  // incident; otherwise it is failing to send.
+  const held = owed !== null && (typeof owed.held_reason === 'string' || Object.keys(s.conditions).length > 0 || s.rebuild !== null || s.incident.status !== 'ok');
   const latestProjects = Array.isArray(latest?.projects) ? latest.projects : [];
   const status = {
     kind: STATUS_KIND, schema_version: 1, configured: true,
@@ -1450,7 +1543,8 @@ export function readLauncherStatus({ root, config, nowMs }) {
     pending_notification: s.pending_notification
       ? { kind: s.pending_notification.kind, state: 'retrying', incident_id: s.pending_notification.incident_id, attempts: s.pending_notification.attempts, last_code: s.pending_notification.last_code }
       : owed ? { kind: 'recovery', state: held ? 'held' : 'retrying', incident_id: owed.incident_id, attempts: owed.attempts, last_code: owed.last_code } : null,
-    recovery_owed: s.recovery_owed ? { incident_id: s.recovery_owed.incident_id, attempts: s.recovery_owed.attempts, last_code: s.recovery_owed.last_code } : null,
+    recovery_owed: s.recovery_owed ? { incident_id: s.recovery_owed.incident_id, attempts: s.recovery_owed.attempts, last_code: s.recovery_owed.last_code,
+      held_reason: s.recovery_owed.held_reason ?? null } : null,
     incident: { status: s.incident.status, since: s.incident.since, incident_id: s.incident.incident_id, notified_at: s.incident.notified_at,
       observed_minutes: Math.floor(s.incident.observed_ms / MIN), observed_runs: s.incident.consecutive_non_healthy },
     launcher_lock: prelock ? prelock.lock : null,
@@ -1785,10 +1879,12 @@ async function runHolder({ d, config, root, logDir, logName, log, runId, started
     ? await Promise.all(config.projects.map(project => runProject(project, ctx)))
     : await config.projects.reduce(async (list, project) => [...(await list), await runProject(project, ctx)], Promise.resolve([]));
   const projects = outcomes.map(item => item.entry);
+  // F003 CM3 and I7: one current-run acknowledgement value (RunC) for the service condition and the run health.
+  const runC = runAcknowledged(outcomes.map(item => item.result));
   // Conditions (DC1): only observations change them; a resolved project or task never masks another one.
   const updated = updateConditions(state, {
     projects: config.projects.map((project, index) => ({ name: project.name, result: outcomes[index].result, previous: outcomes[index].previous })),
-    configured: config.projects.map(project => project.name), service: { healthy, progressed: outcomes.some(item => item.result.acknowledged) },
+    configured: config.projects.map(project => project.name), service: { healthy, progressed: runC },
     corrupt: read.corrupt === true, nowMs, intervalMinutes: config.interval_minutes,
   });
   for (const event of updated.events) log(event.event, Object.fromEntries(Object.entries(event).filter(([name]) => name !== 'event')));
@@ -1802,7 +1898,7 @@ async function runHolder({ d, config, root, logDir, logName, log, runId, started
     const chosen = worst(own.map(item => ({ health: healthOfKind(item.kind), category: item.kind })));
     if (chosen && rankOf(chosen.health) > rankOf(entry.health)) { entry.health = chosen.health; entry.category = safeCode(chosen.category); }
   }
-  let runHealth = classifyRun({ service: diagnosis, projects }).health;
+  let runHealth = classifyRun({ service: diagnosis, projects, acknowledged: runC }).health;
   if (isObject(state.conditions['*']) && rankOf(healthOfKind(state.conditions['*'].kind)) > rankOf(runHealth)) runHealth = healthOfKind(state.conditions['*'].kind);
   // B1: notified pre-lock markers join the sync incident.
   const alertsDir = join(root, 'alerts');
@@ -1815,9 +1911,15 @@ async function runHolder({ d, config, root, logDir, logName, log, runId, started
   try { uptime = d.uptimeMs(); } catch { uptime = null; }
   const summary = conditionSummary(state.conditions);
   const size = Object.keys(state.conditions).length;
+  // F003 CM4 and decision 002 R1: a recovery also needs a run that is not failed or stalled, no task progressing on
+  // between-runs evidence alone and no legacy budget pass that was a timeout or watchdog kill (interrupted).
+  const marked = marker => outcomes.some(item => Array.isArray(item.result?.tasks) && item.result.tasks.some(task => task?.[marker] === true));
+  const historical = marked('historical');
+  const interrupted = marked('interrupted');
   const advanced = advanceIncident(state, { health: runHealth, substate: diagnosis.substate, conditions: size, observed: updated.observed.size > 0,
     // F002 M1: a run that merged a notified lock incident observed its resolution, so it is never a silent configuration close.
-    closable: updated.closable, config_closed: updated.dropped > 0 && updated.cleared === 0 && !merge.merged, summary }, nowMs, config, uptime);
+    closable: updated.closable, config_closed: updated.dropped > 0 && updated.cleared === 0 && !merge.merged, summary,
+    recovery_evidence: { health: runHealth, historical, interrupted } }, nowMs, config, uptime);
   state = advanced.state;
   for (const event of advanced.events) log(event, {});
   // The attention notice that is still true (or a recovery owed in a healthy state) first, then the merge notice. A
