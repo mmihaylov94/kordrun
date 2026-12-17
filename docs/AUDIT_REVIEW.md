@@ -147,14 +147,14 @@ Flags: `--query` (required, at most 200 characters), `--mode text|phrase|literal
 `--revisions latest|all` (default `latest`), `--source all|document|record`, `--category`, `--kind`, `--follow-up FNNN`,
 `--since`, `--until` (`YYYY-MM-DD` or a UTC timestamp ending in `Z`; `--since` is inclusive, `--until` exclusive),
 `--id`, `--task`, `--repo OWNER/NAME` (with `--pr N`), `--commit SHA` (same task matching as `find`), `--limit` (1 to 40,
-default 12) and `--after` (offset; `after + limit` must not exceed 1,000), and the shared `--client`, `--json` and
+default 12) and `--after` (offset, 0 to 999 with any limit; see paging below), and the shared `--client`, `--json` and
 `--snapshot`. Invalid flags are refused locally with exit 2.
 
 ### Query syntax
 
 | Mode / syntax | Meaning |
 |---|---|
-| text, items separated by spaces | Every item must match, within one chunk of about 8,000 characters |
+| text, items separated by spaces | Every item must match, within one chunk of about 8,000 characters (also for a chunk that was split because a word repeats very often) |
 | text, `"quoted phrase"` | The words must be adjacent and in order. An unbalanced quote closes at the end |
 | text, `a OR b` | Either item; `OR` must be uppercase and binds tighter than AND. It is ignored next to a negated item |
 | text, `-item` | Excludes items in which any chunk matches |
@@ -178,6 +178,13 @@ newest first; literal mode is newest first). The usual `source`, `as_of` and unt
 An item has `source` (`document` or `record`), `audit_id`, `task_id`, `slug`, `follow_up`, `path`, `kind`, `category`,
 `revision`, `latest`, `sequence`, `sha256`, `timestamp`, `captured_at`, `ingested_at`, `score` (`null` in literal mode),
 `excerpt` (at most 320 characters, redacted) and `ref`. There is one item per revision or record, from its best chunk.
+The excerpt is anchored on an actual match: the first full occurrence of the phrase, the window that covers the most
+query terms in text mode, or the literal. If the match cannot be located it falls back to the first exact occurrence of
+a query word, then to the start of the chunk.
+
+- **Paging.** At most 1,000 results are served. `--after` is 0 to 999 with any `--limit` of 1 to 40. A page that reaches
+  the cap is shortened. `next_after` is null at the cap or when no more results remain, and an `after` of 1,000 or more is
+  refused. `total` is capped at 1,000 (`total_capped`).
 
 - **`kind` and `category`.** `kind` is the document's recorded kind (for example `decision`) or the record's event type
   (`delivery`). `category` is the review grouping and is also a filter. `--category decisions` matches documents of kind

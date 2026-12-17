@@ -344,6 +344,8 @@ async function main() {
     const { createPreparer } = await mod('search-prepare.mjs');
     const { createIndexer, indexStatus } = await mod('search-index.mjs');
     const { search } = await mod('search.mjs');
+    const { SEARCH_INDEX_VERSION } = await mod('search-text.mjs');
+    result.index_version = SEARCH_INDEX_VERSION;
     const schema = pg.schema, q = quoteIdent(schema);
     const readPassword = file => readFileSync(file, 'utf8').replace(/\r?\n$/, '');
 
@@ -568,7 +570,7 @@ async function main() {
     const work = (await admin.query(`SELECT count(*)::int AS items, COALESCE(sum(CASE WHEN si.source = 'document' THEN v.size ELSE 0 END), 0)::bigint AS bytes,
         COALESCE(sum(si.text_chars), 0)::bigint AS chars, COALESCE(sum(si.chunks), 0)::bigint AS chunks
       FROM ${q}.search_items si LEFT JOIN ${q}.document_revisions v ON si.source = 'document' AND v.id = si.item_id
-      WHERE si.index_version = 1 AND si.indexed_at <= $1`, [catchUpEndedAt.toISOString()])).rows[0];
+      WHERE si.index_version = $2 AND si.indexed_at <= $1`, [catchUpEndedAt.toISOString(), SEARCH_INDEX_VERSION])).rows[0];
     const timeouts = (await admin.query(`SELECT count(*)::int AS attempts, count(DISTINCT f.item_id)::int AS items,
         count(*) FILTER (WHERE f.failed_at BETWEEN $1 AND $2)::int AS during_catch_up,
         count(*) FILTER (WHERE d.path = 'evidence/adversarial.md')::int AS adversarial_attempts
@@ -660,16 +662,27 @@ async function main() {
       try {
         await client.query('BEGIN READ ONLY');
         await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        let budgetMs = 0;
         const proxy = { query: async (sql, values) => {
-          if (/^SELECT set_config\('statement_timeout'/.test(sql)) return client.query(sql, values);
+          if (/^SELECT set_config\('statement_timeout'/.test(sql)) {
+            const started = performance.now();
+            try { return await client.query(sql, values); } finally { budgetMs += performance.now() - started; }
+          }
           const started = performance.now();
           const out = await client.query(sql, values);
           statements.push({ sql, values, ms: performance.now() - started });
           return out;
         } };
+        const callStarted = performance.now();
         const body = await search(proxy, q, auth, { limit: 12, after: 0, ...args });
-        const labels = (args.mode === 'literal' ? [] : ['reduce']).concat(['page', 'count', 'coverage', 'gaps']);
+        const callMs = performance.now() - callStarted;
+        // Statement order in search(): reduce (text and phrase), page, count, coverage, gaps, then (index version 2) one
+        // confirmation statement for the excerpt anchors when a page has located matches.
+        const labels = (args.mode === 'literal' ? [] : ['reduce']).concat(['page', 'count', 'coverage', 'gaps', 'confirm']);
         const timed = Object.fromEntries(statements.map((entry, index) => [labels[index] ?? 'statement_' + index, entry.ms]));
+        timed.search_call = callMs;
+        // Work in this process outside SQL (parsing, excerpt location and rendering), excluding the set_config round trips.
+        timed.outside_sql = Math.max(0, callMs - budgetMs - statements.reduce((sum, entry) => sum + entry.ms, 0));
         let plans = null;
         if (explain) {
           plans = {};
@@ -725,7 +738,7 @@ async function main() {
     }
     const coverageRuns = ['coverage', 'gaps'].map(label => result.queries.rare_term.statements[label]);
     result.coverage_alone = { scope: 'project bench-a, no task filter (statements captured from the rare_term class)', coverage: coverageRuns[0], gaps: coverageRuns[1] };
-    const projectChunks = Number((await admin.query(`SELECT count(*)::int AS n FROM ${q}.search_chunks WHERE project_id = $1 AND index_version = 1`, [projectIds['bench-a']])).rows[0].n);
+    const projectChunks = Number((await admin.query(`SELECT count(*)::int AS n FROM ${q}.search_chunks WHERE project_id = $1 AND index_version = $2`, [projectIds['bench-a'], SEARCH_INDEX_VERSION])).rows[0].n);
     const access = uses => !uses ? 'not-explained' : uses.search_chunks_seq_scan ? 'seq-scan' : uses.search_chunks_lit_idx ? 'lit_idx'
       : uses.search_chunks_fts_idx ? 'fts_idx' : uses.search_chunks_scope_idx ? 'scope_idx-only' : 'other';
     result.plan_uses = Object.fromEntries(Object.entries(result.queries).map(([name, entry]) => [name, {

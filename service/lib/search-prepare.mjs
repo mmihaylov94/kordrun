@@ -13,8 +13,9 @@ export class PrepareError extends Error {
 }
 
 /**
- * createPreparer({timeoutMs, workerUrl}) -> {prepare(job), close()}. job: {source: 'document', content: Uint8Array} or
- * {source: 'record', event: object}. prepare resolves with the prepared item or rejects with PrepareError.
+ * createPreparer({timeoutMs, workerUrl}) -> {prepare(job), close()}. job: {source: 'document', content: Uint8Array},
+ * {source: 'record', event: object} or {source: 'split', chunks: [{start, body, startBoundary, endBoundary}]} (saturated
+ * chunks to split, see prepareSplit). prepare resolves with the prepared result or rejects with PrepareError.
  */
 export function createPreparer({ timeoutMs = PREPARE_TIMEOUT_MS, workerUrl = new URL('./search-worker.mjs', import.meta.url) } = {}) {
   let worker = null;
@@ -78,6 +79,8 @@ export function createPreparer({ timeoutMs = PREPARE_TIMEOUT_MS, workerUrl = new
       if (job.input.source === 'document') {
         const copy = new Uint8Array(job.input.content); // copied, then transferred
         worker.postMessage({ id: job.id, source: 'document', content: copy }, [copy.buffer]);
+      } else if (job.input.source === 'split') {
+        worker.postMessage({ id: job.id, source: 'split', chunks: job.input.chunks });
       } else {
         worker.postMessage({ id: job.id, source: 'record', event: job.input.event });
       }
@@ -89,7 +92,7 @@ export function createPreparer({ timeoutMs = PREPARE_TIMEOUT_MS, workerUrl = new
   return {
     prepare(input) {
       return new Promise((resolve, reject) => {
-        if (closed || !input || !['document', 'record'].includes(input.source)) { reject(new PrepareError('transform-error')); return; }
+        if (closed || !input || !['document', 'record', 'split'].includes(input.source)) { reject(new PrepareError('transform-error')); return; }
         queue.push({ input, resolve, reject });
         pump();
       });

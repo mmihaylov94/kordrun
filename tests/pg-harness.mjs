@@ -231,17 +231,17 @@ async function startCluster(bin, { tls }) {
 const certificate_ca = dir => join(dir, 'server.crt');
 
 /**
- * fetch with one retry of a GET or HEAD when the socket was closed under it. The tests run CLI commands with spawnSync,
- * which blocks this event loop past the service's keep-alive timeout, so a reused keep-alive socket can be closed as the
- * next request is written (decision 007). Only GET and HEAD are retried, because they change nothing even if the first
- * attempt reached the service; other methods and other errors are thrown unchanged.
+ * fetch on its own connection, which the service closes after the response (`connection: close`). The tests run CLI commands
+ * with spawnSync, which blocks this event loop past the service's idle keep-alive close (keepAliveTimeout 5 s plus the 1 s
+ * buffer); undici's idle timer only advances while the loop runs and the service's FIN is only read when it runs, so a pooled
+ * socket closed during the block would be written to and reset (ECONNRESET), and a POST cannot be retried safely. Without
+ * idle pooled sockets nothing stale is ever reused, so no request is retried and no reset is hidden.
  */
 export async function fetchRetrySocket(url, init = {}) {
-  try { return await fetch(url, init); } catch (error) {
-    const method = String(init.method ?? 'GET').toUpperCase();
-    if (!['GET', 'HEAD'].includes(method) || !['UND_ERR_SOCKET', 'ECONNRESET'].includes(error?.cause?.code)) throw error;
-    return fetch(url, init);
-  }
+  // new Headers accepts a plain object, an array of pairs and a Headers instance alike; a spread would drop entries of the last two.
+  const headers = new Headers(init.headers);
+  headers.set('connection', 'close');
+  return fetch(url, { ...init, headers });
 }
 
 /**

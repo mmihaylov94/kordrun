@@ -21,6 +21,8 @@ after(async () => { if (!pg.skip) await pg.teardown(); });
 
 // Service modules load by a computed path inside each test, so a missing module fails only its own tests.
 const mod = name => import(pathToFileURL(join(SERVICE_DIR, 'lib', name)).href);
+// The current index version: never hard-coded, so a representation change that bumps it does not break the fixtures.
+const { SEARCH_INDEX_VERSION: VERSION } = await mod('search-text.mjs');
 const json = text => { try { return JSON.parse(text); } catch { assert.fail('not JSON: ' + String(text).slice(0, 300)); } };
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const MACHINE = randomUUID();
@@ -102,7 +104,7 @@ const indexRun = (args = []) => {
   return json(run.stdout);
 };
 const projectId = async key => (await pg.query('SELECT id FROM ' + S() + '.projects WHERE key = $1', [key])).rows[0].id;
-const itemRows = async (key, extra = '') => (await pg.query('SELECT source, status, reason, count(*)::int AS n FROM ' + S() + '.search_items WHERE project_id = $1 AND index_version = 1 ' + extra + ' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3', [await projectId(key)])).rows;
+const itemRows = async (key, extra = '') => (await pg.query('SELECT source, status, reason, count(*)::int AS n FROM ' + S() + '.search_items WHERE project_id = $1 AND index_version = $2 ' + extra + ' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3', [await projectId(key), VERSION])).rows;
 const itemTotal = async key => (await pg.query('SELECT count(*)::int AS n FROM ' + S() + '.search_items WHERE project_id = $1', [await projectId(key)])).rows[0].n;
 async function assertAtomic(key) {
   const id = await projectId(key);
@@ -328,7 +330,7 @@ test('with the indexer off, ingest never fails and the items show as backlog and
   assert.equal(result.total, 0);
   assert.equal(result.total_capped, false);
   assert.equal(result.empty_result, 'incomplete-index');
-  assert.equal(result.index.version, 1);
+  assert.equal(result.index.version, VERSION);
   assert.equal(result.index.complete, false);
   for (const source of ['documents', 'records']) {
     const part = result.index[source];
@@ -373,7 +375,7 @@ test('search-index run indexes every visible revision and typed record exactly o
   const status = pg.cli(['search-index', 'status', '--project', MAIN]);
   assert.equal(status.status, 0, status.stderr.slice(0, 300));
   const report = json(status.stdout);
-  assert.equal(report.index_version, 1);
+  assert.equal(report.index_version, VERSION);
   assert.equal(report.fingerprint, (await mod('search-text.mjs')).indexFingerprint());
   const entry = report.projects.find(item => item.project === MAIN);
   assert.equal(entry.documents.scope, visibleRevisions);
@@ -722,7 +724,7 @@ test('ordering is deterministic and pages concatenate to the unpaged result', { 
   for (let i = 1; i < literal.length; i++) assert.ok(compare(literal[i - 1], literal[i]) <= 0, 'literal order at ' + i);
 });
 
-test('total is capped at 1000 with total_capped, and after + limit above 1000 is a 400', { skip }, async () => {
+test('total is capped at 1000 with total_capped, after of 1000 or more is a 400, and after + limit above 1000 is a shortened page', { skip }, async () => {
   const key = 'srch-cap';
   const task = taskOf('cap-task');
   const documents = Array.from({ length: 1101 }, (_, i) => doc('evidence/' + String(i).padStart(4, '0') + '.md', 'bulkcappedword item ' + i + '\n'));
@@ -734,8 +736,12 @@ test('total is capped at 1000 with total_capped, and after + limit above 1000 is
   assert.equal(capped.items.length, 40);
   const last = ok(await query(key, { query: 'bulkcappedword', limit: '40', after: '960' }));
   assert.equal(last.items.length, 40);
-  refused(await query(key, { query: 'bulkcappedword', limit: '40', after: '961' }), 400, 'invalid-request');
+  const shortened = ok(await query(key, { query: 'bulkcappedword', limit: '40', after: '961' }));
+  assert.deepEqual([shortened.items.length, shortened.next_after, shortened.total, shortened.total_capped], [39, null, 1000, true], 'after + limit above 1000 gives a shortened final page');
+  assert.equal(ok(await query(key, { query: 'bulkcappedword', after: '996' })).items.length, 4, 'the default page size from 996');
   refused(await query(key, { query: 'bulkcappedword', limit: '1', after: '1000' }), 400, 'invalid-request');
+  refused(await query(key, { query: 'bulkcappedword', limit: '40', after: '1000' }), 400, 'invalid-request');
+  refused(await query(key, { query: 'bulkcappedword', after: '1500' }), 400, 'invalid-request');
   assert.equal(ok(await query(key, { query: 'bulkcappedword', limit: '1', after: '999' })).items.length, 1);
   const exact = ok(await query(key, { query: 'bulkcappedword', limit: '1', id: task.audit_id, until: '2000-01-01' }));
   assert.deepEqual([exact.total, exact.total_capped, exact.items.length], [0, false, 0]);
@@ -1156,7 +1162,7 @@ test('a run killed in the middle leaves no partial item and the next run complet
   try {
     await holder.query('BEGIN');
     await holder.query(`INSERT INTO ${S()}.search_items (index_version, source, item_id, revision_id, project_id, task_id, status, chunks, text_chars)
-      VALUES (1, 'document', $1, $1, $2, $3, 'indexed', 0, 0)`, [last.id, id, last.task_id]);
+      VALUES ($4, 'document', $1, $1, $2, $3, 'indexed', 0, 0)`, [last.id, id, last.task_id, VERSION]);
     const child = spawn(process.execPath, [SERVICE_BIN, 'search-index', 'run', '--project', key, '--schema', pg.schema], { env: pg.childEnv(), stdio: ['ignore', 'ignore', 'ignore'] });
     const exited = new Promise(done => child.on('exit', (code, signal) => done({ code, signal })));
     await waitFor(async () => (await itemTotal(key)) > 0, { timeout: 90000, interval: 20, label: 'the first committed batch' });
@@ -1208,7 +1214,7 @@ test('reset --project, a version bump, prune and run: coverage is incomplete unt
   const client = await pg.connect('migrator');
   try {
     await client.query('BEGIN');
-    for (const table of ['search_chunks', 'search_items']) await client.query(`UPDATE ${S()}.${table} SET index_version = 2 WHERE project_id = $1`, [id]);
+    for (const table of ['search_chunks', 'search_items']) await client.query(`UPDATE ${S()}.${table} SET index_version = $2 WHERE project_id = $1`, [id, VERSION + 1]);
     await client.query('COMMIT');
   } finally { await client.end(); }
   const hidden = ok(await query(key, { query: 'rebuildword' }));
@@ -1217,11 +1223,11 @@ test('reset --project, a version bump, prune and run: coverage is incomplete unt
   assert.ok(status.other_versions.items >= 3 && status.other_versions.chunks >= 3);
   indexRun(['--project', key]);
   assert.equal(ok(await query(key, { query: 'rebuildword' })).total, 3, 'the current version is rebuilt next to the old rows');
-  assert.ok(await count('search_items', 'WHERE index_version = 2') >= 3);
+  assert.ok(await count('search_items', 'WHERE index_version = ' + (VERSION + 1)) >= 3);
   const prune = pg.cli(['search-index', 'prune']);
   assert.equal(prune.status, 0, prune.stderr.slice(0, 300));
-  assert.equal(await count('search_items', 'WHERE index_version <> 1'), 0);
-  assert.equal(await count('search_chunks', 'WHERE index_version <> 1'), 0);
+  assert.equal(await count('search_items', 'WHERE index_version <> ' + VERSION), 0);
+  assert.equal(await count('search_chunks', 'WHERE index_version <> ' + VERSION), 0);
   assert.equal(ok(await query(key, { query: 'rebuildword' })).total, 3, 'prune keeps the current version');
 });
 
@@ -1289,6 +1295,307 @@ test('every document excerpt is an exact substring of the redacted text the docu
     const fetched = ok(await review(MAIN, 'document?' + new URLSearchParams({ id: item.ref.id, path: item.ref.path, revision: String(item.ref.revision), after: String(item.ref.after) })));
     assert.ok(fetched.text.includes(item.excerpt), 'excerpt of ' + item.path + '@' + item.revision + ' is in the served text');
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Follow-up F001, E1: phrase search with repeated terms (PostgreSQL keeps at most 255 positions per lexeme in a tsvector).
+// Each fixture is seeded once; every query mode is its own test so a failure names the mode.
+
+const seeded = new Map();
+const seed = (name, build) => { if (!seeded.has(name)) seeded.set(name, build()); return seeded.get(name); };
+async function foundPaths(key, params) {
+  const found = await pages(key, params);
+  return { paths: [...new Set(found.items.filter(item => item.source === 'document').map(item => item.path))].sort(), last: found.last };
+}
+async function expectAll(key, params, expected, message) {
+  const { paths, last } = await foundPaths(key, params);
+  assert.deepEqual(paths, [...expected].sort(), message + ' (' + JSON.stringify(params) + ' returned ' + paths.length + ' of ' + expected.length + ')');
+  assert.equal(last.index.complete, true, 'coverage is complete: ' + message);
+}
+async function ingestAndIndex(key, slug, documents) {
+  await ingest(key, taskOf(slug), documents);
+  indexRun(['--project', key]);
+}
+
+const SYNC_COUNTS = [254, 255, 256, 257, 300];
+const SYNC_PATHS = SYNC_COUNTS.map(n => 'evidence/sync-' + n + '.md');
+const seedSync = () => seed('sync', () => ingestAndIndex('srch-e1-sync', 'e1-sync', SYNC_COUNTS.map((n, i) => doc(SYNC_PATHS[i], 'sync '.repeat(n) + 'restored'))));
+for (const [label, params] of [['phrase mode', { query: 'sync restored', mode: 'phrase' }], ['quoted text mode', { query: '"sync restored"' }], ['literal mode', { query: 'sync restored', mode: 'literal' }], ['unquoted text mode', { query: 'sync restored' }]]) {
+  test('E1: "sync restored" after 254, 255, 256, 257 and 300 repetitions is found in ' + label + ', with complete coverage', { skip }, async () => {
+    await seedSync();
+    await expectAll('srch-e1-sync', params, SYNC_PATHS, label);
+  });
+}
+
+const ID_DOCS = ['evidence/id-shift.md', 'evidence/shift-first.md'];
+const seedId = () => seed('id', () => ingestAndIndex('srch-e1-id', 'e1-id', [doc(ID_DOCS[0], 'id '.repeat(290) + 'id_shift'), doc('evidence/port.md', 'port '.repeat(400) + 'port_conflict raised\n'),
+  doc(ID_DOCS[1], 'id_shift ' + 'id '.repeat(290))]));
+for (const [label, params, expected] of [['id_shift in text mode', { query: 'id_shift' }, ID_DOCS], ['id_shift in literal mode', { query: 'id_shift', mode: 'literal' }, ID_DOCS],
+  ['port_conflict in text mode', { query: 'port_conflict' }, ['evidence/port.md']], ['port_conflict in phrase mode', { query: 'port_conflict', mode: 'phrase' }, ['evidence/port.md']]]) {
+  test('E1: a technical identifier after repeated terms stays discoverable: ' + label, { skip }, async () => {
+    await seedId();
+    await expectAll('srch-e1-id', params, expected, label);
+  });
+}
+
+const LIMIT_COUNTS = [1, 100, 253, 258, 510, 511, 512, 513, 1000];
+const LIMIT_PATHS = [...LIMIT_COUNTS.map(n => 'evidence/n' + n + '.md'), 'evidence/forms.md', 'evidence/forms-mixed.md'];
+const seedLimit = () => seed('limit', () => {
+  // forms.md: 80 x 4 surface forms = 320 occurrences of one lexeme, but never more than 80 of one written word.
+  const documents = LIMIT_COUNTS.map(n => doc('evidence/n' + n + '.md', 'sync '.repeat(n) + 'restored'));
+  documents.push(doc('evidence/forms.md', 'sync syncs synced syncing '.repeat(80) + 'restored'), doc('evidence/forms-mixed.md', 'syncing synced syncs sync '.repeat(80) + 'restored'));
+  return ingestAndIndex('srch-e1-limit', 'e1-limit', documents);
+});
+for (const [label, params, expected] of [
+  ['phrase mode "sync restored"', { query: 'sync restored', mode: 'phrase' }, LIMIT_PATHS],
+  ['quoted text mode with another surface form of the lexeme ("syncing restored")', { query: '"syncing restored"' }, LIMIT_PATHS],
+  // Literal mode matches the written words: forms.md ends in "syncing restored", the others in "sync restored".
+  ['literal mode', { query: 'sync restored', mode: 'literal' }, LIMIT_PATHS.filter(path => path !== 'evidence/forms.md')]]) {
+  test('E1: counts around the limit (1 to 1000) and a lexeme repeated in four surface forms: ' + label, { skip }, async () => {
+    await seedLimit();
+    await expectAll('srch-e1-limit', params, expected, label);
+  });
+}
+
+const CHUNK_ALL = ['evidence/later-chunk.md', 'evidence/crossing.md', 'evidence/both-chunks.md'];
+const seedChunk = () => seed('chunk', () => ingestAndIndex('srch-e1-chunk', 'e1-chunk', [
+  doc(CHUNK_ALL[0], 'alpha '.repeat(1500) + 'sync '.repeat(400) + 'restored'),
+  doc(CHUNK_ALL[1], 'alpha '.repeat(1300) + 'sync '.repeat(400) + 'restored'), // the run starts before the first chunk ends
+  doc(CHUNK_ALL[2], 'sync '.repeat(1700) + 'restored'),
+  doc('evidence/second-phrase.md', 'sync '.repeat(300) + 'first marker\n' + 'alpha '.repeat(1300) + 'sync '.repeat(600) + 'second restored'),
+]));
+for (const [label, params, expected] of [
+  ['phrase mode', { query: 'sync restored', mode: 'phrase' }, CHUNK_ALL], ['quoted text mode', { query: '"sync restored"' }, CHUNK_ALL], ['literal mode', { query: 'sync restored', mode: 'literal' }, CHUNK_ALL],
+  ['a phrase after 300 repeats in the first chunk', { query: 'sync first marker', mode: 'phrase' }, ['evidence/second-phrase.md']],
+  ['a phrase after 600 repeats in a later chunk', { query: 'sync second', mode: 'phrase' }, ['evidence/second-phrase.md']]]) {
+  test('E1: repeats across a chunk boundary, the phrase after more than 255 repeats in the later chunk: ' + label, { skip }, async () => {
+    await seedChunk();
+    await expectAll('srch-e1-chunk', params, expected, label);
+  });
+}
+
+const seedLarge = () => seed('large', () => {
+  const text = Array.from({ length: 64 }, (_, i) => 'rep '.repeat(1000) + 'zmarker' + String(i).padStart(2, '0') + ' ').join('') + '\n';
+  assert.ok(text.length > 250000, 'a document of hundreds of KB');
+  return ingestAndIndex('srch-e1-large', 'e1-large', [doc('evidence/large.md', text), doc('evidence/other.md', 'rep zmarker99 elsewhere\n')]);
+});
+for (const [label, make] of [['phrase mode', marker => ({ query: 'rep ' + marker, mode: 'phrase' })], ['quoted text mode', marker => ({ query: '"rep ' + marker + '"' })], ['literal mode', marker => ({ query: 'rep ' + marker, mode: 'literal' })]]) {
+  test('E1: a document of hundreds of KB, phrases at several places among heavy repetition: ' + label, { skip }, async () => {
+    await seedLarge();
+    for (const i of [0, 1, 7, 31, 32, 62, 63]) {
+      const marker = 'zmarker' + String(i).padStart(2, '0');
+      await expectAll('srch-e1-large', make(marker), ['evidence/large.md'], label + ' before ' + marker);
+    }
+    await expectAll('srch-e1-large', make('zmarker99'), ['evidence/other.md'], label + ' in the small document');
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Follow-up F001, R2: queries over split (saturated) chunks answer as they would over the original unsplit chunk.
+// A saturated chunk is stored as a parent row (the whole chunk; every word, at most 255 positions per word) plus exact-position
+// pieces. Terms, prefixes, AND and OR use the parent; a phrase holds on the parent's kept positions or inside one piece; negation is
+// item-wide; literal mode reads the parent; pieces are never results on their own.
+
+const R2 = 'srch-r2';
+const seedR2 = () => seed('r2', () => ingestAndIndex(R2, 'r2-split', [
+  doc('evidence/later.md', 'alpha '.repeat(1500) + 'sync '.repeat(400) + 'restored'),
+  doc('evidence/single.md', 'beta ' + 'sync '.repeat(1200) + 'gamma'),
+  doc('evidence/neg.md', 'delta ' + 'sync '.repeat(1200) + 'epsilon'),
+  doc('evidence/plain.md', 'alpha text restored beta gamma delta epsilon'),
+]));
+const LATER = 'evidence/later.md', SINGLE = 'evidence/single.md', NEG = 'evidence/neg.md', PLAIN = 'evidence/plain.md';
+const R2_CASES = [
+  // [label, params, expected paths, text every excerpt of a result must contain at least one of]
+  ['AND across pieces: alpha restored', { query: 'alpha restored' }, [LATER, PLAIN], ['alpha', 'restored']],
+  ['AND across pieces: beta gamma', { query: 'beta gamma' }, [PLAIN, SINGLE], ['beta', 'gamma']],
+  ['OR: beta OR zzzq', { query: 'beta OR zzzq' }, [PLAIN, SINGLE], ['beta']],
+  ['prefix: beta gamm*', { query: 'beta gamm*' }, [PLAIN, SINGLE], ['beta', 'gamm']],
+  ['negation of a term in another piece: beta -gamma', { query: 'beta -gamma' }, [], null],
+  ['negation of the last word: delta -epsilon', { query: 'delta -epsilon' }, [], null],
+  ['negation of a phrase held by the last piece: delta -"sync epsilon"', { query: 'delta -"sync epsilon"' }, [PLAIN], ['delta']],
+  ['a phrase plus a term: "sync gamma" beta', { query: '"sync gamma" beta' }, [SINGLE], ['sync gamma', 'beta']],
+  ['a phrase plus a term in a later chunk: "sync restored" alpha', { query: '"sync restored" alpha' }, [LATER], ['sync restored', 'alpha']],
+  ['phrase mode: sync gamma', { query: 'sync gamma', mode: 'phrase' }, [SINGLE], ['sync gamma']],
+  ['phrase mode: sync epsilon', { query: 'sync epsilon', mode: 'phrase' }, [NEG], ['sync epsilon']],
+  ['a quoted phrase only in the unsplit document: "beta gamma"', { query: '"beta gamma"' }, [PLAIN], ['beta gamma']],
+  ['literal: beta gamma', { query: 'beta gamma', mode: 'literal' }, [PLAIN], ['beta gamma']],
+  ['literal: sync gamma', { query: 'sync gamma', mode: 'literal' }, [SINGLE], ['sync gamma']],
+  // Round 1 found these; they must still be found.
+  ['round 1: phrase sync restored', { query: 'sync restored', mode: 'phrase' }, [LATER], ['sync restored']],
+  ['round 1: quoted "sync epsilon"', { query: '"sync epsilon"' }, [NEG], ['sync epsilon']],
+];
+for (const [label, params, expected, contains] of R2_CASES) {
+  test('R2: split chunks, ' + label, { skip }, async () => {
+    await seedR2();
+    const found = await pages(R2, params);
+    assert.equal(found.last.index.complete, true, 'coverage is complete');
+    const documents = found.items.filter(item => item.source === 'document');
+    assert.deepEqual(documents.map(item => item.path).sort(), [...expected].sort(), JSON.stringify(params));
+    assert.equal(found.last.total, expected.length, 'a split item is one result, not one per piece');
+    for (const item of documents) {
+      const fetched = ok(await review(R2, 'document?' + new URLSearchParams({ id: item.ref.id, path: item.ref.path, revision: String(item.ref.revision), after: String(item.ref.after) })));
+      assert.ok(fetched.text.includes(item.excerpt), 'the excerpt is an exact substring of the text served at ref.after: ' + item.path);
+      assert.ok(item.excerpt.length > 0 && item.excerpt.length <= 320);
+      assert.ok(contains.some(text => item.excerpt.toLowerCase().includes(text)), 'the excerpt shows an actual match (one of ' + contains.join(', ') + '): ' + JSON.stringify(item.excerpt.slice(0, 80)));
+    }
+  });
+}
+test('R2: split chunks, every query above has the same answer on every page size and on a repeat (deterministic order)', { skip }, async () => {
+  await seedR2();
+  for (const params of [{ query: 'alpha restored' }, { query: 'beta gamma' }, { query: 'sync gamma', mode: 'phrase' }]) {
+    const wide = (await pages(R2, params, { limit: 40 })).items.map(labelOf);
+    assert.deepEqual((await pages(R2, params, { limit: 1 })).items.map(labelOf), wide, JSON.stringify(params) + ' at page size 1');
+    assert.deepEqual((await pages(R2, params, { limit: 40 })).items.map(labelOf), wide, JSON.stringify(params) + ' repeated');
+  }
+});
+
+// The 257 KB document: 64 segments of 1000 x "rep" and one marker each, split into pieces of one original chunk.
+const LARGE = 'evidence/large.md';
+for (const [label, params, expected] of [
+  ['AND of two markers in different pieces of one chunk (round 1 missed it)', { query: 'zmarker01 zmarker02' }, [LARGE]],
+  ['AND of a repeated word and a marker', { query: 'rep zmarker40' }, [LARGE]],
+  ['OR', { query: 'zmarker05 OR zzzq' }, [LARGE]],
+  ['prefix', { query: 'zmarker0*' }, [LARGE]],
+  ['prefix of the other document only', { query: 'zmarker9*' }, ['evidence/other.md']],
+  ['a phrase plus a term in one original chunk (markers 09 and 10 share one)', { query: '"rep zmarker09" zmarker10' }, [LARGE]],
+  ['a phrase plus a term in different original chunks is no match, as for an unsplit document (markers 10 and 11 never share a chunk)', { query: '"rep zmarker10" zmarker11' }, []],
+  ['phrase mode (round 1 found it)', { query: 'rep zmarker31', mode: 'phrase' }, [LARGE]],
+  ['literal', { query: 'rep zmarker31', mode: 'literal' }, [LARGE]],
+  ['negation of a marker that is in the document', { query: 'rep -zmarker40' }, ['evidence/other.md']],
+  ['negation of a phrase that is in the document', { query: 'zmarker05 -"rep zmarker06"' }, []],
+  ['negation of a marker that is in the other document only', { query: 'rep -zmarker99' }, [LARGE]]]) {
+  test('R2: the 257 KB document, ' + label, { skip }, async () => {
+    await seedLarge();
+    const found = await pages('srch-e1-large', params);
+    assert.equal(found.last.index.complete, true);
+    assert.deepEqual(found.items.map(item => item.path).sort(), expected, JSON.stringify(params));
+    for (const item of found.items.filter(entry => entry.path === LARGE)) {
+      const fetched = ok(await review('srch-e1-large', 'document?' + new URLSearchParams({ id: item.ref.id, path: item.ref.path, revision: String(item.ref.revision), after: String(item.ref.after) })));
+      assert.ok(fetched.text.includes(item.excerpt), 'the excerpt is an exact substring at ref.after');
+      assert.match(item.excerpt, /zmarker\d\d|rep/, 'the excerpt shows an actual match');
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Follow-up F001, E2: the excerpt sits on the actual match
+
+async function excerptFor(key, params, path) {
+  const { items } = await pages(key, params);
+  const item = items.find(entry => entry.path === path);
+  assert.ok(item, JSON.stringify(params) + ' finds ' + path);
+  assert.ok(item.excerpt.length > 0 && item.excerpt.length <= 320, 'excerpt length');
+  const fetched = ok(await review(key, 'document?' + new URLSearchParams({ id: item.ref.id, path: item.ref.path, revision: String(item.ref.revision), after: String(item.ref.after) })));
+  assert.ok(fetched.text.includes(item.excerpt), 'the excerpt is a substring of the text served at ref.after: ' + path);
+  return { excerpt: item.excerpt, item, served: fetched.text };
+}
+const shows = (excerpt, text) => assert.ok(excerpt.toLowerCase().includes(text.toLowerCase()), 'the excerpt holds "' + text + '" but is: ' + JSON.stringify(excerpt.slice(0, 120)));
+const E2 = 'srch-e2';
+const seedE2 = () => seed('e2', () => ingestAndIndex(E2, 'e2-excerpts', [
+  doc('evidence/a.md', 'recovery details.\n' + 'separate context. '.repeat(100) + 'recovery complete'),
+  doc('evidence/b.md', 'tested preliminary results.\n' + 'other information. '.repeat(100) + 'test suite completed'),
+  doc('evidence/c.md', 'Cafe\u0301,  ' + 'other text. '.repeat(85) + 'port_conflict'),
+  doc('evidence/stem.md', 'intro filler. '.repeat(100) + 'the job completed successfully'),
+  doc('evidence/prefix.md', 'intro filler. '.repeat(100) + 'the recovery path ahead'),
+  doc('evidence/bg.md', 'обработката започна рано. ' + 'нещо друго тук. '.repeat(100) + 'обработката завърши успешно.'),
+  doc('evidence/punct.md', 'filler text here. '.repeat(100) + 'See ("quoted phrase marker"); then [unique-term] ended.'),
+  doc('evidence/marks.md', 'Cafe\u0301 '.repeat(300) + 'phrase target marker tail ' + 'omega '.repeat(50)),
+  doc('evidence/second-chunk.md', 'alpha '.repeat(1500) + 'second chunk phrase here ' + 'omega '.repeat(50)),
+  doc('evidence/repeated.md', 'sync works. '.repeat(80) + 'sync restored here. ' + 'sync works. '.repeat(80)),
+]));
+for (const [label, params, path, wanted, unwanted] of [
+  ['case A, phrase mode', { query: 'recovery complete', mode: 'phrase' }, 'evidence/a.md', 'recovery complete'],
+  ['case B, phrase mode (not the earlier "tested preliminary" occurrence)', { query: 'test suite', mode: 'phrase' }, 'evidence/b.md', 'test suite', 'tested preliminary'],
+  ['case C, literal mode (decomposed e before the match)', { query: 'port_conflict', mode: 'literal' }, 'evidence/c.md', 'port_conflict'],
+  ['case C, text mode', { query: 'port_conflict' }, 'evidence/c.md', 'port_conflict'],
+  ['a stemmed text match (completes finds completed)', { query: 'completes' }, 'evidence/stem.md', 'completed'],
+  ['a prefix match (recover*)', { query: 'recover*' }, 'evidence/prefix.md', 'recovery'],
+  ['a Bulgarian phrase after a decoy with the same first word', { query: 'обработката завърши', mode: 'phrase' }, 'evidence/bg.md', 'обработката завърши'],
+  ['punctuation around a phrase', { query: 'quoted phrase marker', mode: 'phrase' }, 'evidence/punct.md', 'quoted phrase marker'],
+  ['punctuation around a hyphenated literal', { query: 'unique-term', mode: 'literal' }, 'evidence/punct.md', 'unique-term'],
+  ['combining characters before the match, phrase mode', { query: 'target marker', mode: 'phrase' }, 'evidence/marks.md', 'target marker'],
+  ['combining characters before the match, text mode', { query: 'target marker' }, 'evidence/marks.md', 'target marker'],
+  ['a repeated term, phrase mode (the occurrence followed by restored)', { query: 'sync restored', mode: 'phrase' }, 'evidence/repeated.md', 'sync restored'],
+  ['a repeated term, quoted text mode', { query: '"sync restored"' }, 'evidence/repeated.md', 'sync restored'],
+  ['a repeated term, literal mode', { query: 'sync restored', mode: 'literal' }, 'evidence/repeated.md', 'sync restored']]) {
+  test('E2: the excerpt contains the actual match: ' + label, { skip }, async () => {
+    await seedE2();
+    const { excerpt } = await excerptFor(E2, params, path);
+    shows(excerpt, wanted);
+    if (unwanted) assert.ok(!excerpt.includes(unwanted), 'the excerpt is not the unrelated occurrence: ' + JSON.stringify(excerpt.slice(0, 80)));
+  });
+}
+test('E2: a match in the second chunk is in the excerpt and ref.after points into the second chunk', { skip }, async () => {
+  await seedE2();
+  const second = await excerptFor(E2, { query: 'second chunk phrase', mode: 'phrase' }, 'evidence/second-chunk.md');
+  shows(second.excerpt, 'second chunk phrase');
+  assert.ok(second.item.ref.after > 8000, 'the offset is into the second chunk: ' + second.item.ref.after);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Follow-up F001, E3: complete paging sequences near the 1000-result cap
+
+const E3 = 'srch-e3';
+let e3Started = null;
+const seedE3 = () => seed('e3', async () => {
+  e3Started = Date.now();
+  // e3n999 is in the first 999 documents, e3n1000 in the first 1000, e3n1001 in the first 1001, e3all in all 1004.
+  const documents = Array.from({ length: 1004 }, (_, i) => doc('evidence/' + String(i).padStart(4, '0') + '.md', 'e3all item ' + i + (i < 999 ? ' e3n999' : '') + (i < 1000 ? ' e3n1000' : '') + (i < 1001 ? ' e3n1001' : '') + '\n'));
+  const task = taskOf('e3-paging');
+  for (let i = 0; i < documents.length; i += 300) await ingest(E3, task, documents.slice(i, i + 300));
+  indexRun(['--project', E3]);
+});
+let e3Requests = 0;
+async function walk(params, limit) {
+  const items = [], starts = [];
+  let after = 0, last;
+  for (;;) {
+    e3Requests++;
+    const response = await query(E3, { ...params, limit: String(limit), after: String(after) });
+    assert.equal(response.status, 200, 'after ' + after + ' limit ' + limit + ': ' + response.text.slice(0, 160));
+    last = response.body;
+    starts.push(after);
+    items.push(...last.items);
+    if (last.next_after === null) break;
+    assert.equal(last.next_after, after + last.items.length, 'next_after follows the served rows');
+    after = last.next_after;
+  }
+  return { items, last, starts };
+}
+
+test('E3: the reported case: next_after 996 with the default page size is accepted and the final page is shortened', { skip }, async () => {
+  await seedE3();
+  const at984 = ok(await query(E3, { query: 'e3all', after: '984' }));
+  assert.deepEqual([at984.items.length, at984.next_after], [12, 996]);
+  const at996 = ok(await query(E3, { query: 'e3all', after: String(at984.next_after) }));
+  assert.deepEqual([at996.items.length, at996.next_after, at996.total, at996.total_capped], [4, null, 1000, true], 'the continuation is accepted and the page is shortened');
+  const small = ok(await query(E3, { query: 'e3all', after: '996', limit: '4' }));
+  assert.deepEqual(small.items.map(labelOf), at996.items.map(labelOf), 'the same rows as with page size 4');
+  refused(await query(E3, { query: 'e3all', after: '1000' }), 400, 'invalid-request');
+});
+
+for (const [term, matched] of [['e3n999', 999], ['e3n1000', 1000], ['e3n1001', 1001], ['e3all', 1004]]) {
+  test('E3: complete paging sequences over ' + matched + ' matches have no duplicate, no skip, the right total and a shortened last page', { skip }, async () => {
+    await seedE3();
+    const expected = Math.min(matched, 1000);
+    const reference = await walk({ query: term }, 40);
+    const refLabels = reference.items.map(labelOf);
+    assert.equal(reference.items.length, expected, term + ' reference length');
+    assert.equal(new Set(refLabels).size, expected, term + ' reference has no duplicate');
+    for (const limit of matched === 1004 ? [7, 12, 13, 17, 40] : [12, 13, 40]) {
+      const walked = await walk({ query: term }, limit);
+      const where = term + ' at page size ' + limit;
+      assert.deepEqual(walked.items.map(labelOf), refLabels, where + ': the same order, no duplicate, no skip');
+      assert.equal(walked.last.total, expected, where + ' total');
+      assert.equal(walked.last.total_capped, matched > 1000, where + ' total_capped');
+      assert.equal(walked.last.items.length, ((expected - 1) % limit) + 1, where + ': the last page is shortened to the remainder');
+      assert.equal(walked.starts.length, Math.ceil(expected / limit), where + ' page count');
+    }
+  });
+}
+test('E3: the added fixture runtime is reported', { skip }, async () => {
+  await seedE3();
+  console.log('E3 paging: ' + e3Requests + ' search requests; ' + Math.round((Date.now() - e3Started) / 1000) + ' s since the 1,004-document ingest began');
 });
 
 // Last in the file: this indexer catches up the whole schema, which earlier tests keep unindexed on purpose.

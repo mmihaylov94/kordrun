@@ -80,7 +80,8 @@ function valid(operation, args) {
   }
   if (operation === 'find' && (!(args.id || args.task || args.repo || args.commit) || (args.pr && !args.repo))) return false;
   if (operation === 'document' && (!pathOK(args.path) || (args.after && !args.revision))) return false;
-  if (operation === 'search' && ((args.pr && !args.repo) || (args.after ?? 0) + (args.limit ?? 12) > 1000)) return false;
+  // search: after 0-999 (searchFields) with any limit 1-40; the service shortens a page that reaches past the 1000-result cap.
+  if (operation === 'search' && args.pr && !args.repo) return false;
   return true;
 }
 

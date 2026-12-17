@@ -983,6 +983,28 @@ The query side (`review/search`, `kordrun audit search`) is described in [Audit 
 - **Chunks.** Text is split into chunks of at most 8,000 UTF-16 code units. A chunk starts at a word boundary, and chunks
   overlap by at least 202 code units. A file over 2 MiB is never uploaded, so the largest indexed document is about
   270 chunks.
+- **Saturated chunks are split.** PostgreSQL keeps at most 255 positions per lexeme in a `tsvector` and clamps position
+  values at 16,383, so a chunk in which one word repeats that often would silently miss phrase matches. When it stores an
+  item, the indexer checks the vectors it is about to write. If a word has 255 or more positions or a position reaches
+  16,383, nothing of that item is written; the saturated chunks are split deterministically (about half the size plus the
+  minimum overlap, with the same boundary rules; a chunk of 500 code units or fewer is not split further) and the item is
+  written again in its own transaction, for at most 12 rounds. An item that is still saturated at that floor, or after the
+  rounds, fails with `limit-exceeded`: a visible gap, not a silent miss.
+- **Parent and piece rows.** A split chunk is stored twice, in `search_chunks` rows linked by the `role` and `parent`
+  columns. The `parent` row holds the whole original chunk with every word, but at most 255 positions per word. Its
+  exact-position `piece` rows (each carrying the parent's chunk number in `parent`) hold the smaller pieces. Unsplit
+  chunks have role `chunk` and are stored and matched as before. A query part is checked against the rows that can answer
+  it, so a split chunk answers as the original 8,000-character chunk would:
+  - a term or prefix uses the parent's words;
+  - a phrase uses the parent's kept positions (a genuine match; a phrase after the cutoff misses there) or exact
+    positions inside one piece of that parent;
+  - an OR group holds when one of its parts holds, and the query matches when every OR group holds within that
+    original chunk;
+  - negation (`-item`) applies across the whole item: a match in any row, parent or piece, excludes it;
+  - pieces are never results on their own, and literal mode reads the parent row and ignores pieces;
+  - the excerpt of a split result comes from its best-ranked piece that matches a positive query part (the parent row
+    itself when none does), and `ref.after` comes from that piece's offset, so the excerpt stays an exact slice of the
+    served text.
 - **Tokenization does not depend on the database locale.** JavaScript normalizes the text (lower case, NFC) and builds
   the input that PostgreSQL's parser sees: letters and ASCII digits separated by single spaces. The `kordrun_search`
   configuration (a copy of `english`) stems ASCII words with English rules and keeps every other word as its exact
@@ -991,12 +1013,14 @@ The query side (`review/search`, `kordrun audit search`) is described in [Audit 
   thread, one item at a time, with a time limit (default 10 s). On timeout the worker is terminated and replaced, and the
   item records `transform-timeout`. The service's event loop never runs redaction for the index.
 - **Index version.** Every row carries `index_version`, and the code has one current version. Queries and coverage read
-  only the current version, so after a version bump the old rows are hidden at once and are removed by `prune`.
+  only the current version, so after a version bump the old rows are hidden at once and are removed by `prune`. The
+  current version is **2** (version 1 had no saturation splitting).
 
 ### Tables and grants
 
 `search_items` (one status row per indexed or skipped item), `search_chunks` (the text, normalized text and two
-`tsvector` columns, each with a GIN index) and `search_failures` (one row per failed attempt), plus the text-search
+`tsvector` columns, each with a GIN index, plus `role`, which is `chunk`, `parent` or `piece`, and `parent`, the parent's
+chunk number for a piece; see "Parent and piece rows") and `search_failures` (one row per failed attempt), plus the text-search
 configuration `<schema>.kordrun_search`. The app role has `SELECT` and `INSERT` only. The tables have no triggers and are
 **deliberately not append-only**: the operator commands delete rows as the migrator. The evidence tables, their triggers
 and their grants are unchanged. All reads join through `tasks.project_id`, so one project's key never sees another's text.
@@ -1058,6 +1082,8 @@ node service/bin/kordrun-audit.mjs search-index prune
 - **Version bump, prune and reset:** a release that changes the indexed text, the redaction rules, the record view or the
   chunking raises the index version. The new service's catch-up rebuilds it. `prune` then removes the old rows.
   `reset --project` or `--all` followed by `run` rebuilds the current version without a deployment.
+- **Pre-release builds:** a database migrated by an unmerged pre-release build of migration 0003 (tests or local trials
+  only) is reset with `search-index uninstall --confirm-schema <name>` and then `migrate`.
 - **Failures.** Each pass uses one attempt ID, and a failed item writes one `search_failures` row per attempt. After three
   distinct attempts it is `failed` and is left out of the backlog until `run --retry-failed`. Codes:
 
@@ -1065,7 +1091,7 @@ node service/bin/kordrun-audit.mjs search-index prune
   |---|---|
   | `transform-timeout` | preparation exceeded the time limit |
   | `transform-error` | preparation threw or the worker crashed |
-  | `limit-exceeded` | a PostgreSQL limit (SQLSTATE class 54) |
+  | `limit-exceeded` | a PostgreSQL limit (SQLSTATE class 54), or a saturated chunk that cannot be split further (see above) |
   | `timeout` | a statement timeout (57014) |
   | `db-error` | any other database error |
 
@@ -1089,6 +1115,27 @@ node service/bin/kordrun-audit.mjs search-index prune
 - **Chunks.** Positive terms are matched within one chunk, not across a whole document. A phrase that spans a chunk
   boundary and is longer than the roughly 200-character overlap can be missed. A literal of up to 200 characters is
   always found.
+- **Repeated words and split chunks.** Terms, OR groups, prefixes and excluded words and prefixes are not narrowed by splitting. A chunk
+  that would hit PostgreSQL's position limits is split, or its item fails with `limit-exceeded` and shows as a gap. Four
+  approximations remain for split chunks:
+  1. *Phrase length.* A phrase is found only if one occurrence fits inside a single piece (or inside the parent's kept
+     positions). That is guaranteed when the occurrence spans at most about 202 characters, the same limit as at chunk
+     boundaries, and it now also applies at piece boundaries. Likewise, an excluded phrase (`-"phrase"`) whose only
+     occurrences no piece holds (past the parent's 255 kept positions and spanning more than about 202 characters across
+     a piece cut) does not exclude the item: the result is an extra item, never a hidden one.
+  2. *Long words.* A word of 256 to 2,047 characters that crosses a piece cut can be missing from the pieces. A phrase
+     containing such a word can be missed. Term matching is not affected (it uses the parent), but a `-item` on such a
+     word can exclude on the parent while no piece holds it. Queries are at most 200 characters, so no query word can be
+     that long; a prefix that matches such a word takes its excerpt from the parent.
+  3. *Ranking.* A parent is scored on its own vector with phrases loosened to their words, so split items usually rank
+     below comparable unsplit chunks. The order is still deterministic.
+  4. *Excerpt.* The excerpt shows one actual match. With several AND terms it may not show them together, since they can
+     be up to about 8,000 characters apart.
+- **Excerpts.** An excerpt is at most 320 characters and is anchored on an actual match: the first full occurrence of
+  the phrase, the window of 40 words that covers the most query terms in text mode, or the literal. The match position is
+  taken from PostgreSQL's stored positions and confirmed against the server, with no stemming done in JavaScript. If the
+  location cannot be confirmed, the excerpt falls back to the first exact occurrence of a query word, then to the start
+  of the chunk. Anchoring costs a few milliseconds per page; a page of entirely non-ASCII text is the slowest case.
 - **Language.** There is no Bulgarian stemmer (PostgreSQL ships none), so Bulgarian words match by exact lower-cased form
   or with the prefix syntax `задач*`. ASCII words use English stemming and stop words.
 - **Unicode.** Word classes come from the JavaScript Unicode tables and do not depend on the database locale. The one
@@ -1104,7 +1151,9 @@ node service/bin/kordrun-audit.mjs search-index prune
 - **Cost per request.** Each search also computes coverage and gaps for its scope, which adds a roughly constant cost to
   every request. Very common terms or prefixes scan most chunks instead of using the GIN index and are the slowest
   queries; they are bounded by the 8 s budget.
-- **Counts.** `total` is capped at 1,000 (`total_capped`), and paging stops at 1,000 results.
+- **Counts and paging.** `total` is capped at 1,000 (`total_capped`). Paging serves results 0 to 999: `after` is 0 to 999
+  with any `limit` of 1 to 40, a page that reaches the cap is shortened, `next_after` is null at the cap or when no more
+  results remain, and an `after` of 1,000 or more is refused (400).
 - **Not measured yet.** PostgreSQL 13 and 14 (the literal-mode patterns are about 26 KB each; only PostgreSQL 18 has been
   exercised) and the live service. Benchmark results are not recorded here.
 

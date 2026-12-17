@@ -7,7 +7,7 @@ import { CommandError, mapDbError } from './errors.mjs';
 import { migrationLockKey, readApplied } from './migrate.mjs';
 import { SEARCH_RECORD_TYPES } from './record-view.mjs';
 import { VISIBLE } from './review-scope.mjs';
-import { indexFingerprint, MAX_FAILURES, SEARCH_INDEX_VERSION, searchConfig } from './search-text.mjs';
+import { indexFingerprint, MAX_FAILURES, MAX_POSITION, MAX_POSITIONS, SEARCH_INDEX_VERSION, searchConfig } from './search-text.mjs';
 import { UUID } from './validate.mjs';
 
 const VERSION = SEARCH_INDEX_VERSION;
@@ -18,6 +18,8 @@ const PENDING_CAP = 10000;
 const KICK_ITEMS = 20;
 const BACKLOG_LIMIT = 50;
 const RETRY_DELAYS_MS = [30000, 120000, 600000];
+/** Split rounds per item; splitSize shrinks a chunk of CHUNK_CHARS to MIN_SPLIT_CHARS in at most eight. */
+const MAX_SPLIT_ROUNDS = 12;
 const TYPES = [...SEARCH_RECORD_TYPES];
 
 /**
@@ -77,22 +79,34 @@ async function loadInput(pool, q, item) {
   });
 }
 
-// Chunks first, then the status row; both ON CONFLICT DO NOTHING. Returns 'indexed' | 'skipped' | 'already'.
+// A stored vector reached PostgreSQL's position limits (E1): a lexeme with MAX_POSITIONS positions or a position at MAX_POSITION.
+const saturatedVector = (fts, positions, position) => `EXISTS (SELECT 1 FROM unnest(${fts}) u
+  WHERE cardinality(u.positions) >= ${positions}::int OR u.positions[cardinality(u.positions)] >= ${position}::int)`;
+
+// Chunks first, then the status row; both ON CONFLICT DO NOTHING. Returns 'indexed' | 'skipped' | 'already', or {saturated:
+// [chunk numbers]} with nothing written when a computed vector of a 'chunk' or 'piece' row is saturated (E1): the vectors are
+// computed once, checked and inserted by one statement, so the check sees exactly the vectors that would be stored. A 'parent'
+// row (a saturated chunk kept whole for word-level matching, next to its exact-position pieces) is saturated by definition.
 async function writeOne(client, q, { meta, prepared }) {
   const document = meta.source === 'document';
   const revisionId = document ? meta.id : null, recordId = document ? null : meta.id;
   const chunks = prepared.status === 'indexed' ? prepared.chunks : [];
   if (chunks.length) {
-    await client.query(`INSERT INTO ${q}.search_chunks (index_version, source, item_id, chunk, revision_id, record_id, project_id, task_id,
-        start_offset, start_boundary, end_boundary, body, norm, fts, lit)
-      SELECT $1, $2, $3, (e->>'chunk')::int, $4, $5, $6, $7, (e->>'start')::int, (e->>'startBoundary')::boolean,
-        (e->>'endBoundary')::boolean, e->>'body', e->>'norm', to_tsvector(${searchConfig(q)}, e->>'ftsInput'),
-        array_to_tsvector(ARRAY(SELECT json_array_elements_text(e->'runs')))
-      FROM json_array_elements($8::json) e
-      ON CONFLICT DO NOTHING`,
+    const saturated = (await client.query(`WITH x AS MATERIALIZED (
+        SELECT e, COALESCE(e->>'role', 'chunk') AS role, to_tsvector(${searchConfig(q)}, e->>'ftsInput') AS fts FROM json_array_elements($8::json) e),
+      s AS (SELECT (x.e->>'chunk')::int AS chunk FROM x WHERE x.role <> 'parent' AND ${saturatedVector('x.fts', '$9', '$10')}),
+      ins AS (INSERT INTO ${q}.search_chunks (index_version, source, item_id, chunk, revision_id, record_id, project_id, task_id,
+          start_offset, start_boundary, end_boundary, body, norm, fts, lit, role, parent)
+        SELECT $1, $2, $3, (x.e->>'chunk')::int, $4, $5, $6, $7, (x.e->>'start')::int, (x.e->>'startBoundary')::boolean,
+          (x.e->>'endBoundary')::boolean, x.e->>'body', x.e->>'norm', x.fts,
+          array_to_tsvector(ARRAY(SELECT json_array_elements_text(x.e->'runs'))), x.role, (x.e->>'parent')::int
+        FROM x WHERE NOT EXISTS (SELECT 1 FROM s)
+        ON CONFLICT DO NOTHING RETURNING 1)
+      SELECT COALESCE(array_agg(chunk ORDER BY chunk), '{}') AS saturated, (SELECT count(*) FROM ins)::int AS inserted FROM s`,
     [VERSION, meta.source, meta.id, revisionId, recordId, meta.project_id, meta.task_id,
-      JSON.stringify(chunks.map(({ chunk, start, startBoundary, endBoundary, body, norm, ftsInput, runs }) =>
-        ({ chunk, start, startBoundary, endBoundary, body, norm, ftsInput, runs })))]);
+      JSON.stringify(chunks.map(({ chunk, start, startBoundary, endBoundary, body, norm, ftsInput, runs, role = 'chunk', parent = null }) =>
+        ({ chunk, start, startBoundary, endBoundary, body, norm, ftsInput, runs, role, parent }))), MAX_POSITIONS, MAX_POSITION])).rows[0].saturated;
+    if (saturated.length) return { saturated };
   }
   const result = await client.query(`INSERT INTO ${q}.search_items (index_version, source, item_id, revision_id, record_id, project_id,
       task_id, status, reason, chunks, text_chars) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING`,
@@ -111,8 +125,9 @@ class Transient extends Error {}
 /**
  * Index the given items ({source: 'document'|'record', id}) once each: only visible document revisions and records of the
  * search types; items already indexed in the current version count as already. Returns {indexed, skipped, failed, already,
- * transient}. A transient database error aborts without failure rows. Optional: unresolved (a Set that receives
- * 'source:id' of every item left without a status row) and onBatch(counts) after each committed batch.
+ * transient}. A transient database error aborts without failure rows. An item with a saturated chunk vector is split and
+ * written again (resolveSaturated). Optional: unresolved (a Set that receives 'source:id' of every item left without a status
+ * row) and onBatch(counts) after each committed batch.
  */
 export async function indexItems(pool, schema, items, { preparer, attemptId = randomUUID(), unresolved = null, onBatch = null } = {}) {
   const q = quoteIdent(schema);
@@ -127,33 +142,105 @@ export async function indexItems(pool, schema, items, { preparer, attemptId = ra
       const found = new Set(metas.map(meta => meta.source + ':' + meta.id));
       for (const source of ['document', 'record']) for (const id of ids[source]) if (!found.has(source + ':' + id)) unresolved.add(source + ':' + id);
     }
+    const fail = async (meta, code) => {
+      await recordFailure(pool, q, meta, attemptId, code);
+      add('failed');
+      unresolve(meta);
+    };
+    // E1: a saturated chunk is kept whole as a 'parent' row (word-level matching over its original scope) and gets
+    // exact-position 'piece' rows from the worker's split rule; a saturated piece is replaced by its own pieces (same parent).
+    // Each round checks only the new pieces (R3); the item is written once when none is saturated, in its own transaction, and
+    // nothing of it is written before that. A piece that cannot be split further makes the item failed (limit-exceeded): a
+    // visible gap, never a silent miss.
+    const resolveSaturated = async (entry, saturated) => {
+      let rows = entry.prepared.chunks.map((chunk, index) => ({ ...chunk, role: chunk.role ?? 'chunk', origin: chunk.origin ?? index }));
+      let pending = saturated;
+      for (let round = 0; ; round++) {
+        const marked = new Set(pending);
+        const targets = rows.filter(row => marked.has(row.chunk) && row.role !== 'parent');
+        if (round >= MAX_SPLIT_ROUNDS || targets.length !== marked.size) { await fail(entry.meta, 'limit-exceeded'); return; }
+        let parts;
+        try {
+          parts = (await preparer.prepare({ source: 'split', chunks: targets.map(({ start, body, startBoundary, endBoundary }) =>
+            ({ start, body, startBoundary, endBoundary })) })).parts;
+        } catch (error) {
+          await fail(entry.meta, failureCode(error?.name === 'PrepareError' ? error : { name: 'PrepareError', code: 'transform-error' }));
+          return;
+        }
+        if (!Array.isArray(parts) || parts.length !== targets.length || parts.some(part => !Array.isArray(part) || !part.length)) {
+          await fail(entry.meta, 'limit-exceeded');
+          return;
+        }
+        const next = [], fresh = [];
+        let index = 0;
+        for (const row of rows) {
+          if (!marked.has(row.chunk)) { next.push(row); continue; }
+          if (row.role === 'chunk') next.push({ ...row, role: 'parent' });
+          // Pieces are used only for positions: literal mode reads the parent, so their literal runs are not stored.
+          const pieces = parts[index++].map(piece => ({ ...piece, role: 'piece', origin: row.origin, runs: [] }));
+          next.push(...pieces);
+          fresh.push(...pieces);
+        }
+        // Renumber in order (the row objects are this loop's own copies); a piece refers to its parent's new number.
+        const parentOf = new Map();
+        next.forEach((row, chunk) => { row.chunk = chunk; if (row.role === 'parent') parentOf.set(row.origin, chunk); });
+        for (const row of next) row.parent = row.role === 'piece' ? parentOf.get(row.origin) : null;
+        rows = next;
+        let freshSaturated;
+        try {
+          freshSaturated = await withClient(pool, async client => (await client.query(`SELECT COALESCE(array_agg((e.ord - 1)::int ORDER BY e.ord), '{}') AS saturated
+            FROM json_array_elements_text($1::json) WITH ORDINALITY e(t, ord) WHERE ${saturatedVector(`to_tsvector(${searchConfig(q)}, e.t)`, '$2', '$3')}`,
+          [JSON.stringify(fresh.map(piece => piece.ftsInput)), MAX_POSITIONS, MAX_POSITION])).rows[0].saturated);
+        } catch (error) {
+          if (isTransient(error)) throw new Transient();
+          await fail(entry.meta, failureCode(error));
+          return;
+        }
+        if (freshSaturated.length) { pending = freshSaturated.map(i => fresh[i].chunk); continue; }
+        let result;
+        try {
+          const prepared = { ...entry.prepared, chunks: rows.map(({ origin: _, ...row }) => row) };
+          result = await committed(pool, client => writeOne(client, q, { meta: entry.meta, prepared }));
+        } catch (error) {
+          if (isTransient(error)) throw new Transient();
+          await fail(entry.meta, failureCode(error));
+          return;
+        }
+        if (typeof result === 'string') { add(result); return; }
+        pending = result.saturated;
+      }
+    };
     let batch = [], chars = 0;
     const flush = async () => {
       if (!batch.length) return;
       const entries = batch;
       batch = []; chars = 0;
       const before = { ...counts };
+      const split = [];
+      const settle = (entry, result) => {
+        if (typeof result === 'string') add(result);
+        else split.push([entry, result.saturated]);
+      };
       try {
         const results = await committed(pool, async client => {
           const out = [];
           for (const entry of entries) out.push(await writeOne(client, q, entry));
           return out;
         });
-        for (const result of results) add(result);
+        results.forEach((result, index) => settle(entries[index], result));
       } catch (error) {
         if (isTransient(error)) throw new Transient();
         // Retry each item alone; only an individual failure writes one failure row for (attempt, item).
         for (const entry of entries) {
           try {
-            add(await committed(pool, client => writeOne(client, q, entry)));
+            settle(entry, await committed(pool, client => writeOne(client, q, entry)));
           } catch (single) {
             if (isTransient(single)) throw new Transient();
-            await recordFailure(pool, q, entry.meta, attemptId, failureCode(single));
-            add('failed');
-            unresolve(entry.meta);
+            await fail(entry.meta, failureCode(single));
           }
         }
       }
+      for (const [entry, saturated] of split) await resolveSaturated(entry, saturated);
       onBatch?.({ indexed: counts.indexed - before.indexed, skipped: counts.skipped - before.skipped,
         failed: counts.failed - before.failed, already: counts.already - before.already });
     };

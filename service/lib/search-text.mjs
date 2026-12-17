@@ -7,7 +7,7 @@ import { redact, REDACTION_RULE_SOURCES } from './redact.mjs';
 import { eventView, recordSearchText, RECORD_CLIP_CHARS, RECORD_FIELDS, RECORD_OPEN_ITEMS, SEARCH_RECORD_TYPES } from './record-view.mjs';
 import { VISIBLE } from './review-scope.mjs';
 
-export const SEARCH_INDEX_VERSION = 1;
+export const SEARCH_INDEX_VERSION = 2;
 export const CHUNK_CHARS = 8000;
 export const MIN_OVERLAP = 202;
 export const ALIGN_WINDOW = 1000;
@@ -24,7 +24,21 @@ export const PREPARE_TIMEOUT_MS = 10000;
 /** An item is failed (left out of the backlog) after this many distinct indexing attempts. */
 export const MAX_FAILURES = 3;
 export const MIN_LITERAL = 2;
-export const WORD = /[\p{L}\p{N}\p{M}]/u;
+/**
+ * PostgreSQL keeps at most 255 positions per lexeme in a tsvector (MAXNUMPOS) and clamps position values at 16383
+ * (MAXENTRYPOS); both verified on PostgreSQL 18. A stored chunk vector with a lexeme at MAX_POSITIONS positions or a position
+ * at MAX_POSITION is saturated (phrase matching after it would miss silently) and is split (splitChunk).
+ */
+export const MAX_POSITIONS = 255;
+export const MAX_POSITION = 16383;
+/** A saturated chunk of at most this many UTF-16 code units is not split further: its item fails with limit-exceeded. */
+export const MIN_SPLIT_CHARS = 500;
+const SPLIT_RULE = 'parent-whole-plus-pieces-half-plus-min-overlap-window-quarter-v2';
+/** Words of the fts input (positions) scanned for the densest cluster of positive query items in text mode. */
+const CLUSTER_WORDS = 40;
+/** The longest token PostgreSQL indexes (MAXSTRLEN - 1 bytes); longer words are skipped without taking a position. */
+const MAX_TOKEN_BYTES = 2046;
+export const WORD =/[\p{L}\p{N}\p{M}]/u;
 const WORD_RUN = /[\p{L}\p{N}\p{M}]+/gu;
 const MARKS = /\p{M}/gu;
 const NON_FTS = /[^\p{L}0-9]+/gu;
@@ -125,17 +139,27 @@ export function literalRuns(norm, { dropLeading = false, dropTrailing = false } 
  * between end - MIN_OVERLAP and end - ALIGN_WINDOW, else unaligned at end - FALLBACK_OVERLAP.
  */
 export function chunkText(body) {
+  return chunkRange(body, CHUNK_CHARS);
+}
+
+// The chunking rule for a chunk size: the alignment window is min(ALIGN_WINDOW, size / 4) (ALIGN_WINDOW for CHUNK_CHARS), so
+// every chunk but the last is at least 3/4 of size long. The next start is an aligned position no later than end - MIN_OVERLAP
+// and no earlier than end - window (only possible while the window is at least MIN_OVERLAP, so below a size of 808 starts are
+// never aligned), else end - FALLBACK_OVERLAP. It therefore advances by at least min(size / 2, 3/4 of size - FALLBACK_OVERLAP),
+// which is positive (at least 118) for every size of MIN_SPLIT_CHARS or more, so chunking terminates.
+function chunkRange(body, size) {
+  const window = Math.min(ALIGN_WINDOW, Math.floor(size / 4));
   const n = body.length;
   const chunks = [];
   if (!n) return chunks;
   let start = 0;
   for (let index = 0; ; index++) {
     let end;
-    if (n - start <= CHUNK_CHARS) end = n;
+    if (n - start <= size) end = n;
     else {
-      const limit = start + CHUNK_CHARS;
+      const limit = start + size;
       let newline = -1, space = -1;
-      for (let i = limit - 1; i >= limit - ALIGN_WINDOW; i--) {
+      for (let i = limit - 1; i >= limit - window; i--) {
         const c = body[i];
         if (c === '\n') { newline = i; break; }
         if (space < 0 && /\s/.test(c)) space = i;
@@ -148,7 +172,7 @@ export function chunkText(body) {
       endBoundary: end === n || !isWordCp(cpAt(body, end)), body: body.slice(start, end) });
     if (end >= n) return chunks;
     let next = -1;
-    for (let p = end - MIN_OVERLAP; p >= end - ALIGN_WINDOW && p > start; p--) {
+    for (let p = end - MIN_OVERLAP; p >= end - window && p > start; p--) {
       if (!splitsPair(body, p) && !isWordCp(cpBefore(body, p))) { next = p; break; }
     }
     if (next < 0) next = splitsPair(body, end - FALLBACK_OVERLAP) ? end - FALLBACK_OVERLAP - 1 : end - FALLBACK_OVERLAP;
@@ -156,13 +180,45 @@ export function chunkText(body) {
   }
 }
 
+function prepareChunk(chunk) {
+  const norm = normalize(chunk.body);
+  const edges = { dropLeading: !chunk.startBoundary, dropTrailing: !chunk.endBoundary };
+  return { ...chunk, norm, ftsInput: ftsInput(norm, edges), runs: literalRuns(norm, edges) };
+}
+
 function prepareBody(body) {
-  const chunks = chunkText(body).map(chunk => {
-    const norm = normalize(chunk.body);
-    const edges = { dropLeading: !chunk.startBoundary, dropTrailing: !chunk.endBoundary };
-    return { ...chunk, norm, ftsInput: ftsInput(norm, edges), runs: literalRuns(norm, edges) };
+  return { status: 'indexed', chars: body.length, chunks: chunkText(body).map(prepareChunk) };
+}
+
+/** The chunk size used to split a saturated chunk of `length` code units, or null when it is not split further. */
+export function splitSize(length) {
+  return length <= MIN_SPLIT_CHARS ? null : Math.max(MIN_SPLIT_CHARS, Math.floor(length / 2) + MIN_OVERLAP);
+}
+
+/**
+ * Split one saturated chunk ({start, body, startBoundary, endBoundary}) with the chunking rule at splitSize(body.length):
+ * the same overlaps and alignment, edge flags from the chunk's own text inside and inherited at its outer edges, offsets in
+ * the item's text. Every piece is shorter than the chunk, so repeated splitting terminates. Returns the prepared pieces
+ * (without chunk numbers), or null when the chunk is not split further (MIN_SPLIT_CHARS).
+ */
+export function splitChunk(parent) {
+  const size = splitSize(parent.body.length);
+  if (size === null) return null;
+  const pieces = chunkRange(parent.body, size);
+  return pieces.map((piece, i) => {
+    const { chunk: _, ...rest } = prepareChunk({ ...piece, startBoundary: i === 0 ? parent.startBoundary : piece.startBoundary,
+      endBoundary: i === pieces.length - 1 ? parent.endBoundary : piece.endBoundary });
+    return { ...rest, start: parent.start + piece.start };
   });
-  return { status: 'indexed', chars: body.length, chunks };
+}
+
+/** The worker's split job: {parts: [pieces or null per chunk]} for chunks [{start, body, startBoundary, endBoundary}]. */
+export function prepareSplit(chunks) {
+  if (!Array.isArray(chunks)) throw new TypeError('chunks');
+  return { parts: chunks.map(chunk => {
+    if (!chunk || typeof chunk.body !== 'string' || !Number.isInteger(chunk.start)) throw new TypeError('chunk');
+    return splitChunk({ start: chunk.start, body: chunk.body, startBoundary: chunk.startBoundary === true, endBoundary: chunk.endBoundary === true });
+  }) };
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -295,40 +351,194 @@ export function parseQuery(mode, query) {
 // ------------------------------------------------------------------------------------------------------------------
 // Excerpts
 
-function firstMatch(norm, parsed) {
-  if (parsed.literal) {
-    const match = new RegExp(parsed.literal.jsPattern, 'u').exec(norm);
-    if (match) return match.index;
-    const index = norm.indexOf(parsed.literal.norm);
-    return index >= 0 ? index : null;
+const ASCII_WORD = /[a-z0-9]+/g;
+const FTS_WORD =/[\p{L}0-9][\p{L}0-9\p{M}]*/gu;
+const SPACE = /\s/u;
+const SEGMENT = /\s+|\S+/gu;
+const CLUSTER = /[^\p{M}]\p{M}*|\p{M}+/gsu;
+// normalize() of short clusters, memoized (bounded): text reuses a small set of clusters.
+const clusterCache = new Map();
+const normalizeCluster = cluster => {
+  let out = clusterCache.get(cluster);
+  if (out === undefined) {
+    out = normalize(cluster);
+    if (clusterCache.size >= 8192) clusterCache.clear();
+    clusterCache.set(cluster, out);
   }
-  const needles = [];
-  for (const item of parsed.items ?? []) if (!item.negate) needles.push(...item.input.split(' '));
+  return out;
+};
+const ASCII = /^[\x00-\x7f]*$/;
+const utf8Length = text => {
+  let bytes = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+};
+
+/**
+ * The body offset of norm offset x, where norm = normalize(body), through an explicit segment map built up to x: body
+ * segments are whitespace runs and whitespace-delimited words (lowercasing and NFC never act across whitespace), each verified
+ * to normalize to the next part of norm. ASCII words and whitespace map one to one; inside another word the map has one
+ * segment per code point with its marks when that reproduces the word's normalization (verified), else x maps to the word
+ * start (Final_Sigma, conjoining jamo). Returns null when a segment does not verify (the caller falls back).
+ */
+export function bodyOffset(body, norm, x) {
+  if (body.length === norm.length && ASCII.test(body)) return x <= body.length ? x : null;
+  let m = 0;
+  for (const { 0: segment, index: b } of body.matchAll(SEGMENT)) {
+    const ascii = ASCII.test(segment);
+    const out = ascii ? segment.toLowerCase() : normalize(segment);
+    if (!norm.startsWith(out, m)) return null;
+    if (x >= m + out.length) { m += out.length; continue; }
+    if ((ascii || SPACE.test(segment[0])) && out.length === segment.length) return b + (x - m);
+    let at = m;
+    for (const { 0: cluster, index } of segment.matchAll(CLUSTER)) {
+      const part = cluster.length === 1 && cluster.charCodeAt(0) < 0x80 ? cluster.toLowerCase() : normalizeCluster(cluster);
+      if (!out.startsWith(part, at - m)) return b;
+      if (x < at + part.length) return b + index;
+      at += part.length;
+    }
+    return b;
+  }
+  return x === m && m === norm.length ? body.length : null;
+}
+
+/**
+ * The words of ftsInput(norm, edges) with their offsets in norm: [{text, at}]. Word k (0-based) of the result is the word that
+ * takes PostgreSQL position k + 1, counting only words PostgreSQL indexes (at most MAX_TOKEN_BYTES UTF-8 bytes); `position` is
+ * that 1-based position, or 0 for a skipped word. Verified against ftsInput: null on any difference.
+ */
+export function ftsWordSpans(norm, edges = {}) {
+  const [from, to] = edgeBounds(norm, edges.dropLeading === true, edges.dropTrailing === true);
+  const spans = [];
+  let position = 0;
+  const slice = norm.slice(from, to);
+  // ASCII text (norm is lowercase): the words are the [a-z0-9] runs, which is ftsInput's rule for ASCII, so no check is needed.
+  const ascii = ASCII.test(slice);
+  // Marks are removed before the parser sees the text: they neither belong to nor break a word.
+  for (const match of slice.matchAll(ascii ? ASCII_WORD : FTS_WORD)) {
+    const text = ascii ? match[0] : match[0].replace(MARKS, '');
+    spans.push({ text, at: from + match.index, position: (ascii ? text.length : utf8Length(text)) <= MAX_TOKEN_BYTES ? ++position : 0 });
+  }
+  return ascii || spans.map(span => span.text).join(' ') === ftsInput(norm, edges) ? spans : null;
+}
+
+// The first literal match in norm that respects the chunk's edges: a match starting (ending) with a word character cannot start
+// (end) at a chunk edge that cuts a word.
+function literalMatch(norm, literal, edges) {
+  const pattern = new RegExp(literal.jsPattern, 'gu');
+  const startsWord = isWordCp(literal.norm.codePointAt(0));
+  const endsWord = isWordCp(cpBefore(literal.norm, literal.norm.length));
+  for (const match of norm.matchAll(pattern)) {
+    if (startsWord && match.index === 0 && edges.dropLeading) continue;
+    if (endsWord && match.index + match[0].length === norm.length && edges.dropTrailing) continue;
+    return match.index;
+  }
+  return null;
+}
+
+// Without database positions: the first exact surface occurrence of a positive item in the fts words (no stemming).
+function surfaceMatch(spans, items) {
   let best = null;
-  const find = word => {
-    const match = new RegExp('(?<![\\p{L}\\p{N}\\p{M}])' + escapeJS(word), 'u').exec(norm);
-    return match ? match.index : null;
+  for (const item of items ?? []) {
+    if (item.negate) continue;
+    const parts = item.input.split(' ');
+    for (let i = 0; i < spans.length && (best === null || i < best); i++) {
+      const hit = item.kind === 'prefix' ? spans[i].text.startsWith(item.input)
+        : parts.every((part, k) => spans[i + k]?.text === part);
+      if (hit) { best = i; break; }
+    }
+  }
+  return best === null ? null : spans[best].at;
+}
+
+/**
+ * The match anchor from PostgreSQL lexemes (no stemming in JS). plan: one entry per positive query item {group, kind,
+ * lexemes: [[lexeme, [relative positions]]]} as produced by to_tsvector of the item's input; hits: [[lexeme, [positions]]] of
+ * the chunk's stored vector for those lexemes. Phrase mode anchors on the first full phrase occurrence, text mode on the
+ * earliest occurrence of the window of CLUSTER_WORDS positions that covers the most query groups. Returns {position, checks:
+ * [[position, lexeme]]} (the words to verify) or null.
+ */
+export function anchorPosition(plan, hits, mode) {
+  const at = new Map((hits ?? []).map(([lexeme, positions]) => [lexeme, positions]));
+  const sets = new Map();
+  const has = (lexeme, position) => {
+    if (!sets.has(lexeme)) sets.set(lexeme, new Set(at.get(lexeme) ?? []));
+    return sets.get(lexeme).has(position);
   };
-  for (const word of needles) {
-    let at = find(word);
-    // Stemming can match another form: fall back to the word's stem-like prefix.
-    if (at === null && [...word].length > MIN_PREFIX + 1) at = find(word.slice(0, Math.max(MIN_PREFIX, word.length - 3)));
-    if (at !== null && (best === null || at < best)) best = at;
+  const occurrences = [];
+  for (const item of plan ?? []) {
+    const pairs = [];
+    for (const [lexeme, positions] of item.lexemes ?? []) for (const position of positions) pairs.push([lexeme, position]);
+    if (!pairs.length) continue;
+    pairs.sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    if (item.kind === 'prefix') {
+      const stem = pairs[0][0];
+      for (const [lexeme, positions] of at) {
+        if (lexeme.startsWith(stem)) for (const position of positions) occurrences.push({ position, group: item.group, checks: [[position, lexeme]] });
+      }
+      continue;
+    }
+    const [firstLexeme, firstRel] = pairs[0];
+    for (const position of at.get(firstLexeme) ?? []) {
+      const base = position - firstRel;
+      if (pairs.every(([lexeme, rel]) => has(lexeme, base + rel))) {
+        occurrences.push({ position, group: item.group, checks: pairs.map(([lexeme, rel]) => [base + rel, lexeme]) });
+      }
+    }
+  }
+  if (!occurrences.length) return null;
+  occurrences.sort((a, b) => a.position - b.position || a.group - b.group);
+  if (mode === 'phrase') return occurrences[0];
+  let best = null, bestGroups = 0;
+  const counts = new Map();
+  let groups = 0;
+  for (let i = 0, j = 0; i < occurrences.length; i++) {
+    while (j < occurrences.length && occurrences[j].position < occurrences[i].position + CLUSTER_WORDS) {
+      const g = occurrences[j++].group;
+      counts.set(g, (counts.get(g) ?? 0) + 1);
+      if (counts.get(g) === 1) groups++;
+    }
+    if (groups > bestGroups) { best = occurrences[i]; bestGroups = groups; }
+    const g = occurrences[i].group;
+    counts.set(g, counts.get(g) - 1);
+    if (counts.get(g) === 0) groups--;
   }
   return best;
 }
 
+/** The fts words at PostgreSQL positions: {position: span}. */
+export function spansAtPositions(spans) {
+  const out = new Map();
+  for (const span of spans ?? []) if (span.position) out.set(span.position, span);
+  return out;
+}
+
 /**
- * An excerpt of at most EXCERPT_CHARS from chunkBody around the first match: {text, offset}, offset into chunkBody. Falls back
- * to the chunk start when normalization changed the length.
+ * An excerpt of at most EXCERPT_CHARS from chunkBody around the match: {text, offset}, offset into chunkBody.
+ *
+ * Location: literal mode uses the boundary-aware pattern on chunkNorm; phrase and text mode use `position`, a PostgreSQL
+ * position of the match in the chunk's stored vector already verified by the caller, else (no database) the first exact
+ * surface occurrence of a positive item. The normalized offset is mapped back to the body with bodyOffset. When the match
+ * cannot be located or the map cannot be verified, the excerpt deterministically starts at the chunk start. edges:
+ * {dropLeading, dropTrailing} of the chunk (its partial edge words are not part of the stored vector); spans: the caller's
+ * ftsWordSpans(chunkNorm, edges), computed here when omitted.
  *
  * The stored body is already the redacted document text, so the excerpt is normally the exact slice, a substring of what the
  * document operation serves at ref.after. Defense in depth: redaction is re-checked on a wider window that starts and ends at
  * whitespace (so a slice edge such as `port=` cut out of `transport=` cannot match a rule on its own). Only when that window is
  * not stable under redaction is the slice itself redacted again; then the excerpt may differ from the served text.
  */
-export function excerpt(chunkBody, chunkNorm, parsed) {
-  let at = chunkNorm.length === chunkBody.length ? firstMatch(chunkNorm, parsed) : null;
+export function excerpt(chunkBody, chunkNorm, parsed, { edges = {}, position = null, spans: known } = {}) {
+  let normAt = null;
+  if (parsed.literal) normAt = literalMatch(chunkNorm, parsed.literal, edges);
+  else {
+    const spans = known === undefined ? ftsWordSpans(chunkNorm, edges) : known;
+    if (spans) normAt = position !== null ? spansAtPositions(spans).get(position)?.at ?? null : surfaceMatch(spans, parsed.items);
+  }
+  let at = normAt === null ? null : bodyOffset(chunkBody, chunkNorm, normAt);
   if (at === null) at = 0;
   let start = Math.max(0, at - 80);
   let end = Math.min(chunkBody.length, start + EXCERPT_CHARS);
@@ -352,7 +562,8 @@ export function excerpt(chunkBody, chunkNorm, parsed) {
 
 /**
  * sha256 over everything that decides the indexed content: redaction rules, VISIBLE, the record view and types, the WORD and
- * ftsInput classes, chunk constants, the normalization and the configuration DDL. Unicode tables are not included.
+ * ftsInput classes, chunk constants, the saturation split rule, the normalization and the configuration DDL. Unicode tables are
+ * not included.
  */
 export function indexFingerprint() {
   const inputs = {
@@ -360,6 +571,7 @@ export function indexFingerprint() {
     record: { fields: RECORD_FIELDS, types: SEARCH_RECORD_TYPES, clip: RECORD_CLIP_CHARS, open_items: RECORD_OPEN_ITEMS, joiner: '\\n' },
     classes: { word: WORD.source + '/' + WORD.flags, marks: MARKS.source, fts: NON_FTS.source },
     chunk: { CHUNK_CHARS, MIN_OVERLAP, ALIGN_WINDOW, FALLBACK_OVERLAP, MAX_RUN },
+    split: { MAX_POSITIONS, MAX_POSITION, MIN_SPLIT_CHARS, rule: SPLIT_RULE },
     normalization: NORMALIZATION, config: CONFIG_DDL,
   };
   return createHash('sha256').update(JSON.stringify(inputs)).digest('hex');

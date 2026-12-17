@@ -2,6 +2,8 @@
 -- Derived, rebuildable search index (not evidence): deliberately not append-only; app role SELECT/INSERT only.
 -- Rows carry index_version; queries read only the current version, so a version bump hides old rows until a rebuild.
 -- The operator commands (search-index prune, reset, uninstall) delete rows as the migrator. No evidence table is changed.
+-- search_chunks.role: 'chunk' (an ordinary chunk), 'parent' (a chunk whose vector reached PostgreSQL's position limit, kept
+-- whole for word-level matching) or 'piece' (an exact-position piece of the parent chunk numbered `parent`).
 CREATE TEXT SEARCH CONFIGURATION {{schema}}.kordrun_search (COPY = pg_catalog.english);
 ALTER TEXT SEARCH CONFIGURATION {{schema}}.kordrun_search ALTER MAPPING FOR word, hword, hword_part WITH pg_catalog.simple;
 
@@ -38,6 +40,9 @@ CREATE TABLE {{schema}}.search_chunks (
   start_offset integer NOT NULL CHECK (start_offset >= 0),
   start_boundary boolean NOT NULL, end_boundary boolean NOT NULL,
   body text NOT NULL, norm text NOT NULL, fts tsvector NOT NULL, lit tsvector NOT NULL,
+  role text NOT NULL DEFAULT 'chunk' CONSTRAINT search_chunks_role CHECK (role IN ('chunk','parent','piece')),
+  parent integer NULL,
+  CONSTRAINT search_chunks_parent CHECK ((role = 'piece') = (parent IS NOT NULL)),
   CONSTRAINT search_chunks_ref CHECK ((source = 'document' AND revision_id = item_id AND record_id IS NULL)
                                    OR (source = 'record' AND record_id = item_id AND revision_id IS NULL)),
   PRIMARY KEY (index_version, source, item_id, chunk));

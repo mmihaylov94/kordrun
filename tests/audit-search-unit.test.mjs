@@ -7,6 +7,7 @@
 import test, { after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -37,7 +38,7 @@ const refusalAsync = (promise, status, code) => assert.rejects(promise, error =>
 
 test('the search constants are the plan values', async () => {
   const m = await load('search-text.mjs');
-  assert.deepEqual([m.SEARCH_INDEX_VERSION, m.CHUNK_CHARS, m.MIN_OVERLAP, m.ALIGN_WINDOW, m.FALLBACK_OVERLAP], [1, 8000, 202, 1000, 256]);
+  assert.deepEqual([m.SEARCH_INDEX_VERSION, m.CHUNK_CHARS, m.MIN_OVERLAP, m.ALIGN_WINDOW, m.FALLBACK_OVERLAP], [2, 8000, 202, 1000, 256]);
   assert.deepEqual([m.MAX_QUERY_CHARS, m.MAX_ITEMS, m.MAX_PHRASE_WORDS, m.MIN_PREFIX, m.MAX_RUN], [200, 16, 12, 3, 255]);
   assert.deepEqual([m.EXCERPT_CHARS, m.PREPARE_TIMEOUT_MS], [320, 10000]);
   assert.equal(m.WORD.source, '[\\p{L}\\p{N}\\p{M}]');
@@ -47,7 +48,7 @@ test('the search constants are the plan values', async () => {
 // Pins the index content decision: SEARCH_INDEX_VERSION together with indexFingerprint(). When the redaction rules, VISIBLE, the
 // record view, the word classes, the chunk constants, the normalization or the configuration DDL change on purpose, bump
 // SEARCH_INDEX_VERSION (so old rows are hidden and rebuilt) and update both values here.
-const FINGERPRINT_PIN = { version: 1, fingerprint: 'c57b61e5d8b177fdaef6767272ce0d7d767c30f6e59d2a3a46a68af759c7fa7d' };
+const FINGERPRINT_PIN = { version: 2, fingerprint: 'e24fdb8874606d24e2667642dbc39e5f5d5e5d790617778fbded2dd20efc15a1' };
 
 test('the index fingerprint is a stable sha256 and is pinned together with SEARCH_INDEX_VERSION', async () => {
   const m = await load('search-text.mjs');
@@ -512,14 +513,82 @@ test('excerpt returns at most 320 characters around the first match, redacted, n
   assert.equal(first.offset, 0);
 });
 
-test('excerpt falls back to the start of the chunk when normalization changed the length', async () => {
+test('excerpt maps normalized offsets back to the body: a match after a length-changing normalization is in the excerpt (E2 case C)', async () => {
   const { excerpt, parseQuery, normalize } = await load('search-text.mjs');
-  const body = 'İstanbul ' + 'filler '.repeat(400) + 'stale marker ' + 'tail '.repeat(100);
+  // A decomposed e + U+0301 composes to one code point, so the normalized text is shorter than the body.
+  const body = 'Cafe\u0301,  ' + 'other text. '.repeat(85) + 'port_conflict';
   const norm = normalize(body);
-  assert.notEqual(norm.length, body.length, 'lowercasing İ changes the length');
-  const result = excerpt(body, norm, parseQuery('text', 'stale'));
-  assert.equal(result.offset, 0);
-  assert.ok(result.text.startsWith('İstanbul'));
+  assert.notEqual(norm.length, body.length, 'NFC changes the length');
+  const result = excerpt(body, norm, parseQuery('literal', 'port_conflict'));
+  assert.ok(result.text.includes('port_conflict'), 'the excerpt holds the literal: ' + JSON.stringify(result.text.slice(0, 60)));
+  assert.ok(result.text.length <= 320 && wellFormed(result.text));
+  assert.equal(body.slice(result.offset, result.offset + result.text.length), result.text, 'the offset is into the body');
+  // Lowercasing changes the length too (U+0130 becomes two code points).
+  const turkish = 'İstanbul ' + 'filler '.repeat(400) + 'stale marker ' + 'tail '.repeat(100);
+  assert.notEqual(normalize(turkish).length, turkish.length, 'lowercasing İ changes the length');
+  const found = excerpt(turkish, normalize(turkish), parseQuery('text', 'stale'));
+  assert.ok(found.text.includes('stale marker'), 'the text excerpt holds the match: ' + JSON.stringify(found.text.slice(0, 60)));
+  assert.equal(turkish.slice(found.offset, found.offset + found.text.length), found.text);
+  // Many shifting characters before the match (each one moves the normalized offset by one).
+  const shifted = 'Cafe\u0301 '.repeat(300) + 'unique_marker_here ' + 'tail '.repeat(100);
+  const hit = excerpt(shifted, normalize(shifted), parseQuery('literal', 'unique_marker_here'));
+  assert.ok(hit.text.includes('unique_marker_here'));
+  assert.equal(shifted.slice(hit.offset, hit.offset + hit.text.length), hit.text);
+});
+
+test('excerpt falls back deterministically to the start of the chunk when the match cannot be located', async () => {
+  const { excerpt, parseQuery, normalize } = await load('search-text.mjs');
+  const body = 'first words here ' + 'filler '.repeat(200);
+  const first = excerpt(body, normalize(body), parseQuery('text', 'zzzabsent'));
+  assert.equal(first.offset, 0);
+  assert.ok(first.text.startsWith('first words here'));
+  assert.deepEqual(excerpt(body, normalize(body), parseQuery('text', 'zzzabsent')), first, 'the fallback is deterministic');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Paging near the 1000-result cap (follow-up F001, E3): one pure function decides every page
+
+test('pageWindow serves a shortened final page and next_after is always the start of an existing next page', async () => {
+  const { pageWindow, parseSearch } = await load('search.mjs');
+  assert.equal(typeof pageWindow, 'function', 'search.mjs exports pageWindow');
+  assert.deepEqual(pageWindow({ after: 984, limit: 12, matched: 1004 }), { take: 12, next_after: 996 });
+  assert.deepEqual(pageWindow({ after: 996, limit: 12, matched: 1004 }), { take: 4, next_after: null }, 'the shortened final page of the reported case');
+  assert.deepEqual(pageWindow({ after: 0, limit: 12, matched: 0 }), { take: 0, next_after: null });
+  assert.deepEqual(pageWindow({ after: 0, limit: 12, matched: 12 }), { take: 12, next_after: null });
+  assert.deepEqual(pageWindow({ after: 0, limit: 12, matched: 13 }), { take: 12, next_after: 12 });
+  assert.deepEqual(pageWindow({ after: 999, limit: 40, matched: 5000 }), { take: 1, next_after: null });
+  assert.deepEqual(pageWindow({ after: 40, limit: 12, matched: 30 }), { take: 0, next_after: null }, 'after the end of the results');
+  assert.deepEqual(pageWindow({ after: 1000, limit: 12, matched: 5000 }), { take: 0, next_after: null }, 'nothing beyond the cap');
+});
+
+test('every page size 1-40 walks a complete sequence for result counts below, at and above the cap, and every next_after is accepted with the same limit', async () => {
+  const { pageWindow, parseSearch } = await load('search.mjs');
+  assert.equal(typeof pageWindow, 'function', 'search.mjs exports pageWindow');
+  let sequences = 0;
+  for (let limit = 1; limit <= 40; limit++) {
+    const counts = new Set([0, 1, limit - 1, limit, limit + 1, 2 * limit, 2 * limit + 1, 960, 984, 996, 997, 998, 999, 1000, 1001, 1004, 1039, 1040, 1041, 5000].filter(n => n >= 0));
+    for (const matched of counts) {
+      const served = [];
+      let after = 0, pagesSeen = 0;
+      for (;;) {
+        parseSearch({ query: 'stale lock', limit, after });
+        const window = pageWindow({ after, limit, matched });
+        assert.ok(Number.isInteger(window.take) && window.take >= 0 && window.take <= limit, 'take within the limit: ' + JSON.stringify({ limit, matched, after, window }));
+        for (let i = 0; i < window.take; i++) served.push(after + i);
+        pagesSeen++;
+        if (window.next_after === null) break;
+        assert.ok(window.take > 0 && window.next_after === after + window.take, 'next_after continues exactly after the served rows: ' + JSON.stringify({ limit, matched, after, window }));
+        assert.ok(window.next_after < Math.min(matched, 1000), 'next_after only when more results remain below the cap');
+        after = window.next_after;
+        assert.ok(pagesSeen <= 1001, 'the walk terminates');
+      }
+      const expected = Math.min(matched, 1000);
+      assert.equal(served.length, expected, 'total served for ' + JSON.stringify({ limit, matched }));
+      assert.deepEqual(served, Array.from({ length: expected }, (_, i) => i), 'no duplicate and no skipped position for ' + JSON.stringify({ limit, matched }));
+      sequences++;
+    }
+  }
+  assert.ok(sequences > 600);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -617,12 +686,13 @@ test('review rejects invalid search parameters before touching the database', as
   for (const query of ['', 'query=', 'mode=text', 'query=x&bogus=1', 'query=x&query=y', 'query=x&mode=fuzzy', 'query=x&revisions=old', 'query=x&source=other', 'query=x&category=nope',
     'query=x&kind=BAD!', 'query=x&follow_up=F1', 'query=x&follow_up=f001', 'query=x&since=yesterday', 'query=x&until=2026-01-01T00:00:00%2B02:00', 'query=x&since=2026-13-45',
     'query=x&pr=5', 'query=x&repo=bad', 'query=x&repo=a/b&pr=0', 'query=x&commit=zzz', 'query=x&head=' + 'a'.repeat(40), 'query=x&id=not-a-uuid', 'query=x&limit=41', 'query=x&limit=0',
-    'query=x&after=1000&limit=1', 'query=x&after=990&limit=20', 'query=x&after=-1', 'query=a%07b', 'query=a%C2%85b', 'query=a%EE%80%80b',
+    'query=x&after=1000&limit=1', 'query=x&after=1000', 'query=x&after=1001&limit=1', 'query=x&after=-1', 'query=a%07b', 'query=a%C2%85b', 'query=a%EE%80%80b',
     'query=' + 'a'.repeat(201), 'query=' + Array.from({ length: 17 }, (_, i) => 'term' + i).join('+')]) {
     await assert.rejects(call(query), error => error.status === 400 && error.code === 'invalid-request', query);
   }
   for (const query of ['query=stale+lock', 'query=xy&mode=literal&revisions=all&source=record&category=decisions&kind=decision&follow_up=F001&since=2026-01-01&until=2026-02-01T00:00:00Z',
-    'query=x&id=' + ID + '&task=my-task&repo=Test/Example&pr=42&commit=' + 'a'.repeat(40) + '&limit=40&after=960', 'query=x&after=999&limit=1', 'query=x&repo=a/b']) {
+    'query=x&id=' + ID + '&task=my-task&repo=Test/Example&pr=42&commit=' + 'a'.repeat(40) + '&limit=40&after=960', 'query=x&after=999&limit=1', 'query=x&repo=a/b',
+    'query=x&after=990&limit=20', 'query=x&after=984', 'query=x&after=999&limit=40']) {
     await assert.rejects(call(query), error => error === sentinel, 'valid parameters reach the first statement: ' + query);
   }
 });
@@ -633,8 +703,9 @@ test('parseSearch validates the search-specific arguments', async () => {
   assert.doesNotThrow(() => parseSearch(ok()));
   assert.doesNotThrow(() => parseSearch(ok({ mode: 'literal', revisions: 'all', source: 'document', category: 'decisions', kind: 'decision', follow_up: 'F001', since: '2026-01-01', until: '2026-02-01T10:00:00Z' })));
   assert.doesNotThrow(() => parseSearch(ok({ limit: 40, after: 960 })));
+  for (const [after, limit] of [[961, 40], [984, 12], [990, 20], [996, 12], [999, 1], [999, 40]]) assert.doesNotThrow(() => parseSearch(ok({ after, limit })), 'after ' + after + ' limit ' + limit + ' is a shortened final page, not an error');
   for (const extra of [{ mode: 'fuzzy' }, { revisions: 'old' }, { source: 'x' }, { category: 'nope' }, { kind: 'Bad' }, { follow_up: 'F1' }, { since: 'yesterday' }, { until: '2026-01-01T00:00:00+02:00' },
-    { limit: 40, after: 961 }, { query: '' }, { query: 'a'.repeat(201) }]) {
+    { after: 1000 }, { after: 1000, limit: 1 }, { after: 1001, limit: 40 }, { after: 1500 }, { query: '' }, { query: 'a'.repeat(201) }]) {
     assert.throws(() => parseSearch(ok(extra)), error => error.status === 400, JSON.stringify(extra));
   }
 });
@@ -751,7 +822,7 @@ test('audit search refuses invalid flags locally with exit 2 and never contacts 
     [], ['--query', 'x', '--mode', 'fuzzy'], ['--query', 'x', '--revisions', 'old'], ['--query', 'x', '--source', 'x'],
     ['--query', 'x', '--category', 'nope'], ['--query', 'x', '--kind', 'BAD!'], ['--query', 'x', '--follow-up', 'F1'], ['--query', 'x', '--follow-up', 'f001'], ['--query', 'x', '--since', 'yesterday'],
     ['--query', 'x', '--until', '2026-01-01T00:00:00+02:00'], ['--query', 'x', '--limit', '41'], ['--query', 'x', '--limit', '0'], ['--query', 'x', '--limit', 'abc'], ['--query', 'x', '--after', '-1'],
-    ['--query', 'x', '--after', '990', '--limit', '20'], ['--query', 'x', '--after', '1000', '--limit', '1'], ['--query', 'x', '--pr', '5'], ['--query', 'x', '--repo', 'bad'],
+    ['--query', 'x', '--after', '1000', '--limit', '1'], ['--query', 'x', '--after', '1000'], ['--query', 'x', '--after', '1500', '--limit', '40'], ['--query', 'x', '--pr', '5'], ['--query', 'x', '--repo', 'bad'],
     ['--query', 'x', '--repo', 'a/b', '--pr', '0'], ['--query', 'x', '--id', 'not-a-uuid'], ['--query', 'x', '--commit', 'zzz'], ['--query', 'x', '--head', 'a'.repeat(40)], ['--query', 'x', '--bogus', '1'],
   ];
   for (const flags of bad) {
@@ -761,7 +832,11 @@ test('audit search refuses invalid flags locally with exit 2 and never contacts 
   }
   assert.equal(requests.length, 0, 'every refusal was local');
   assert.equal((await run(['search', '--project', project, '--query', 'x', '--after', '980', '--limit', '20'])).rc, 0, 'after + limit = 1000 is allowed');
-  assert.equal(requests.length, 1);
+  // The server shortens the final page, so the CLI accepts any after below the cap with any limit (and the default limit).
+  for (const [after, limit] of [['990', '20'], ['996', null], ['999', '40']]) {
+    assert.equal((await run(['search', '--project', project, '--query', 'x', '--after', after, ...(limit ? ['--limit', limit] : [])])).rc, 0, 'after ' + after + ' limit ' + limit);
+  }
+  assert.equal(requests.length, 4);
 });
 
 test('the new denials are reported by name and other statuses stay generic', async t => {
@@ -782,13 +857,15 @@ test('the new denials are reported by name and other statuses stay generic', asy
 test('the reviewer validates search arguments through the same table', async t => {
   const { requests, env } = await serverFixture(t);
   const call = reviewer({ project, env });
-  for (const args of [{}, { query: '' }, { query: 'x', pr: 5 }, { query: 'x', after: 1000, limit: 1 }, { query: 'x', after: 981, limit: 20 }, { query: 'x', follow_up: 'F1' }, { query: 'x', 'follow-up': 'F001' }, { query: 'x', mode: 'nope' }]) {
+  for (const args of [{}, { query: '' }, { query: 'x', pr: 5 }, { query: 'x', after: 1000, limit: 1 }, { query: 'x', after: 1000 }, { query: 'x', follow_up: 'F1' }, { query: 'x', 'follow-up': 'F001' }, { query: 'x', mode: 'nope' }]) {
     assert.equal((await call('search', args)).error, 'invalid-arguments', JSON.stringify(args));
   }
   assert.equal(requests.length, 0);
   assert.equal((await call('search', { query: 'x', after: 999, limit: 1 })).ok, true);
   assert.equal((await call('search', { query: 'x', repo: 'a/b', pr: 3, follow_up: 'F001' })).ok, true);
-  assert.equal(requests.length, 2);
+  assert.equal((await call('search', { query: 'x', after: 981, limit: 20 })).ok, true, 'a shortened final page is valid');
+  assert.equal((await call('search', { query: 'x', after: 996 })).ok, true, 'next_after 996 with the default limit is valid');
+  assert.equal(requests.length, 4);
 });
 
 test('the other operations are unchanged: find still works, --follow-up is not a find flag, usage lists search', async t => {
@@ -990,4 +1067,87 @@ test('isTransient is true only for connection-level errors and the plan SQLSTATE
   for (const other of [new TypeError('x is not a function'), new Error('boom'), code('XX000'), code('23505'), code('42P01'), code('54000'), code('57014'), code('22021'), null, undefined]) {
     assert.equal(isTransient(other), false, String(other?.code ?? other?.message ?? other));
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Follow-up F001, E4: the harness fetch path never reuses a socket across a synchronous block (no database needed)
+//
+// The real defect: tests run CLI commands with spawnSync, which blocks the event loop longer than the service's idle keep-alive close
+// (5 s + 1 s). The service closes the idle pooled socket; this process cannot read the FIN while blocked, so the next request is
+// written to the closed socket and reset (ECONNRESET). A GET was retried and hid it, a POST failed. The child server below models
+// the service: it keeps the connection nominally alive but closes it 50 ms after every response. The block is the point of the test
+// (it lets the close happen while this loop cannot observe it); there is no sleep to paper over timing.
+
+const KEEPALIVE_SERVER = `
+const http = require('node:http');
+const served = new WeakMap(), seen = [];
+const server = http.createServer((request, response) => {
+  const onConnection = (served.get(request.socket) ?? 0) + 1;
+  served.set(request.socket, onConnection);
+  if (request.url === '/seen') { response.writeHead(200, { 'content-type': 'application/json', connection: 'close' }); response.end(JSON.stringify(seen)); return; }
+  const chunks = [];
+  request.on('data', chunk => chunks.push(chunk));
+  request.on('end', () => {
+    seen.push({ method: request.method, connection: request.headers.connection ?? null, onConnection, bytes: Buffer.concat(chunks).length, xcase: request.headers['x-case'] ?? null, auth: request.headers.authorization ?? null });
+    // Offers a long keep-alive, then closes the socket by itself shortly after answering, like the service's idle close.
+    response.writeHead(200, { 'content-type': 'application/json', connection: 'keep-alive', 'keep-alive': 'timeout=60' });
+    response.end('{"ok":true}');
+    setTimeout(() => request.socket.destroy(), 50);
+  });
+});
+server.keepAliveTimeout = 60000;
+server.listen(0, '127.0.0.1', () => process.stdout.write(String(server.address().port) + '\\n'));
+`;
+
+test('harness requests use their own connection and survive a synchronous block longer than the service keeps an idle socket', async t => {
+  const { fetchRetrySocket } = await import(pathToFileURL(join(root, 'tests', 'pg-harness.mjs')).href);
+  const child = spawn(process.execPath, ['-e', KEEPALIVE_SERVER], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => child.kill());
+  const port = await new Promise((resolve, reject) => {
+    let buffered = '';
+    child.stdout.on('data', chunk => { buffered += chunk; if (buffered.includes('\n')) resolve(Number(buffered.trim())); });
+    child.on('exit', code => reject(new Error('the stub server exited with ' + code)));
+  });
+  const url = path => 'http://127.0.0.1:' + port + path;
+  const block = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  const body = JSON.stringify({ filler: 'x'.repeat(200000) });
+  // A request right after another one (the pooled socket is alive), then a synchronous block during which the server closes it, then the
+  // request under test. Four rounds because a stale socket is reused on every second round. POST first (cannot be retried), then GET (the
+  // old harness retried it and hid the reset).
+  for (const method of ['POST', 'GET']) {
+    for (let round = 0; round < 4; round++) {
+      const before = await fetchRetrySocket(url('/before'), { method: 'GET' });
+      assert.equal(before.status, 200);
+      await before.arrayBuffer();
+      block(150);
+      const response = await fetchRetrySocket(url('/under-test'), method === 'POST' ? { method, headers: { 'content-type': 'application/json' }, body } : { method });
+      assert.equal(response.status, 200, 'the ' + method + ' after the block succeeds on its own connection (round ' + round + ')');
+      await response.arrayBuffer();
+    }
+  }
+  const seen = await (await fetch(url('/seen'), { headers: { connection: 'close' } })).json();
+  assert.equal(seen.length, 16, 'every request reached the server exactly once: nothing was retried');
+  assert.ok(seen.every(entry => entry.connection === 'close'), 'every harness request asks for its own connection');
+  assert.ok(seen.every(entry => entry.onConnection === 1), 'no socket served a second request');
+  assert.deepEqual(seen.filter(entry => entry.method === 'POST').map(entry => entry.bytes), Array(4).fill(body.length));
+  // The headers a caller sends are kept whatever their form (a plain object, a Headers instance, an array of pairs), and the caller's init
+  // is not modified.
+  const forms = [
+    ['object', { authorization: 'Bearer object', 'x-case': 'object' }],
+    ['Headers', new Headers({ authorization: 'Bearer headers', 'x-case': 'headers' })],
+    ['array', [['authorization', 'Bearer array'], ['x-case', 'array']]],
+    ['none', undefined],
+    ['caller-connection', { connection: 'keep-alive', 'x-case': 'caller-connection' }],
+  ];
+  for (const [, headers] of forms) {
+    const init = { method: 'GET', headers };
+    const before = headers instanceof Headers ? [...headers] : JSON.stringify(headers);
+    await (await fetchRetrySocket(url('/headers'), init)).arrayBuffer();
+    assert.equal(init.headers, headers, 'the caller\'s init is not replaced');
+    assert.deepEqual(headers instanceof Headers ? [...headers] : JSON.stringify(headers), before, 'the caller\'s headers are not modified');
+  }
+  const all = await (await fetch(url('/seen'), { headers: { connection: 'close' } })).json();
+  assert.deepEqual(all.slice(16).map(entry => [entry.auth, entry.xcase, entry.connection]), [
+    ['Bearer object', 'object', 'close'], ['Bearer headers', 'headers', 'close'], ['Bearer array', 'array', 'close'], [null, null, 'close'], [null, 'caller-connection', 'close'],
+  ], 'every form keeps its entries, and connection is always close');
 });

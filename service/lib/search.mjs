@@ -4,7 +4,8 @@
 import { HttpError } from './errors.mjs';
 import { SEARCH_RECORD_TYPES } from './record-view.mjs';
 import { VISIBLE, taskIdentity } from './review-scope.mjs';
-import { excerpt, MAX_FAILURES, parseQuery, SEARCH_INDEX_VERSION, searchConfig, wordBracketARE } from './search-text.mjs';
+import { anchorPosition, excerpt, ftsWordSpans, MAX_FAILURES, parseQuery, SEARCH_INDEX_VERSION, searchConfig, spansAtPositions,
+  wordBracketARE } from './search-text.mjs';
 import { UUID } from './validate.mjs';
 
 // Generate the literal-mode word class (about 0.1 s) when the service loads, not on the first literal request.
@@ -99,14 +100,23 @@ export function parseSearch(args) {
   const pr = integer(args.pr, 1, 999999999, null);
   if (pr && !repo) throw bad();
   const limit = integer(args.limit, 1, 40, 12);
-  const after = integer(args.after, 0, MAX_WINDOW, 0);
-  if (after + limit > MAX_WINDOW) throw bad();
+  const after = integer(args.after, 0, MAX_WINDOW - 1, 0); // any limit: a page reaching past the cap is shortened (pageWindow)
   const since = timestamp(args.since), until = timestamp(args.until);
   const parsed = parseQuery(mode, args.query);
   const filters = {};
   for (const key of FILTERS) if (args[key] !== undefined && args[key] !== null) filters[key] = args[key];
   return { [PARSED]: true, mode, revisions, source, category, kind, follow_up: followUp, since, until, id, task,
     repo: repo?.toLowerCase() ?? null, pr, commit: commit?.toLowerCase() ?? null, after, limit, parsed, filters };
+}
+
+/**
+ * The page of a result list capped at MAX_WINDOW (1000) rows: take = the rows served from `after` (at most limit, never past the
+ * cap or the matched count), next_after = after + take only when more results remain below the cap, else null.
+ */
+export function pageWindow({ after, limit, matched }) {
+  const cap = Math.min(matched, MAX_WINDOW);
+  const take = Math.max(0, Math.min(limit, cap - after));
+  return { take, next_after: take > 0 && after + take < cap ? after + take : null };
 }
 
 // Positional parameter builder: P(value) -> '$n'.
@@ -244,48 +254,95 @@ export async function search(client, q, auth, args, { budgetMs = 8000 } = {}) {
 
   // F10: reduce every text item; items without lexemes after stop-word reduction are dropped, and a query without a positive
   // item that still has lexemes is refused.
+  // E2: the same statement returns each item's lexemes with their relative positions (to_tsvector of the item input, the
+  // parsing of plainto/phraseto/to_tsquery), used to locate the match in the stored chunk vector.
   let items = s.parsed.items;
+  let plan = [];
   if (s.mode !== 'literal') {
     const P = parameters();
-    const nodes = (await run(`SELECT ARRAY[${items.map(item => `numnode(${itemQuery(item, cfg, P)})`).join(', ')}]::int[] AS nodes`, P.values)).rows[0]?.nodes ?? [];
+    const lexemes = item => `(SELECT COALESCE(json_agg(json_build_array(u.lexeme, u.positions) ORDER BY u.lexeme), '[]'::json)
+      FROM unnest(to_tsvector(${cfg}, ${P(item.input)}::text)) u)`;
+    const row = (await run(`SELECT ARRAY[${items.map(item => `numnode(${itemQuery(item, cfg, P)})`).join(', ')}]::int[] AS nodes,
+      json_build_array(${items.map(lexemes).join(', ')}) AS lexemes`, P.values)).rows[0];
+    const nodes = row?.nodes ?? [];
+    plan = items.map((item, index) => ({ kind: item.kind, group: item.group, negate: item.negate, lexemes: row?.lexemes?.[index] ?? [] }))
+      .filter((_, index) => Number(nodes[index]) > 0);
     items = items.filter((_, index) => Number(nodes[index]) > 0);
     if (!items.some(item => !item.negate)) throw new HttpError(422, 'query-unsearchable', 'The query has no searchable terms.');
+    plan = plan.filter(entry => !entry.negate);
   }
+  const exact = [...new Set(plan.filter(entry => entry.kind !== 'prefix').flatMap(entry => entry.lexemes.map(([lexeme]) => lexeme)))];
+  const prefixes = [...new Set(plan.filter(entry => entry.kind === 'prefix').flatMap(entry => entry.lexemes.map(([lexeme]) => lexeme)))];
   const match = {
     predicate(P) {
       if (s.mode === 'literal') {
         const { tokens, patterns } = s.parsed.literal;
-        return { score: 'NULL::real', where: `c.lit @@ ${P(tokens)}::tsquery AND c.norm ~ (CASE WHEN c.start_boundary AND c.end_boundary THEN ${P(patterns.both)}::text
+        return { score: 'NULL::real', where: `c.role <> 'piece' AND c.lit @@ ${P(tokens)}::tsquery AND c.norm ~ (CASE WHEN c.start_boundary AND c.end_boundary THEN ${P(patterns.both)}::text
           WHEN c.start_boundary THEN ${P(patterns.start)}::text WHEN c.end_boundary THEN ${P(patterns.end)}::text ELSE ${P(patterns.none)}::text END)` };
       }
+      // E1 (R1): a 'chunk' row matches the query as before. A 'parent' row (a saturated chunk kept whole; its vector has every
+      // word but at most 255 positions per word, all of them real) matches with the original chunk's scope: every OR group
+      // holds on the parent, or one of the group's phrases holds in one of the parent's exact-position pieces. 'piece' rows
+      // are never results themselves. `relaxed` (phrases as AND of their words) is implied by both and carries the index.
       const groups = new Map();
       for (const item of items.filter(entry => !entry.negate)) {
-        if (!groups.has(item.group)) groups.set(item.group, []);
-        groups.get(item.group).push(itemQuery(item, cfg, P));
+        if (!groups.has(item.group)) groups.set(item.group, { all: [], phrases: [], relaxed: [] });
+        const group = groups.get(item.group);
+        const query = itemQuery(item, cfg, P);
+        group.all.push(query);
+        if (item.kind === 'phrase') {
+          group.phrases.push(query);
+          group.relaxed.push(`plainto_tsquery(${cfg}, ${P(item.input)}::text)`);
+        } else group.relaxed.push(query);
       }
-      const positive = [...groups.values()].map(group => '(' + group.join(' || ') + ')').join(' && ');
+      const all = [...groups.values()];
+      const positive = all.map(group => '(' + group.all.join(' || ') + ')').join(' && ');
+      const relaxed = all.map(group => '(' + group.relaxed.join(' || ') + ')').join(' && ');
+      const parentMatch = all.map(group => (group.phrases.length ? `(c.fts @@ (${group.all.join(' || ')}) OR EXISTS (SELECT 1 FROM ${q}.search_chunks pc
+          WHERE pc.index_version = c.index_version AND pc.source = c.source AND pc.item_id = c.item_id AND pc.parent = c.chunk
+            AND pc.fts @@ (${group.phrases.join(' || ')})))` : `c.fts @@ (${group.all.join(' || ')})`)).join(' AND ');
       const negative = items.filter(entry => entry.negate).map(item => itemQuery(item, cfg, P));
+      // Every row of the item, pieces included, can exclude it, so a piece never bypasses an exclusion.
       const exclusion = negative.length ? ` AND NOT EXISTS (SELECT 1 FROM ${q}.search_chunks n WHERE n.index_version = c.index_version
           AND n.source = c.source AND n.item_id = c.item_id AND n.fts @@ (${negative.join(' || ')}))` : '';
-      return { score: `ts_rank_cd(c.fts, ${positive}, 1)`, where: `c.fts @@ (${positive})${exclusion}` };
+      return {
+        score: `CASE WHEN c.role = 'parent' THEN ts_rank_cd(c.fts, ${relaxed}, 1) ELSE ts_rank_cd(c.fts, ${positive}, 1) END`,
+        where: `c.fts @@ (${relaxed}) AND c.role <> 'piece'
+          AND CASE WHEN c.role = 'parent' THEN ${parentMatch} ELSE c.fts @@ (${positive}) END${exclusion}`,
+      };
     },
   };
   const scored = s.mode !== 'literal';
 
+  // The page: at most the rows below the cap (the final page is shortened, E3). For text and phrase mode each row carries the
+  // stored positions of the query lexemes in its best chunk (E2).
   const pageP = parameters();
   const pageCte = matchedItems(q, s, auth, pageP, match);
+  // A 'parent' row is shown through its best piece that matches a positive item (exact positions for the excerpt anchor);
+  // without one (or in literal mode) the parent row itself is shown.
+  const anyPositive = scored ? items.filter(entry => !entry.negate).map(item => itemQuery(item, cfg, pageP)).join(' || ') : null;
+  const displayPiece = scored ? `LEFT JOIN LATERAL (SELECT dp.body, dp.norm, dp.start_offset, dp.start_boundary, dp.end_boundary, dp.fts
+      FROM ${q}.search_chunks dp WHERE bc.role = 'parent' AND dp.index_version = bc.index_version AND dp.source = bc.source
+        AND dp.item_id = bc.item_id AND dp.parent = bc.chunk AND dp.fts @@ (${anyPositive})
+      ORDER BY ts_rank_cd(dp.fts, (${anyPositive}), 1) DESC, dp.chunk LIMIT 1) dp ON true` : '';
+  const shown = column => (scored ? `COALESCE(dp.${column}, bc.${column})` : `bc.${column}`);
+  const hits = scored ? `(SELECT json_agg(json_build_array(u.lexeme, u.positions) ORDER BY u.lexeme) FROM unnest(${shown('fts')}) u
+      WHERE u.lexeme = ANY(${pageP(exact)}::text[]) OR EXISTS (SELECT 1 FROM unnest(${pageP(prefixes)}::text[]) x WHERE starts_with(u.lexeme, x)))` : 'NULL::json';
   const pageRows = (await run(`${pageCte},
-    page AS (SELECT * FROM items ORDER BY ${order('', scored)} LIMIT ${pageP(s.limit + 1)}::int OFFSET ${pageP(s.after)}::int)
-    SELECT page.*, bc.body AS chunk_body, bc.norm AS chunk_norm, bc.start_offset,
+    page AS (SELECT * FROM items ORDER BY ${order('', scored)} LIMIT ${pageP(Math.min(s.limit, MAX_WINDOW - s.after))}::int OFFSET ${pageP(s.after)}::int)
+    SELECT page.*, ${shown('body')} AS chunk_body, ${shown('norm')} AS chunk_norm, ${shown('start_offset')} AS start_offset,
+      ${shown('start_boundary')} AS start_boundary, ${shown('end_boundary')} AS end_boundary, ${hits} AS hits,
       CASE WHEN page.source = 'record' THEN (SELECT count(*)::int FROM ${q}.records r2 WHERE r2.task_id = page.audit_id
         AND r2.event_type = page.kind AND r2.sequence < page.sequence) END AS record_after
     FROM page JOIN ${q}.search_chunks bc ON bc.index_version = ${pageP(SEARCH_INDEX_VERSION)}::int AND bc.source = page.source
       AND bc.item_id = page.item_id AND bc.chunk = page.chunk
+    ${displayPiece}
     ORDER BY ${order('page.', scored)}`, pageP.values)).rows;
 
   const countP = parameters();
   const count = Number((await run(`${matchedItems(q, s, auth, countP, match)}
     SELECT count(*)::int AS n FROM (SELECT 1 FROM items LIMIT ${countP(MAX_WINDOW + 1)}::int) x`, countP.values)).rows[0]?.n ?? 0);
+  const paging = pageWindow({ after: s.after, limit: s.limit, matched: count });
 
   const coverageP = parameters();
   const coverageRows = (await run(`${coverageItems(q, s, auth, coverageP)}
@@ -314,9 +371,37 @@ export async function search(client, q, auth, args, { budgetMs = 8000 } = {}) {
   const times = key => coverageRows.map(row => row[key]).filter(Boolean).sort();
   const total = Math.min(count, MAX_WINDOW);
 
-  const results = pageRows.slice(0, s.limit).map(row => {
+  // E2: locate each excerpt from the stored positions of the query lexemes, then verify in one statement that every word at
+  // those positions yields its lexeme (the word-to-position map is computed in JS). An unverified anchor falls back to the
+  // first exact surface occurrence, then to the chunk start (excerpt).
+  const served = pageRows.slice(0, paging.take);
+  const located = served.map(row => {
+    const edges = { dropLeading: row.start_boundary === false, dropTrailing: row.end_boundary === false };
+    if (!scored) return { edges, position: null, checks: [] };
+    const spans = ftsWordSpans(row.chunk_norm ?? '', edges);
+    const anchor = spans ? anchorPosition(plan, row.hits ?? [], s.mode) : null;
+    if (!anchor) return { edges, spans, position: null, checks: [] };
+    const words = spansAtPositions(spans);
+    const checks = anchor.checks.map(([position, lexeme]) => [words.get(position)?.text, lexeme]);
+    return checks.every(([word]) => typeof word === 'string') ? { edges, spans, position: anchor.position, checks } : { edges, spans, position: null, checks: [] };
+  });
+  const pairs = located.flatMap(entry => entry.checks);
+  if (pairs.length) {
+    const verified = (await run(`SELECT COALESCE(array_agg(ok ORDER BY ord), '{}') AS ok FROM (SELECT t.ord, EXISTS (SELECT 1
+        FROM unnest(to_tsvector(${cfg}, t.w)) u WHERE u.lexeme = t.l) AS ok FROM unnest($1::text[], $2::text[]) WITH ORDINALITY t(w, l, ord)) x`,
+    [pairs.map(([word]) => word), pairs.map(([, lexeme]) => lexeme)])).rows[0]?.ok ?? [];
+    let next = 0;
+    for (const entry of located) {
+      const results = verified.slice(next, next + entry.checks.length);
+      next += entry.checks.length;
+      if (results.length !== entry.checks.length || !results.every(ok => ok === true)) entry.position = null;
+    }
+  }
+
+  const results = served.map((row, index) => {
     const document = row.source === 'document';
-    const cut = excerpt(row.chunk_body ?? '', row.chunk_norm ?? '', { ...s.parsed, items });
+    const { edges, position, spans } = located[index];
+    const cut = excerpt(row.chunk_body ?? '', row.chunk_norm ?? '', { ...s.parsed, items }, { edges, position, spans });
     return {
       source: row.source, project: auth.projectKey, audit_id: row.audit_id, task_id: row.task_key ?? null, slug: row.slug ?? null,
       follow_up: row.follow_up ?? null, path: document ? row.path : null, kind: row.kind,
@@ -343,7 +428,7 @@ export async function search(client, q, auth, args, { budgetMs = 8000 } = {}) {
       notice: NOTICE,
     },
     total, total_capped: count > MAX_WINDOW, empty_result: total > 0 ? null : complete ? 'complete-index' : 'incomplete-index',
-    next_after: pageRows.length > s.limit && s.after + s.limit < MAX_WINDOW ? s.after + s.limit : null,
+    next_after: paging.next_after,
     items: results,
   };
 }
