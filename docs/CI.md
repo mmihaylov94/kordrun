@@ -43,7 +43,9 @@ and `Workflow tooling checks (Windows)`.
 After adding a test file to `package.json`, add it to the lightest shard in
 `scripts/test-shards.mjs`. A shard's wall time is roughly the larger of its longest file and a
 third of its summed file times, because `node --test` runs about three files at once on a 4-vCPU
-runner. `tests/config-runtime.test.mjs` (about 6.3 minutes measured) sets the critical path.
+runner. `tests/audit-sync.test.mjs` (about 8 minutes, estimated from a local Windows measurement)
+is the longest file; `tests/config-runtime.test.mjs` (about 6.3 minutes measured) is the longest
+measured one.
 
 Repository protection is a separate GitHub setting. Its actual installation and final-head CI
 results are recorded in the extraction task; this file does not itself enforce merge protection.

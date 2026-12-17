@@ -7,6 +7,15 @@ hosted CI results are reported in the pull request. There is **no live acceptanc
 (roadmap step 10) and the import of existing history (step 13) are not delivered. Repository task audits remain the
 default and are unchanged for projects that do not opt in.
 
+Sync resilience (bug 2026-12-16, Refs #26) adds crash-safe sync locks, per-run deadlines and failure categories for
+`runtime sync`, a Windows sync launcher with incident notifications, and a WSL restart drop-in. The repository changes
+are fixture-tested only (hosted CI results are reported in the pull request), with no live Dayflow or Claude
+acceptance. **Reboot resilience is not demonstrated.** See [Service startup and recovery](#service-startup-and-recovery),
+[Lock ownership and stale-lock recovery](#lock-ownership-and-stale-lock-recovery),
+[Sync results, status and failure categories](#sync-results-status-and-failure-categories),
+[Scheduled sync and monitoring](#scheduled-sync-and-monitoring), [Safe manual recovery](#safe-manual-recovery) and
+[Reboot acceptance procedure](#reboot-acceptance-procedure).
+
 ## What it does
 
 An opted-in project keeps its detailed task audit (prompts, plans, decisions, agent handoffs, evidence, records,
@@ -131,7 +140,7 @@ disposable clusters or per-run schemas in the development database; never point 
 
 ## Running the tests
 
-- Without PostgreSQL: `node --test tests/audit-service-unit.test.mjs tests/audit-config.test.mjs tests/audit-invariants.test.mjs tests/audit-sync.test.mjs tests/audit-optout.test.mjs`.
+- Without PostgreSQL: `node --test tests/audit-service-unit.test.mjs tests/audit-config.test.mjs tests/audit-invariants.test.mjs tests/audit-sync.test.mjs tests/owner-lock.test.mjs tests/sync-launcher.test.mjs tests/audit-optout.test.mjs`.
 - Real-PostgreSQL files: `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-e2e-feature.test.mjs`,
   `tests/audit-e2e-bug.test.mjs`. They skip with a reason when no server is available, and **fail** under
   `KORDRUN_TEST_PG=require`.
@@ -190,8 +199,10 @@ with `service_url` and a credential file for the project for upload; capture and
 
 For an opted-in task the runtime keeps task files, locks, bindings and scratch under
 `<sync_dir>/projects/<project id>/` and creates no `.kordrun/` or task folder in the checkout. Commands keep working with
-the service down. Automatic sync is bounded (about 2 s to connect and 10 s in total) and never fails the command; an
-explicit `runtime sync` allows about 5 s and 120 s. The legacy `start-task` CLI refuses an opted-in project
+the service down. Automatic sync is bounded (about 2 s to connect and 10 s in total) and never fails the command. An
+explicit `runtime sync` connects within 5 s and allows 60 s per request, with a per-task budget of 120 s that is checked
+before scanning, before building a batch and before sending one (it never cuts a request in flight).
+`--deadline-seconds N` replaces the per-task budget with one overall deadline. The legacy `start-task` CLI refuses an opted-in project
 (precondition `audit-central-unsupported`, exit 3); use the plugin runtime.
 
 ## Verify local capture and upload
@@ -223,11 +234,20 @@ Behavior to know:
   pending while a journaled revision is unacknowledged or its current bytes are neither journaled nor acknowledged.
   - **Growth:** the journal keeps one full copy of every revision until it is acknowledged, so it grows during a long
     outage. Leftover temporary files in the journal are removed by the scan.
-  - **Journal lock:** writing an entry takes a short per-task lock, `sync/<task id>/journal.lock`. A lock whose owner is
-    proven dead in the same process space is taken over, and so is any lock older than 30 s, whatever process or boot
-    left it. Every wait on the lock gives up after about 5 s and the write is skipped. A sync scan stops at the first busy
-    lock and the sync reports `journal_busy: true`; if nothing else is left to send it reports `status: pending` with
-    `reason: journal-busy`. The next scan journals the file.
+  - **Journal lock:** writing an entry takes a short per-task owner lock, `sync/<task id>/journal.lock`. It is never
+    taken over because of its age: only a lock whose owner is proven dead, or an invalid lock unchanged for 5 s, is
+    recovered ([Lock ownership](#lock-ownership-and-stale-lock-recovery)). A wait for a live owner gives up after about
+    5 s (plus up to 5 s while another process is recovering the lock) and the write is skipped. A process waits for a
+    given live owner at most once: after that owner (the same lock file and token) has outlasted one whole wait, later
+    writes of the same process report it busy at once for as long as it holds the lock; a new owner is waited for
+    normally. Writes by the runtime never run the slow process-table lookup (row 8 there): the first time a process
+    meets such an owner it polls for release for the whole wait (about 5 s) and then reports `unverified`
+    (`lookup-deferred`); later writes of the same process report it at once while that owner holds the lock. A sync scan
+    stops at the first busy lock and reports `journal_busy: true` with the lock report; if nothing else is left to send
+    it reports `status: pending` with `reason: journal-busy` (category `journal-busy`). The next scan journals the file.
+    Leftover `*.tmp` files in the journal folder are removed by the scan while it holds `journal.lock`, so a writer's
+    live temporary file is never swept; the temporary files of the outbox and of `state.json` are removed under
+    `sync.lock`.
   - **Set-aside entries:** only a journal entry that fails to parse or fails the consistency check is moved to
     `sync/<task id>/set-aside/`; the file's current bytes are journaled again by the next scan, and the count appears as
     `journal_set_aside` in the status, sync and verify output. A temporary read error leaves the entry in place; if it is
@@ -266,10 +286,673 @@ Behavior to know:
 - **No cross-machine resume until step 13.** A task that is not in the local store cannot be resumed; the runtime stops
   with `audit-task-not-local` and does not download it.
 
+## Service startup and recovery
+
+Status: the drop-in and the launcher are fixture-tested only. In the maintainer's WSL deployment, linger and the restart
+drop-in were applied and checked in place (the running service, collector and timers were not restarted). The sync
+launcher, its health check and notifications are **not deployed**; they are deployed after merge, pinned, as described
+under [Scheduled sync and monitoring](#scheduled-sync-and-monitoring). **Reboot resilience is not demonstrated:** no
+restart or WSL shutdown was performed, and the [reboot acceptance procedure](#reboot-acceptance-procedure) is pending.
+
+**Who does what.** The repository does not ship the API's unit file; the owner creates it. In the supported layout:
+
+| Part | Where | Responsibility |
+|---|---|---|
+| Audit API, collector, timers | systemd **user** units in a WSL2 distribution | Run the service; `Restart=always` with the drop-in below |
+| Linger | system setting for `<user>` in the distribution | logind starts the user manager `user@<uid>` at distribution boot without a login session, so the user units start without a terminal |
+| WSL keepalive | a Windows scheduled task (any task that keeps a session open) | WSL shuts a distribution down when it is idle, and linger does not prevent that; the keepalive does |
+| Sync launcher | a Windows scheduled task (after deployment) | Probe the service, run `runtime sync --all`, diagnose the unit read-only, start it without root when allowed, notify |
+| Reaching the API | loopback inside the distribution | From Windows this depends on the WSL2 networking mode (see the guidance under Bind and TLS policy) |
+
+**Linger** is a one-time root step: `wsl -d <distro> -u root --exec loginctl --no-pager enable-linger <user>`.
+- Checks: `loginctl --no-pager show-user <uid> -p Linger` prints `yes`, and the user manager, the API and the collector
+  keep their `MainPID` and start timestamps (enabling linger must not restart them).
+- **Rollback is asymmetric.** `disable-linger` is safe only while a login session of `<user>` is registered
+  (`loginctl --no-pager list-sessions`). WSL registers a user's session at most once per distribution boot, and an
+  interactive shell does not always register one. With no registered session, do not run `disable-linger` and do not
+  delete the linger file: logind still tracks the user and stops the user manager (and with it the API, the collector and
+  the timers) at its next cleanup. Either postpone the rollback to a boot that has a session, or, with the owner's
+  explicit approval to stop those services, run `disable-linger`, wait for `user@<uid>.service` to become `inactive`,
+  start it again as root and check API health, the collector and the timers.
+
+**Restart drop-in** (`service/deploy/systemd/kordrun-audit.service.d/10-resilience.conf`, systemd 254 or later):
+
+    [Unit]
+    StartLimitIntervalSec=0
+    [Service]
+    Restart=always
+    RestartSec=5s
+    RestartSteps=8
+    RestartMaxDelaySec=5min
+
+- Reading: `StartLimitIntervalSec=0` removes the start-count limit. Retries are bounded in rate (5 s growing in 8 steps to
+  5 min), not in count, so the unit never parks in `failed`. There is no `After=` or `Wants=` on PostgreSQL: the
+  database is remote, a user unit cannot order against system units, and the API exits with `db-unavailable` and is
+  restarted with that backoff.
+- `NRestarts` does not decay. After a long crash loop restarts wait 5 min until a manual start or
+  `systemctl --user reset-failed kordrun-audit.service`. The launcher treats `SubState=auto-restart` as "restarting"
+  (`unit-activating`, or `crash-looping` when `NRestarts` rose since the previous run) and never starts the unit then.
+- Install (as the distribution user, no root; `U` below means `wsl -d <distro> --exec /usr/bin/env
+  XDG_RUNTIME_DIR=/run/user/<uid> SYSTEMD_PAGER=cat`):
+  1. Stop and investigate if `U systemctl --user show -p Id,NeedDaemonReload '*'` lists a unit with
+     `NeedDaemonReload=yes` (a reload would apply that unit's pending changes too).
+  2. `install -D -m 0644 -- <repository file as seen from WSL> ~/.config/systemd/user/kordrun-audit.service.d/10-resilience.conf`
+     then compare `sha256sum` of the installed file with the repository file; stop and remove it if they differ.
+  3. `U systemctl --user daemon-reload`, then `U systemctl --user show -p DropInPaths,StartLimitIntervalUSec,Restart,RestartUSec,RestartSteps,RestartMaxDelayUSec,MainPID,NRestarts kordrun-audit.service`:
+     the drop-in is listed, `StartLimitIntervalUSec=0`, `Restart=always`, `RestartUSec=5s`, `RestartSteps=8`,
+     `RestartMaxDelayUSec=5min`, and `MainPID` and `NRestarts` did not change.
+- Upgrade: install the new file the same way (`daemon-reload` does not restart the unit).
+- Rollback: delete `10-resilience.conf`, `rmdir` the `.d` directory, `daemon-reload`, and expect an empty `DropInPaths` and
+  `RestartSteps=0`, with `RestartUSec` and `StartLimitIntervalUSec` equal to the values recorded in the backup taken
+  before the change (they come from the unit file, not from this repository).
+- Back up the unit file and the Windows scheduled-task definitions (`Export-ScheduledTask`) before any change.
+- **No automated root use.** Nothing in Kordrun runs as root or installs units. The launcher's only automated action is a
+  non-root `systemctl --user --no-block start kordrun-audit.service`.
+
+## Lock ownership and stale-lock recovery
+
+`sync.lock`, `journal.lock` and the launcher's `launcher.lock` are **owner locks** (`tools/workflow/owner-lock.mjs`). A
+lock is a JSON record naming its owner (PID, start time, platform, hashed host name, and on Linux the boot ID and PID
+namespace). It is published whole through a hard link, so no new runtime ever leaves an empty or partial lock. A lock is
+**never recovered because it is old**. It is recovered only when its owner is proven dead (below) or when it is invalid
+and its file identity stayed unchanged for 5 s. The first matching row wins; only `dead` is recovered:
+
+| # | Condition | Verdict (reason) |
+|---|---|---|
+| 1 | Invalid record (no owner named) | invalid; recoverable after 5 s unchanged, busy `invalid-young` before that |
+| 2 | Platform or host differs or is missing | unverifiable (`another-machine-or-os`) |
+| 3 | Linux, boot IDs differ | dead (`previous-boot`) |
+| 4 | Linux, PID namespace differs or is missing | unverifiable (`other-pid-namespace`) |
+| 5 | Process does not exist (`kill 0` gives ESRCH) | dead (`no-such-process`) |
+| 6 | The PID is this process | same start time: live (`own-process`); different: dead (`pid-reused`) |
+| 7 | Linux, process alive | start ticks equal: live (`owner-alive`); different: dead (`pid-reused`); lookup failed: unverifiable |
+| 8 | Windows or macOS, process alive | creation time later than the recorded start by more than 5 s: dead (`pid-reused`); otherwise live |
+| 9 | Row 8 lookup unavailable | unverifiable (`process-table-unavailable`) |
+
+- Rows 2 to 7 are cheap. Row 8 needs a process-table lookup and runs only after a requested wait for release has
+  expired; its live and unverifiable results are cached per lock instance for the process lifetime. On Windows the
+  lookup is one Windows PowerShell process (20 s timeout) that reads the exact start time with `Process.StartTime`, in
+  UTC. Only when Windows denies access (system and protected processes) does it fall back to the CIM `CreationDate`
+  (a local time); when that local time is ambiguous (the daylight-saving fall-back hour) it takes the earliest candidate,
+  which can only make a live owner read as live. Any other failure gives `unknown` (unverifiable), never a guess. It
+  measured about 0.4 to 0.8 s. On macOS it reads `ps -o lstart=`. The runtime's own writes (hooks) never run the
+  lookup: the first time a process meets such an owner it polls for release for the whole wait (about 5 s for the
+  journal lock) and then reports it `unverified` (`lookup-deferred`); later writes of the same process report it at
+  once while that owner holds the lock. The rule is one-sided: a quickly
+  reused PID whose new process started within 5 s of the old owner reads as live, which costs availability until the
+  process that reused the PID exits, never an unsafe takeover.
+- Locks written by older runtimes (schema 1) are judged by the one-sided rules above and are `unverifiable` where they
+  cannot be proven.
+- Recovery is serialized by a guard chain `<lock>.break-<hash>-<n>` next to the lock. The recoverer re-reads the lock
+  under its guard, renames it aside (`<lock>.stale-*`) and then deletes it, only while it is still the judged instance.
+  A guard has ended only when its owner is proven dead by the same verdict table, or it is this very process (same
+  machine and exact start). A guard that carries this PID but another platform, host, namespace or start time is judged
+  like any other. **A guard whose owner cannot be verified blocks recovery, and `runtime sync unlock` too**, with
+  `recovering` / `guard-unverifiable`; see [Safe manual recovery](#safe-manual-recovery).
+- **Leftover files.** After a lock is acquired, guard chains and `.stale-*` files of other instances are removed. A
+  publication temporary file `<lock>.tmp-<pid>-<random>` is removed when its owner is proven dead: a complete record by
+  the cheap rules above, an incomplete one when the PID in its name no longer exists (ESRCH). There is no age rule and
+  no wait for it. A temporary file whose writer is alive, or cannot be proven gone, stays.
+- **Sharing violations** (Windows: `EBUSY`, `EPERM`, `EACCES` while another program holds the dead lock or an
+  acknowledged outbox file open) are retried for up to 5 s. The retry is reported as `retry: { code, attempts,
+  waited_ms }` (inside `lock` for a lock, as `outbox_retry` for the outbox), also when it succeeded. If it still fails
+  the result is busy with `lock-in-use`, or pending `outbox-unlink-failed`, and a later run recovers it.
+- Waits: `sync.lock` is tried once (a live owner gives `busy` at once). `journal.lock` waits up to about 5 s, but a process
+  waits for a given live owner (same lock file and token) at most once: after that owner has outlasted one whole wait,
+  later calls of the same process return busy at once. Each call still re-judges the owner, so a lock whose owner ended
+  is recovered as usual.
+- **Machine identity** is a hash of the host name, so host names must be unique among the OS instances that share a
+  store. WSL's host name defaults to the Windows one, so the host does not tell them apart: a lock left by Windows or by
+  WSL is `unverifiable` from the other because the platform differs.
+- **Mixed-version window.** Runtimes without this change still take over `journal.lock` by age (30 s) and may unlink a
+  recovered lock without a guard, which can produce two owners. An old creator stalled for over 5 s can lose its lock.
+  **Operating rule: upgrade every runtime that uses one sync store together**, and point the launcher's per-project
+  `runtime` at the same installed runtime the hooks use.
+- **Removing a lock by hand:** `runtime sync unlock <task-dir> --lock sync|journal (--token <t> | --identity <id>)` removes
+  exactly that lock instance, under its guard, only while it is still the instance named. A live owner (including a
+  process-table lookup) and an invalid lock younger than 5 s are refused. Take the token (or, for an invalid lock, the
+  identity) from the busy result's `lock` field or from `runtime sync status`. Use it only for an `unverifiable` or
+  `unverified` lock, and only when no Kordrun sync of that task runs anywhere. Exit 0 removed, 1 refused or not found,
+  2 usage; the output's `outcome` is `removed`, `not-found`, `refused-live` or `refused`.
+- Test hooks (never set in real use): `KORDRUN_TEST_SYNC_EXIT_AFTER=<point>` exits with code 75 at a named crash point
+  and `KORDRUN_TEST_SYNC_SIGNAL_DIR` marks a retry window.
+
+## Sync results, status and failure categories
+
+Every `runtime sync` task result (and the automatic `audit_sync` field) has `status`, a `category`, `progress`
+(`batches`, `documents`, `revisions`, `requests` uploaded this run) and `duration_ms`. An explicit sync also has
+`pending_before`. A busy or pending result also has a top-level `reason`, and a busy result has `lock` (the lock report:
+`verdict`, `reason`, `holder_pid`, `age_seconds`, `token`, `identity`, `guidance`, `retry`). Guidance names the lock by
+label (`sync/<task id>/<lock file>`), never by machine path.
+
+| `category` | When | Top-level `reason` |
+|---|---|---|
+| `synced` | everything sent | |
+| `budget` | the per-task budget or `--deadline-seconds` ran out; no backoff is set | `deadline` |
+| `busy` | live owner, invalid lock under 5 s, or a recovery in progress | `lock-held`, `lock-invalid-young`, `lock-recovering` |
+| `journal-busy` | the journal lock was busy (`journal_busy: true`) | `journal-busy` |
+| `lock-unverifiable` | owner cannot be verified, or the lookup was skipped | `lock-unverifiable`, `lock-unverified` |
+| `lock-error` | a file system error or a sharing violation that outlasted the retry | `lock-in-use`, `lock-error` |
+| `backoff` | automatic sync is waiting out a backoff | |
+| `rejected` | content refused (409 or 422), or a permanent refusal | |
+| `service-unreachable` | connection refused or reset | |
+| `connect-timeout`, `request-timeout`, `tls-failed`, `network`, `http-5xx` | the failed request's class (`status: offline`; `last_error.code` keeps the transport code) | |
+| `not-configured` | no central settings or credential | |
+| `error` | anything else | |
+
+Other pending reasons: `journal-read-failed`, `outbox-unlink-failed` (with `code`), `round-limit`. A busy or budget
+result sets no backoff. Exit codes of `runtime sync`: 0 only when every task is `synced`, otherwise 1; 2 usage; 3 a
+precondition.
+
+`runtime sync status` (no network) adds per task `consecutive_failures`, `last_attempt_at`, `last_category` and `locks`
+(each existing lock with `verdict`, `reason`, `holder_pid`, `age_seconds`, `token`, `identity`, read with the cheap rules
+only, so a holder that needs the process-table lookup shows `unverified`).
+
+`--deadline-seconds N` (1 to 3600; anything else is a usage error) sets one overall deadline. With `--all`, tasks run
+least recently attempted first, and tasks not reached are listed with `status: pending`, `reason: deadline`,
+`category: budget`, `not_reached: true`; the output adds `deadline_reached` and `duration_ms`. Without the flag, `--all`
+still runs least recently attempted first and an explicit request times out after 60 s instead of using what is left of
+the 120 s budget; when the budget runs out the result is `budget` (before this change a request cut off by the budget
+gave `offline`, `timeout` and a backoff).
+
+## Scheduled sync and monitoring
+
+`kordrun sync-launcher run | status | unlock --token T | task-xml | notify-test [--config F] [--json]` is a scheduled
+monitor for the central audit sync. It is **fixture-tested only and not deployed**; follow-up F001 corrected three
+defects that an independent review found in it (false recovery and late incidents, a launcher lock that could not be
+taken without anyone noticing, and blocked documents reported as healthy). The corrections are fixture-tested only too.
+Its WSL diagnosis and notifications work on Windows only. Exit codes differ from the table in `kordrun --help`:
+
+| Verb | Exit codes |
+|---|---|
+| `run` | 0 a completed run, or a harmless overlap; 5 `launcher-lock-blocked` or `launcher-stuck` (see [Sync launcher lock](#sync-launcher-lock)); 1 an unwritable state folder, `state-write-failed` or an unexpected error; 2 invalid, missing or unusable config, or usage |
+| `status` | 0; 3 not configured; 4 an open incident, a pending notification, a stale last run (none for three intervals) or an active launcher-lock problem; 2 invalid config or usage |
+| `unlock --token T` | 0 removed; 1 refused (a live owner, a token that does not name the current lock, a directory, a missing or unidentified file); 2 usage or config |
+| `task-xml` | 0 rendered (also when it warns that the entry is not pinned); 2 usage, a missing or invalid config, or a render failure |
+| `notify-test` | 0 shown; 1 failed |
+
+**Each run** (single instance through `launcher.lock`; a run that does not get it never probes, syncs or starts the
+unit, and writes no `state.json`, `sync-latest.json` or `history.jsonl`; see [Sync launcher lock](#sync-launcher-lock)):
+1. Probe `GET /v1/health` on the service URL from the machine-local `audit-central.json` (3 s timeout). The URL must be
+   a loopback address; otherwise nothing is probed and only the project results are watched. The URL is never logged.
+2. If unhealthy and `distro` and `uid` are configured, diagnose the user unit read-only
+   (`systemctl --user show -p ActiveState,SubState,NRestarts kordrun-audit.service` through `wsl.exe`). Substates:
+   `unit-inactive`, `unit-failed`, `unit-activating`, `crash-looping`, `api-unresponsive`, `unit-unknown`,
+   `user-manager-inactive`, `wsl-unavailable`. `SubState=auto-restart` is `unit-activating` (or `crash-looping` when
+   `NRestarts` rose since the previous run), whatever `ActiveState` says: systemd is already restarting the unit.
+3. The only automated action is a non-root `systemctl --user --no-block start kordrun-audit.service` (it queues the
+   start job and returns at once), when all hold: the substate is `unit-inactive` or `unit-failed`,
+   `service.auto_start` is on (default), no valid `maintenance.json` exists, the service was unhealthy for at least 2
+   consecutive runs, and the backoff allows it (5, 10, 20, 40, then 60 min between starts). No other substate is
+   started, including `unit-activating` and `crash-looping`. `user-manager-inactive` and `wsl-unavailable` get no
+   action; their notification carries the manual steps.
+4. Run `runtime sync --all --deadline-seconds <deadline_seconds>` for every configured project, even when the probe
+   failed. A project that is not reached or fails does not stop the others. The child is killed after
+   `deadline_seconds + request_timeout_seconds + watchdog_grace_seconds` (default 210 + 60 + 60 = 330 s).
+5. Classify every listed task, update the conditions, merge a notified lock incident (see
+   [Sync launcher lock](#sync-launcher-lock)), advance the incident machine and send local notifications, judged on the
+   state after the merge and the advance: first the incident or reminder notice that is still true, or the owed recovery
+   notice when the run is healthy on its own evidence, then, if a lock incident was merged and the incident stays open, a "lock cleared"
+   notice. A retained notice that is no longer true is dropped (see the retry rules under
+   [Incident rules and notifications](#scheduled-sync-and-monitoring)).
+
+**Legacy mode.** If an installed runtime refuses `--deadline-seconds` (a `usage` diagnostic), the launcher runs
+`runtime sync <task>` per task with uploadable pending work, least recently attempted first, against the same deadline,
+and tries the flag again after 24 h. Tasks with only blocked documents are listed but never spawned. A runtime without
+this change also lacks the new locks (mixed-version window).
+
+**Task outcomes.** The launcher classifies every task the runtime lists (every entry of `sync --all`, including those it
+did not reach; in legacy mode every task of `sync status` together with the per-task runs).
+
+Two kinds of upload evidence are kept apart:
+- **Current-run evidence (C):** uploads this run acknowledged. In new mode that is the task's `progress` above 0. In
+  legacy mode it is the invocation window: a `last_success_at` in the run's output or in `status_after` later than the
+  task's entry in `status_before` (an entry that says "never" counts any success).
+- **Between-runs evidence (H):** a success that happened between scheduled runs, for example by autoSync, a manual
+  sync or another process. In new mode that is a `last_success_at` later than at the previous observation of the task
+  (a task seen for the first time counts a success within the last interval). In legacy mode it is a success later
+  than the task memory when `status_before` has no entry for the task.
+- Pending falling by itself is never evidence (in legacy mode it stays the `progress` display figure), and neither is
+  a `rejected` result.
+
+H says only that uploads worked at some earlier time. It says nothing about this run, so it can never hide a failure
+that this run observed. Each task gets one outcome:
+- `resolved`: `synced` and not rejected.
+- `progressing`: a stalled kind (`busy`, `journal-busy`, `budget`, `backoff`) with C or H: another process or an
+  earlier pass is draining the task. When it rests on H alone it is marked `historical`: it clears the task's condition
+  but never proves a recovery (see the recovery obligation below).
+- `held`: an explicit failure (every failed kind except `rejected`: network, `service-unreachable`, timeout, tls, http,
+  `error`, `invalid-output`, `not-configured`, `lock-error`, `lock-unverifiable`) **in a run that itself acknowledged
+  uploads (C)** before failing. H never makes a failure held. See the partial-progress rule below. A legacy timeout or
+  watchdog kill is never `held`: with C it is a progressing `budget` pass (the legacy runtime has no deadline signal)
+  marked `interrupted`, which clears its condition but never proves a recovery; without C it is unresolved.
+- `waiting`: not reached (new mode), or planned but not attempted in this run (legacy mode, with uploadable pending). Its
+  condition is carried unchanged. In legacy mode a listed task that was not attempted and has nothing pending and no
+  rejection is `resolved`.
+- `unresolved(kind)`: everything else, including an explicit failure with H alone or no evidence. The kind is the
+  runtime category (`rejected`, `network`, `backoff`, `budget` without progress, ...), and a busy or journal-busy lock
+  is unresolved from its first sighting, with no extra stall threshold. In legacy mode a timeout or watchdog kill
+  without C is unresolved (`network` or `watchdog-killed`).
+
+**Partial progress, then a failure (rule R-C).** When a run acknowledges some batches for a task and then ends in an
+explicit failure, the task is `held`:
+- its condition is created if absent (with this run's kind, `since` now, 0 runs and no observed time) or keeps its
+  runs and time and takes this run's kind;
+- it is visible: the task, project and run health are `failed`, and the condition shows in the summary and in `status`;
+- it is not observed in that run, so it adds no observed time and does not count toward the incident threshold;
+- it keeps the incident from closing and holds an owed recovery, because the condition set is not empty;
+- a later run clears it (resolved or progressing) or observes and times it (a failure without C), from that run on;
+- the 6 h `slow-drain` cap still applies.
+
+Why: a batch that keeps failing stays first in the outbox, so a persistent failure produces runs that upload nothing,
+and those are observed and timed as usual. A run that uploads something every time and still ends in a failure is an
+intermittent service that keeps draining, which must not alert after 30 minutes. Timing every such failure would alert
+during legitimate drains; ignoring it (the behaviour before F003) hid it completely when no condition existed and could
+let a recovery out of a run that exited 1.
+
+**Conditions.** `state.json` keeps the open conditions, written by the holder only. The keys are `<project>/<task>`
+(the task's sync condition), `<project>/<task>/blocked` (blocked documents), `<project>/*` (a project-level failure) and
+`*` (run level); in the file the parts of a key are joined by a tab character. Each has a kind, the time it started (`since`), the number of observed runs and the observed time.
+- Kinds in addition to the runtime categories: `blocked`, `busy`, `journal-busy`, `not-reached`, `slow-drain`,
+  `task-missing`, `listing-empty`, `state-corrupt`, `service`.
+- A kind change keeps `since`, so continuity holds across category changes and task order.
+- A task's condition is cleared only by observing that task `resolved` or `progressing`. A synced sibling task, a
+  healthy project, another project and a healthy probe never clear it, so **nothing masks another condition**. A `held`
+  task creates or keeps its condition without observing it (rule R-C above).
+  **Restored connectivity alone is not recovery**: a healthy probe clears only the run-level `service` condition.
+- Blocked documents have their own key and are cleared only by observing a blocked count of 0; progress does not clear
+  them.
+- Project-level conditions are spawn errors, invalid output, a `sync status` error, a new-mode watchdog kill, exit 3
+  (not configured), `not-reached` (the project has uploadable pending but no task was reached or attempted in the
+  run) and `listing-empty` (a listing that shrank from above 0 tasks to none). A valid output with a task reached or
+  attempted, or with nothing pending, clears `not-reached`; a non-empty listing clears `listing-empty`.
+- **`slow-drain`** (a stalled condition): a task with uploadable pending above 0 that has not been observed synced for
+  `reminder_hours` (6 h; for a task never seen synced, since its first sighting) is unresolved even while it keeps
+  progressing. A drain is therefore exempt only for a bounded time.
+- **`task-missing`** (stalled): a task absent from a valid listing is kept, not dropped, if it had a condition, pending
+  or blocked data at its last observation. It clears only when the task is observed again, resolved or progressing. A
+  task that had nothing at stake is forgotten silently.
+- **`state-corrupt`** (stalled, run level): `state.json` could not be parsed. The run logs it and starts a rebuild. The
+  open incident, its pending notice, the owed recovery and the task memory are lost with the file: a problem that persists
+  is notified again only after a new threshold, and one that recovered gets no recovery notice. The same rebuild starts when an older
+  `state.json` has no conditions (an upgrade).
+- **Rebuild rule:** until every listed task has been observed `resolved` or `progressing` at least once since the
+  rebuild, the incident cannot close, even when the condition set is empty. A task whose progress rests only on the
+  first-sighting rule (a success within the last interval at its first sighting, no progress counts) is cleared as
+  before when it is progressing, but does not count as seen for this rule.
+- Conditions of projects that are no longer in the configuration are dropped with a log event. If that empties the set
+  and no condition was cleared by observation in that run, and the run merged no notified lock incident, the incident
+  closes silently: its pending notice is dropped and a recovery owed for that incident ends. A recovery still owed for an **earlier** incident survives and is sent in
+  that healthy run, subject to the recovery conditions below. If a condition was cleared by observation, or the run merged a notified lock incident (its lock
+  has cleared), the incident closes with the one recovery notice, subject to the recovery conditions below: when they do
+  not hold (for example a task progressed only on between-runs evidence), the incident still closes, the recovery stays
+  owed and held, and the next run that meets them sends it.
+- Display health of a condition: `blocked`, `busy`, `journal-busy`, `backoff`, `budget`, `slow-drain`, `task-missing`,
+  `listing-empty`, `not-reached` and `state-corrupt` are `stalled`; every other kind (the failure categories, `service`,
+  `rejected`) is `failed`. `waiting` is `neutral`; a `held` task has the health of its kind (`failed`). Ranking:
+  **failed > stalled > neutral > progressing > healthy**. A project or run is `healthy` only when it has no condition
+  and every task is resolved or progressing. A run is also `failed` when the probe was unhealthy and no task in any
+  project has current-run evidence (C); that same test decides whether the run-level `service` condition is observed,
+  so run health and conditions always agree, and progress between runs never hides a failed probe.
+
+**Incident rules and notifications.** The incident follows the condition set.
+- A run that observes at least one condition starts a degraded period. Time accumulates **once**, on observed time: each
+  observed run adds the time since the previous observed run (`Δ`), capped at `cap`. With `I` the interval and
+  `S = min(I / 2, 60 s)` (a slack for the jitter of real start times),
+  `cap = I × max(1, ceil((D + S) / I)) + S`, where `D` is the duration of the previous holder run (state field
+  `last_run_duration_ms`, written by holder runs only; overlap and blocked runs never update it), and `D` is 0 for the
+  first run after an upgrade or after a run that wrote no state, so the cap is then `I + S`. The cap allows for the triggers Task Scheduler skips while a long run is still
+  active (IgnoreNew). There is no gap rebase: a longer gap (sleep, shutdown) counts at most `cap` and neither resets nor
+  discards what was accumulated.
+- It becomes an **incident** when the observed time plus `S` reaches `incident_after_minutes` (30), at least
+  `min_consecutive` runs (3) observed a condition and `boot_grace_minutes` (10) of system uptime have passed. A busy lock
+  seen from the first run therefore opens the incident at about the 30-minute mark, within the slack `S` and the jitter of
+  the start times, and not a whole interval later. One notification is sent.
+- A progressing drain that is not `slow-drain` opens no incident. Held and waiting conditions are not observed, so they
+  neither add time nor reset it; a held condition still keeps the incident from closing.
+- A reminder follows every `reminder_hours` (6) while it stays open: it is due when the time since the last reminder (or
+  since the incident notice) plus `S` reaches `reminder_hours`, because the notice time is stamped after the toast.
+- It **closes only when the condition set is empty** through observation (and the rebuild rule allows it). Partial
+  recovery keeps it open. An incident whose notice was never delivered closes silently.
+- **Recovery obligation.** Once an attention notice is delivered (the incident notice, a reminder, or a lock incident
+  that a holder run merges), a recovery notice is owed for the incident of the most recent such notice (`state.json`
+  field `recovery_owed`). It is sent only by a holder run that is **healthy after its merge and incident advance**: no
+  open condition, no incomplete rebuild and the incident closed, and, since F003, **a run health of `healthy`,
+  `progressing` or `neutral`, no task that progressed on between-runs evidence alone** (the `historical` marker) **and no
+  legacy timeout or watchdog pass converted to a progressing `budget`** (the `interrupted` marker). A run that rests on
+  H alone may clear conditions and close the incident, but it does not prove recovery, because only this run's own
+  uploads show that sync works now; an interrupted legacy pass also clears its condition, but the run itself failed. In
+  any other run the recovery is **held**: not sent and not counted as an attempt; the hold reason is saved as
+  `recovery_owed.held_reason`: the first that applies of `state` (a condition, an incomplete rebuild or an incident that
+  is not closed), `run-health`, `historical` and `interrupted`. A `state.json` without it is still read. A held
+  recovery never delays an incident or reminder notice: a new outage is notified from its own start, and the recovery
+  that follows names the incident of the latest delivered notice. Runs that did not get the lock (exit 5) and overlap
+  runs never touch it.
+- **Retries.** A notice that fails to send is retried on later runs, but only while it is still true: a retained
+  incident notice only while its incident is open and not yet notified, a retained reminder only while its incident is
+  open and notified, and a recovery only in a healthy run (a failed recovery is retried by the next healthy run). A
+  newly queued incident or due reminder takes the slot; a retained notice that is no longer true is dropped and logged
+  (`notification_superseded:<kind>`). Every send, first or retried, builds its body from the current run's substate
+  and conditions; the incident time and the attempt counters are kept.
+- **Invariant:** no recovery notice is ever delivered in a run that is not healthy (in particular never in a `failed`
+  or `stalled` run, never on between-runs evidence alone, and never in a run with an interrupted legacy pass), and
+  after a delivered attention notice the first healthy run whose toast succeeds delivers exactly one recovery notice,
+  with no second one before a new attention notice. The exceptions are a configuration close (above), a corrupt
+  `state.json` (above) and a failed write of `state.json`, after which a notice already sent can be sent again (see
+  Limitations).
+- Bodies carry the counts of open condition kinds ("Open conditions: 2 blocked, 1 busy.")
+  and never paths. For blocked documents they add the guidance below; for the two manual substates they point to
+  [Safe manual recovery](#safe-manual-recovery). The titles are `Kordrun audit sync needs attention`, `Kordrun audit sync
+  is still failing` (reminder) and `Kordrun audit sync recovered`.
+- Dead-man limit: if the scheduled task never runs, nothing notifies. The same holds when every holder run is stopped by
+  the 15-minute task limit and so never records an observation (see Limitations). `kordrun sync-launcher status` then
+  reports `stale` (no run for three intervals) with exit 4, and a missing config makes `run` exit 2.
+
+**Blocked documents.** A file over 2 MiB or with an unsafe name is never uploaded, in either runtime format. The launcher
+reports it apart from the uploadable backlog:
+- `blocked` is counted per project (in `sync-latest.json`, `history.jsonl` and `status`), beside `pending_after`, which
+  stays the uploadable backlog.
+- A task with blocked documents has a `blocked` condition (stalled) that notifies under the incident policy, and the
+  notice says: list them with `runtime sync status` in the project, then split, move or rename the files over 2 MiB or
+  with unsafe names. The launcher never retries them.
+- It is distinct from `rejected` (content refused by the service; failed), a network failure (failed), a `budget` result
+  without progress (stalled) and an incomplete sync.
+- `journal_set_aside` (journal revisions that failed to parse and were set aside; the current content is re-journaled and
+  uploaded) is an **attention item only**: it has no health effect, a rise is logged, and `status` lists it.
+
+**Config** (machine-local `sync-launcher.json`, default `%LOCALAPPDATA%\Kordrun\` on Windows; `--config` is required
+under the isolated-trial guard). Strict JSON, `schema_version` 1:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `projects[]` | required | `name`, and absolute `cwd`, `node` and `runtime` (the same installed runtime the hooks use) |
+| `distro`, `uid` | none | both or neither; enables the WSL diagnosis |
+| `deadline_seconds` | 210 (1 to 3600) | passed to `runtime sync --all` |
+| `request_timeout_seconds` | 60 (60 to 600; below 60 is a `range` problem) | adds to the watchdog; the runtime's own request timeout is 60 s |
+| `watchdog_grace_seconds` | 60 (0 to 600) | adds to the watchdog |
+| `parallel` | true | projects in parallel |
+| `incident_after_minutes`, `min_consecutive`, `boot_grace_minutes`, `reminder_hours`, `interval_minutes` | 30, 3, 10, 6, 5 | incident rules and task interval |
+| `retention` | `days` 14, `max_runs` 2000 | run logs and history; `min_consecutive` above `max_runs` is refused with the config problem `exceeds-max-runs` (the lock ledger counts runs from the retained logs) |
+| `service.auto_start` | true | allow the non-root unit start |
+| `state_dir` | `sync-launcher` next to the config | state folder |
+
+**State folder:** `logs/run-<stamp>-<pid>.jsonl` (one log per run, no URLs, credentials or project paths),
+`sync-latest.json`, `history.jsonl`, `state.json`, `launcher.lock`, `alerts/` (the lock ledger, see
+[Sync launcher lock](#sync-launcher-lock)) and the optional `maintenance.json`
+(`{ "until": "<ISO time at most 24 h ahead>", "reason": "<text>" }`). While valid it suppresses only the automatic unit
+start; incidents still open. An invalid or expired file is ignored and logged as `maintenance_invalid`.
+
+**`kordrun sync-launcher status`** reads these files and the newest run log (by modification time) and prints one block;
+`--json` adds the fields: `health` (also `progressing`, `launcher-lock-blocked`, `launcher-stuck`), `stale`,
+`notification_pending`, `incident` (with `observed_minutes` and `observed_runs`), `launcher_lock` (the active lock
+problem: `verdict`, `reason`, `code`, `holder_pid`, `age_ms`, `since`, `notified`, `token`, `class`, `guidance`; null when
+there is none; `token` is shown only when it matches `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is otherwise null, and then
+the guidance points to [Sync launcher lock](#sync-launcher-lock) without an `unlock` command), `conditions` (per open condition: `project`, `task`, `blocked`, `kind`, `since`, `runs`,
+`observed_minutes`), `attention` (`journal-set-aside` counts per project), `rebuild`, `state_unreadable` and per project
+`pending_after`, `blocked` and `journal_set_aside`. `notification_pending` (also in `sync-latest.json`) is true while an
+incident or reminder notice waits to be delivered, or while a recovery is owed outside an open incident (held, or
+failing to send); during an open incident the owed recovery alone does not count. `pending_notification` gives `kind`,
+`state` (`retrying`, or `held` for a recovery that the last holder run could not send because sync was not yet
+healthy, the run was failed or stalled, a task progressed on between-runs evidence alone, or a legacy pass was
+interrupted by a timeout or watchdog kill; `status` judges this from the state that run saved and runs no check of its own),
+`incident_id`, `attempts` and `last_code`; `recovery_owed` names the incident a recovery is owed for, with its
+`held_reason` (`state`, `run-health`, `historical` or `interrupted`; null after a send attempt or in an older state).
+Exit 4 while any of
+an open incident, a pending notification, a stale run or an active `launcher_lock` holds.
+
+**Install and upgrade (after merge; the packaged `kordrun` is not used by the scheduled task).**
+1. At the merged commit, copy the six-file closure into `<app>\` (for example `<launcher dir>\app\<commit>\`), keeping
+   the repository layout: `tools/cli/sync-launcher-cli.mjs`, `tools/workflow/sync-launcher.mjs`, `owner-lock.mjs`,
+   `audit-central-config.mjs`, `config-json.mjs` and `machine-local.mjs`. They import only `node:` builtins and each
+   other, so the pinned copy does not change when the plugin is updated.
+2. **Write the manifest by hand (no tooling).** `<app>\manifest.json` is a JSON object with the source commit and the
+   SHA-256 of each of the six files, keyed by relative path, for example
+   `{ "commit": "<commit>", "files": { "tools/cli/sync-launcher-cli.mjs": "<sha256>", ... } }`, with the hashes taken
+   from the copied files (`Get-FileHash -Algorithm SHA256 <file>`). After copying, check it: recompute each hash from
+   the copied files and compare it with the hash of the same path at that commit (`git show <commit>:<path>` piped to a
+   hash tool, or a hash of a clean checkout of the commit). Stop on any difference.
+3. Write the machine-local config. 4. `node <app>\tools\cli\sync-launcher-cli.mjs notify-test` must show a toast.
+5. **Render the task only from the pinned copy,** so the task's action points into it:
+   `node <app>\tools\cli\sync-launcher-cli.mjs task-xml --config <cfg>`, and review the XML (a logon trigger plus a
+   repeating trigger, no parallel instances, a 15 min limit, a least-privilege interactive user). The XML embeds the path
+   of the script that rendered it. `task-xml --json` reports `pinned: true` only when `<app>\manifest.json` exists beside
+   the entry's `tools\` folder, and `false` otherwise; when false it also prints one stderr line
+   `warning (not-pinned): ...`. Nothing refuses: the rule is the operator's. The `pinned` flag proves that a manifest
+   exists, not that its hashes were checked.
+6. Export the existing task first (`Export-ScheduledTask`), then register: `schtasks /create /tn <task> /xml <file> /f`.
+7. Run `... run` once and check `sync-latest.json` and `kordrun sync-launcher status`; start a second run during a
+   scheduled one and check that it records `overlap` in its run log.
+- Upgrade: copy the new closure into a new `<app>` folder with its own manifest, render and re-register the task, keep
+  the old folder until the new one has run healthy.
+- Rollback: re-import the exported task XML, restore any previous script, and delete the `<app>` folder. Logs and state
+  may stay.
+
+**Limitations (stated plainly).**
+- `conhost.exe --headless`, the wrapper in the task XML, did not pass node's exit code through in the one check that was
+  made (a hidden `Start-Process -Wait` run): Task Scheduler's "Last Run Result" showed 0 although node exited 5. It was
+  not checked under a real scheduled task. Exit 5 is visible in a direct run, in the `end` line of the run log
+  (`exit_code`) and through `status`.
+- Stuck detection mainly catches manual runs. With the defaults the stuck threshold (below) is longer than the task's
+  15-minute limit, so Task Scheduler is expected to stop a scheduled holder first, and its lock is then recovered as dead
+  by the next run. That stop was not verified under a real scheduled task.
+- A holder stopped by the 15-minute task limit records no observation (it never saves `state.json`), so accumulation of
+  observed time slows during such runs. If **every** holder run is stopped by the limit, no observation is ever recorded
+  and nothing notifies; only `kordrun sync-launcher status` shows it (`stale`, exit 4). Example: several projects with
+  `parallel` false against a hung service, whose per-project worst cases add up past 15 minutes. Keep the serial worst
+  case under 15 minutes (the stuck-threshold formula below without the final `interval_minutes`), or use
+  `parallel: true`. There is no configuration check for this.
+- A write failure of `state.json` in a holder run stops notices: the incident state does not advance, so no notice is
+  sent (or a notice already sent is repeated), the run exits 1 and `status` becomes stale (exit 4).
+- Alternating pre-lock blocks and sync failures, each just under the threshold, never notify: markers that were never
+  notified are deleted by the next holder run, and a blocked period counts as a gap in observed time.
+- The lock notice threshold uses wall-clock time since the `.since` marker (the first blocked run, or the lock's creation
+  for a stuck holder), with the slack `S`, not the observed-time accumulation of the sync incident.
+- With an unwritable state folder no notification is sent (it could not be deduplicated): the run exits 1 and `status`
+  reports `stale`.
+- A valid listing with no tasks is reported healthy: it cannot be told apart from a project that has no tasks. Only a
+  listing that shrinks from above 0 tasks to none is a `listing-empty` condition.
+- Content refused with HTTP 422 is sent again on every explicit sync, and a copy is kept each time under `rejected/` of
+  the task's sync folder. This is not new and is not changed here; it is a failed, notified condition, not a hidden one.
+- Dead-man limit: if the scheduled task never runs, or every holder run is stopped by the 15-minute task limit (see
+  above), nothing notifies; `status` shows `stale`.
+- A holder run deletes every file of the lock ledger, including a claim another run might hold at that moment (the
+  next run then notifies again at worst).
+- A lock-ledger file that a holder run fails to delete is merged again by the next holder run, which can then send a
+  second recovery notice (known, not fixed).
+- While a due reminder keeps failing to send it is queued again on every run, so `status` shows `attempts` 1 and a
+  `first_attempt_at` that moves forward; the body is current and delivery is unaffected (known, not fixed).
+- Legacy mode (a runtime without `--deadline-seconds`) cannot tell its own uploads from another process's upload that
+  lands inside the same invocation window (between `status_before` and `status_after`), so such an upload counts as
+  current-run evidence: an explicit failure that follows it is `held` (visible, failed, blocking recovery) rather than
+  observed and timed in that run (accepted, F003 G7). A timeout or watchdog kill that follows it is instead a
+  progressing `budget` pass marked `interrupted`: it clears the task's condition (the F001 rule, kept because the legacy
+  runtime has no deadline signal) and holds the recovery (`held_reason: interrupted`). Alternating "window success,
+  then timeout" and "timeout" runs therefore clear the condition on every converted pass and may never reach the
+  30-minute threshold (as before F003). The backstop is `slow-drain`: once the task has not been seen synced for 6 h,
+  the converted passes become an observed `slow-drain` condition that is timed, so the incident alerts about 30 minutes
+  later (at about 6.5 h with a healthy probe). With a failed probe the run-level `service` condition stays in the set
+  on the runs without a window success, so the incident does not reset and alerts much sooner. New mode counts only
+  the run's own acknowledged batches and is not affected.
+- A recovery guard (`launcher.lock.break-*`) left by an owner that cannot be verified also blocks `sync-launcher unlock`
+  (outcome `recovering`); it is cleared by hand like the sync lock guards.
+
+## Sync launcher lock
+
+The launcher takes `launcher.lock` in its state folder (an owner lock, see
+[Lock ownership](#lock-ownership-and-stale-lock-recovery)) before it does anything else. It is **never taken over without
+proof**: only a lock whose owner is proven dead is recovered, as for the sync locks.
+
+**What a run that did not get the lock does.** It never probes, syncs or starts the unit, never writes `state.json`,
+`sync-latest.json` or `history.jsonl`, and writes its own run log. By the report of the failed acquisition:
+
+| Case | Verdict | Run result |
+|---|---|---|
+| A live holder no older than the stuck threshold | `live` | **Harmless overlap**: health `overlap`, exit 0, no notification, no alert files, and it writes none of `state.json`, `sync-latest.json` and `history.jsonl`. It applies log retention (below) |
+| A live holder older than the threshold | `live` | `launcher-stuck`, exit 5 |
+| Owner cannot be verified (another machine or OS, a failed process-table lookup) | `unverifiable`, `unverified` | `launcher-lock-blocked`, exit 5 |
+| A recovery in progress or a guard that cannot be checked | `recovering` | `launcher-lock-blocked`, exit 5 |
+| An incomplete lock file | `invalid-young` | `launcher-lock-blocked`, exit 5; it is normally recovered after 5 s, so the ledger rarely reaches its threshold for it |
+| A directory in place of the file, an unreadable file, any other file system error | `error` | `launcher-lock-blocked`, exit 5 |
+
+Every run that did not get the lock applies log retention and keeps its own log. Retention removes the oldest logs that
+are not kept until at most `max_runs` remain (kept logs count toward `max_runs`), plus the age rule (logs older than
+`retention.days`). Only a harmless-overlap run also keeps the newest log whose name ends in `-<holder_pid>.jsonl` (the
+live holder's), when the holder PID is known; it keeps at most those two files. The holder's log is matched by PID only,
+so after a PID collision an unrelated older log with that suffix could be kept instead. A blocked or stuck run keeps only
+its own log, and also writes the ledger.
+
+**Stuck threshold.** The longest a holder run can take in the configured mode, plus one interval: per project
+(`deadline_seconds` + `request_timeout_seconds` + `watchdog_grace_seconds` + 30 s kill wait) for a new-mode attempt, plus
+(60 s status + 30 s) + (`deadline_seconds` + 120 s + `watchdog_grace_seconds` + 30 s) + (60 s + 30 s) for legacy mode;
+multiplied by the number of projects when `parallel` is false; plus the 3 s probe, two WSL calls of 20 s and two toasts of
+30 s; plus `interval_minutes`. With the defaults and parallel projects that is 960 + 103 + 300 = 1363 s, about 22.7
+minutes; serial with two projects it is 2323 s. Both exceed the task's 15-minute (PT15M) limit, which is why stuck
+detection mainly catches manual runs.
+
+**Alerts ledger (`alerts/` in the state folder).** Every file is created exclusively, with no read-modify-write. The key
+`<key>` is a 16-hex hash of the verdict class and the lock instance (its token, or its file identity for a file without a
+record; verdict, reason and code when there is no identity).
+- `prelock-<key>.since`: the first blocked run, published once. For a stuck live holder it is the lock's creation time
+  (the run time minus the lock's age; the run time when the age is unknown), so the stuck threshold and the notice
+  threshold do not add up. For a blocked lock it is the first blocked run.
+- `prelock-<key>.notifying`: the claim (an owner lock) held while a toast is sent. A claim left by a killed process is
+  recovered by the owner-lock rules.
+- `prelock-<key>.notified`: written only after the toast succeeded.
+- `prelock-<key>.reminder-<n>.notifying` and `prelock-<key>.reminder-<n>`: the same for the n-th reminder period.
+
+A blocked or stuck run counts the newest `min_consecutive` retained run logs that carry the key. When that count is
+reached, `incident_after_minutes` have passed since `.since` (allowing the slack `S` of the sync incident rules above, so
+real start-time jitter does not delay the notice by one interval) and `boot_grace_minutes` of uptime have passed, it takes the
+claim, re-checks `launcher.lock` (it aborts without a toast if the lock is now free, held by a live launcher within the
+threshold, or a different instance), sends one notice (`Kordrun sync launcher needs attention`), and writes `.notified`
+only if it was shown. After that it sends one reminder (`Kordrun sync launcher is still failing`) per `reminder_hours`
+(the n-th reminder is due once `floor((now - notified + S) / reminder_hours)` reaches n). When the lock record's token is
+safe (up to 64 characters, starting with a letter or digit, then letters, digits, `.`, `_`, `:` or `-`; that is
+`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`, what the log sanitizer leaves unchanged) the toast names
+`kordrun sync-launcher unlock --token <token>`; otherwise it shows neither the token nor the command and points to this
+section, and is still sent and recorded. The pre-lock threshold has no cap: it is wall-clock time since `.since`.
+Each notice carries guidance for the case (below) and no path.
+
+**The next holder run** merges notified markers into the sync incident (it opens, with the earlier start and the
+marker's notification time, and a recovery is now owed for it) and deletes the ledger. Then the normal machine decides:
+- While sync conditions remain (or an incomplete rebuild keeps the incident from closing), the incident stays open and
+  one `Kordrun sync launcher lock cleared` notice says the lock no longer blocks but audit sync still needs attention,
+  with the current conditions.
+- With an empty condition set, the incident closes, also when the same run drops the conditions of a project removed
+  from the configuration (a merge is never a silent configuration close). One `Kordrun audit sync recovered` notice is
+  sent only if the recovery conditions hold (see the recovery obligation under
+  [Incident rules and notifications](#scheduled-sync-and-monitoring)). Otherwise, for example when a task progressed
+  only on between-runs evidence or a legacy pass was interrupted, neither notice is sent, the ledger is deleted, and the
+  recovery stays owed and held until the next run that meets them.
+
+A lock incident and a sync incident are one incident. Because the merge marks the incident notified,
+a retained, undelivered incident notice is no longer true and is dropped; a reminder that is due is still sent, with a
+current body, before the "lock cleared" notice. If the "lock cleared" notice cannot be shown, the markers are kept and
+it is retried on the next holder run. If the recovery notice cannot be shown, the ledger is still deleted: the owed
+recovery is kept in `state.json` and sent by the next healthy run. Markers that were never notified are deleted at once.
+
+**Operator steps per case** (first confirm that no Kordrun sync launcher is running, for example no scheduled-task run is
+active and no manual `run` is open):
+- **Unverifiable or recovering lock** (the status block shows a token): `kordrun sync-launcher unlock --token <token>`.
+  It removes exactly that instance through the same guarded path as `runtime sync unlock`. It refuses a live owner, a
+  token that does not name the current lock, a directory and a file that is not a regular file. Afterwards run `run` (or
+  wait for the next scheduled run) and then `status`: until a holder run has happened, `status` reads the newest log and
+  the `.since` marker and keeps reporting `launcher_lock` with exit 4.
+- **A directory named `launcher.lock`:** remove that empty directory by hand (`unlock` refuses it).
+- **An unreadable lock file or another file system error** (the report shows a code): check the permissions of the state
+  folder and that no other program holds the file open, then run again.
+- **A stuck live holder:** end that process, for example by ending the running task in Task Scheduler. The next run
+  recovers the lock as dead. Do not delete the file while the process lives.
+- **An incomplete (invalid) lock file:** wait; it is recovered after 5 s. If it persists, and no launcher runs, delete it
+  by hand.
+- Anything that `unlock` cannot name (an invalid lock has no token, a stuck recovery guard or claim) is cleared by hand
+  only after confirming that no launcher runs: see [Safe manual recovery](#safe-manual-recovery).
+
+## Safe manual recovery
+
+Nothing here is automated, and every step is safe to repeat. Check first, change second.
+
+1. **See the state.** `kordrun sync-launcher status` (incident, last run, per-project category), `runtime sync status`
+   (pending items, `locks`, `last_category`) and `GET <service_url>/v1/health`. Never delete the sync store while
+   `sync status` shows pending items: it holds the only copy of un-uploaded records.
+2. **The WSL user manager is not running** (`user-manager-inactive`): open the distribution, or start it as root:
+   `wsl -d <distro> -u root --exec systemctl start user@<uid>.service`. With linger enabled it normally starts at
+   distribution boot. This is the one root step; Kordrun never does it.
+3. **The WSL distribution is not available** (`wsl-unavailable`): start the distribution (the keepalive task does this on
+   its own when it runs), then repeat step 1.
+4. **The unit is inactive, failed or in a long restart wait** (`U` as in
+   [Service startup](#service-startup-and-recovery)). Run `U systemctl --user reset-failed kordrun-audit.service`
+   alone: it is expected to clear the restart wait after a long crash loop (restarts otherwise wait up to 5 min), but
+   that is not yet confirmed on a live unit, so check `RestartUSecNext` afterwards. Do not issue a start while the unit
+   shows `auto-restart` or `activating`; it is restarting by itself. Start it with
+   `U systemctl --user start kordrun-audit.service` only when it is `inactive` or `failed`.
+5. **A sync lock is stuck.** A lock whose owner has ended is recovered by the next sync. If a result reports
+   `lock-unverifiable` or `lock-unverified`, use `runtime sync unlock` as described under
+   [Lock ownership](#lock-ownership-and-stale-lock-recovery), only when no sync of that task runs on any machine or OS
+   that shares the store. A `live` lock is refused; wait for it.
+6. **A recovery guard is stuck** (the lock report keeps showing `recovering` / `guard-unverifiable`, also from
+   `runtime sync unlock`). The guard's owner cannot be verified, for example because it was left by another machine or OS.
+   Only when no Kordrun sync of that task runs on any machine, delete the `<lock>.break-*` guard file(s) next to the
+   lock in the task's sync folder by hand (the report does not name the files), then run `runtime sync` again.
+   **Residual risk:** a stuck recovery guard (of a sync lock, or `launcher.lock.break-*` for the launcher lock) is the
+   one case Kordrun cannot clear itself or through an unlock command.
+7. **The launcher lock is blocked or stuck** (`kordrun sync-launcher status` shows `launcher_lock`, or runs exit 5; a
+   notice titled `Kordrun sync launcher needs attention` arrived). Follow the case in
+   [Sync launcher lock](#sync-launcher-lock): `kordrun sync-launcher unlock --token <token from status>` for an
+   unverifiable or recovering lock, remove an empty directory by hand, check permissions for an unreadable file, or end
+   the process or the running task for a stuck holder. Rarely a `live` lock names an owner that died within 5 s of
+   starting whose PID was reused by another process; it stays until that process exits, and then reads as stuck.
+8. **A task was removed on purpose and `task-missing` keeps the incident open** (or a project's tasks were all removed
+   and `listing-empty` does). There is **no command to acknowledge a removed task**, and `state.json` must not be edited
+   by hand. The condition clears only when the task is listed again and observed `resolved` or `progressing`, so:
+   - if the data should still be uploaded, restore the task in the sync store (or fix the cause) and run `runtime sync`;
+   - if it was removed deliberately and its unsent data is not wanted, remove the project from `sync-launcher.json` for
+     one holder run (no scheduled run may overlap it) and add it back afterwards. **Check first:** in
+     `kordrun sync-launcher status`, the removed task must be the project's only condition, and `runtime sync status` in
+     the project must show no other task with pending or blocked data. Removing the project drops all of its conditions
+     and its whole task memory **permanently**: another task that has vanished with unsent data is never flagged as
+     missing again, because nothing remembers it; slow-drain clocks restart, so a slow drain can stay unflagged for up to
+     another `reminder_hours`; the listing baseline and the legacy-mode detection reset; and a notified incident closes
+     silently when no condition is left and none was cleared by observation in that run (otherwise it gets its one
+     recovery notice). After the project is added back, a task is judged afresh only from its next observation, so a real problem
+     that is still present opens a new incident after the usual thresholds.
+   This is a known gap: the choice is the whole project, not one task. A per-task acknowledge command is a recorded
+   follow-up in the [roadmap](WORKFLOW_PLATFORM_ROADMAP.md#workflow-platform-roadmap), not delivered.
+9. **During planned maintenance** that stops the unit, create `maintenance.json` first so the launcher does not start it.
+   Remove it afterwards. To stop automatic starts permanently set `service.auto_start` to false.
+10. **A rejected task** (content refused): repair the file, then `runtime sync <task-dir>` (see Rejection of content).
+11. **Blocked documents** (a `blocked` condition): list them with `runtime sync status` in the project, then split, move or
+    rename the files over 2 MiB or with unsafe names. The condition clears when a run observes a blocked count of 0.
+12. **Do not** roll back linger without a registered session, delete lock files while a process may be running, or edit
+    `state.json` or recorded evidence.
+
+## Reboot acceptance procedure
+
+**Not performed; reboot resilience is not demonstrated.** Each step needs the owner's explicit approval for the restart or
+shutdown. Record only placeholders (`<distro>`, `<user>`, `<uid>`) and command outputs in the task audit. Preconditions:
+linger enabled, the drop-in installed, the launcher deployed and its last run healthy, backups taken, `runtime sync status`
+shows no pending items.
+
+1. **WSL shutdown.** Run `wsl --shutdown`; do not open a terminal. Wait for the keepalive to bring the distribution back.
+   Expected: `loginctl --no-pager show-user <uid> -p Linger` is `yes`; `user@<uid>.service` is active with no registered
+   session needed; the API and collector are active and the timers are scheduled; `GET /v1/health` is 200 from Windows;
+   the next launcher run is healthy. Evidence: those outputs and the new `MainPID` values.
+2. **Windows restart and logon, no terminal opened.** Expected: the API is healthy; the first launcher run (logon
+   trigger or the next interval) is healthy; `runtime sync status` shows pending 0; no incident and no notification.
+3. **Restart during a sync.** Start `runtime sync --all`, restart the machine or kill the process mid-run, then sync
+   again. Expected: any leftover lock is reported dead and recovered, a resend is answered `replayed`, no revision is
+   duplicated, and `runtime sync verify <task-dir>` exits 0.
+4. **Notifications.** Create a valid `maintenance.json`, stop the unit, and wait past three runs and 30 minutes. Expected:
+   one incident notification, then after starting the unit one recovery notification. Remove `maintenance.json`.
+
+Until all four are recorded with their evidence, documentation and status lines must say they are pending.
+
 ## Retention, backup and deployment (not delivered)
 
 Hosting, production TLS certificates, backups with restore tests, retention, monitoring and upgrade procedures are
-roadmap step 15. The service runs in the foreground only; no machine service is installed. The database's operator must
+roadmap step 15. `serve` itself runs in the foreground. Running it as a machine service is deployment, not part of the shipped
+package: the repository ships only a restart drop-in ([Service startup and recovery](#service-startup-and-recovery)),
+and the owner installs the user unit and the scheduled tasks. The database's operator must
 back it up. The sync store holds the only copy of un-uploaded records on a machine; do not delete it while
 `sync status` shows pending items.
 

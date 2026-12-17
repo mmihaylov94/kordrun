@@ -108,7 +108,7 @@ jobs:
     # Not required by name; the aggregate job below is the required Windows check.
     name: Windows tests (shard ${{ matrix.shard }} of 4)
     runs-on: windows-2025
-    # The longest shard is expected to take about 7 minutes (its longest test file alone is about 6.3 minutes).
+    # The longest shard is expected to take about 9 minutes (its longest test file, about 8 minutes, is an estimate).
     timeout-minutes: 15
     env:
       # Shards 2-4 hold the real-PostgreSQL files and must run them; shard 1 holds none (scripts/test-shards.mjs SERVICE_FILES).

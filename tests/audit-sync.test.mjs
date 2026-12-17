@@ -6,11 +6,14 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
-import { utimesSync, appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { utimesSync, appendFileSync, chmodSync, closeSync, existsSync, openSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createProject, defaultConfig, RUNTIME } from './runtime-fixtures.mjs';
 import { sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
 import { tempDir } from './config-fixtures.mjs';
+import { lockProcessSpace, sameProcessSpace } from '../tools/workflow/task-record.mjs';
+import { centralTaskFiles, syncTask } from '../tools/workflow/audit-sync.mjs';
 
 const PROJECT = 'rt-demo';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -18,12 +21,16 @@ const ROUTE = { type: 'route', scope: null, route: 'lightweight', source: 'defau
 
 /** A fake audit service: stores revisions per path, replays by idempotency key, and can refuse, fail or drop responses. */
 async function fakeService(t) {
-  const state = { mode: 'ok', attempts: 0, posts: [], byKey: new Map(), latest: new Map(), revisions: new Map(), requestKeys: new Set(), checkEvidence: true, refuseSha: new Set(), noKeysRoute: false };
+  const state = { mode: 'ok', attempts: 0, posts: [], byKey: new Map(), latest: new Map(), revisions: new Map(), requestKeys: new Set(), checkEvidence: true, refuseSha: new Set(), noKeysRoute: false, delayMs: 0 };
   const server = http.createServer((req, res) => {
     state.attempts += 1;
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => {
+      // 'hang' never answers a POST; delayMs holds every POST answer back (budget and request-timeout tests).
+      if (req.method === 'POST' && state.mode === 'hang') return;
+      if (req.method === 'POST' && state.delayMs > 0) setTimeout(() => answer(), state.delayMs); else answer();
+      function answer() {
       if (state.mode === 'refuse') { req.socket.destroy(); return; }
       if (req.method === 'GET' && state.mode !== '404') {
         const url = new URL(req.url, 'http://x');
@@ -69,6 +76,7 @@ async function fakeService(t) {
       if (state.mode === 'drop') { req.socket.destroy(); return; }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(result));
+      }
     });
   });
   await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -200,7 +208,9 @@ test('crash window (b): a crash after the outbox write resends the same batch ve
   const files = w.outbox();
   assert.equal(files.length, 1);
   const stored = JSON.parse(readFileSync(join(w.folder, 'outbox', files[0]), 'utf8'));
-  assert.equal((await w.sync()).status, 0);
+  const { run: resent, collided } = await nextSync(t, w, 'crash window (b)');
+  if (collided) return;
+  assert.equal(resent.status, 0, 'the second sync: ' + resent.out.slice(0, 2000));
   assert.equal(w.service.posts.length, 1);
   assert.equal(w.service.posts[0].idempotency_key, stored.idempotency_key, 'the same key');
   assert.deepEqual(w.service.posts[0], stored.body, 'the same body');
@@ -217,7 +227,9 @@ test('crash window (c): a crash after the server committed replays by key, appen
   assert.equal(w.service.posts.length, 1);
   assert.deepEqual(w.acks(), [], 'no ack was written');
   assert.equal(w.outbox().length, 1);
-  assert.equal((await w.sync()).status, 0);
+  const { run: replayed, collided } = await nextSync(t, w, 'crash window (c)');
+  if (collided) return;
+  assert.equal(replayed.status, 0, 'the second sync: ' + replayed.out.slice(0, 2000));
   assert.equal(w.service.posts.length, 2, 'the batch was sent again');
   assert.equal(w.service.posts[1].idempotency_key, w.service.posts[0].idempotency_key);
   assert.equal(w.service.byKey.size, 1, 'the server stored it once');
@@ -235,7 +247,9 @@ test('crash window (d): a crash after the acks, before the unlink, removes the f
   assert.equal(w.outbox().length, 1, 'the acknowledged batch file is still there');
   assert.ok(w.acks().length > 0);
   const posts = w.service.posts.length;
-  assert.equal((await w.sync()).status, 0);
+  const { run: cleaned, collided } = await nextSync(t, w, 'crash window (d)');
+  if (collided) return;
+  assert.equal(cleaned.status, 0, 'the second sync: ' + cleaned.out.slice(0, 2000));
   assert.equal(w.service.posts.length, posts, 'nothing is sent again');
   assert.deepEqual(w.outbox(), []);
 });
@@ -245,7 +259,8 @@ test('crash window (a): leftover temporary files in the outbox are ignored and a
   await w.start();
   w.service.mode = 'ok';
   writeFileSync(join(w.folder, 'outbox', '000001.json.tmp-1-abc'), '{"half":');
-  assert.equal((await w.sync()).status, 0);
+  const built = await w.sync();
+  assert.equal(built.status, 0, 'the sync: ' + built.out.slice(0, 2000));
   assert.ok(w.service.posts.length >= 1);
   assert.ok(w.acks().some(ack => ack.path === 'task.json'));
 });
@@ -261,7 +276,8 @@ test('crash window (e): a torn last ack line is ignored and the document is sent
   const pending = await w.status();
   assert.ok(pending.pending_documents.includes(last.path), 'the torn ack means the document is pending again');
   w.service.posts.length = 0;
-  assert.equal((await w.sync()).status, 0);
+  const resynced = await w.sync();
+  assert.equal(resynced.status, 0, 'the later sync: ' + resynced.out.slice(0, 2000));
   const after = await w.status();
   assert.deepEqual(after.pending_documents, [], 'the resend was acknowledged in a readable line');
   assert.equal(w.service.docPosts(last.path).length, 1, 'one round: the next sync sent the torn document once and acknowledged it, with no extra resend');
@@ -277,7 +293,9 @@ test('crash window (f): a file changed after the snapshot is sent as the snapsho
   assert.equal((await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: 'outbox' } })).status, 75);
   const snapshot = readFileSync(join(w.tree, 'prompts', '001.md'));
   writeFileSync(join(w.tree, 'prompts', '001.md'), 'changed after the snapshot\n');
-  assert.equal((await w.sync()).status, 0);
+  const { run: finished, collided } = await nextSync(t, w, 'crash window (f)');
+  if (collided) return;
+  assert.equal(finished.status, 0, 'the second sync: ' + finished.out.slice(0, 2000));
   assert.equal(w.service.docPosts('prompts/001.md')[0].sha256, sha(snapshot), 'the snapshot was sent verbatim');
   assert.notEqual(sha(original), sha(snapshot));
   assert.deepEqual((await w.status()).pending_documents, [], 'the sync loop went on to send the changed file as a new batch');
@@ -291,9 +309,12 @@ test('crash window (g): the sequence number is never reused after state is lost'
   assert.equal((await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: 'outbox' } })).status, 75);
   const state = w.state();
   writeFileSync(join(w.folder, 'state.json'), JSON.stringify({ ...state, next_batch_seq: 1 }));
-  assert.equal((await w.sync()).status, 0);
+  const { run: recovered, collided } = await nextSync(t, w, 'crash window (g)');
+  if (collided) return;
+  assert.equal(recovered.status, 0, 'the second sync: ' + recovered.out.slice(0, 2000));
   writeFileSync(join(w.tree, 'notes.md'), 'one\n');
-  assert.equal((await w.sync()).status, 0);
+  const third = await w.sync();
+  assert.equal(third.status, 0, 'the third sync: ' + third.out.slice(0, 2000));
   const seqs = w.service.posts.map(post => post.batch_seq);
   assert.equal(new Set(seqs).size, seqs.length, 'sequence numbers are unique: ' + seqs.join(','));
   assert.deepEqual([...seqs], [...seqs].sort((a, b) => a - b));
@@ -674,7 +695,9 @@ test('journal: acknowledged entries leave the journal, also after a crash at ack
   w.service.mode = 'ok';
   assert.equal((await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: 'ack' } })).status, 75);
   const sentBefore = w.service.posts.flatMap(post => post.documents).length;
-  assert.equal((await w.sync()).status, 0);
+  const { run: cleaned, collided } = await nextSync(t, w, 'journal ack');
+  if (collided) return;
+  assert.equal(cleaned.status, 0, cleaned.out.slice(0, 1500));
   assert.deepEqual(journalEntries(w), [], 'every acknowledged entry is removed');
   assert.equal(w.service.posts.flatMap(post => post.documents).length, sentBefore, 'nothing is sent again after the crash at ack');
   assert.deepEqual((await w.status()).pending_documents, []);
@@ -773,7 +796,9 @@ test('verify is incomplete only because an upload is pending while every stored 
   assert.equal(out.status, 'incomplete');
   assert.deepEqual([out.missing, out.mismatched], [[], []], 'every document matches');
   assert.ok(out.pending.outbox + out.pending.revisions + out.pending.documents >= 1, 'something is pending: ' + JSON.stringify(out.pending));
-  assert.equal((await w.sync()).status, 0);
+  const { run: pendingSync, collided } = await nextSync(t, w, 'verify after send');
+  if (collided) return;
+  assert.equal(pendingSync.status, 0, pendingSync.out.slice(0, 1500));
   const done = await w.rt(['sync', 'verify', w.taskPath]);
   assert.equal(done.status, 0, done.out.slice(0, 400));
   assert.equal(parse(done.stdout).status, 'complete');
@@ -818,29 +843,50 @@ test('N1: a 401 keeps every revision of a path in the journal; after the credent
   assert.ok(!journalPaths(w).includes('refused.md'), 'the 422 released the refused revision');
 });
 
-test('N2: a journal.lock older than 30 s from another boot or a live PID is taken over without the 5 s waits', { timeout: 240000 }, async t => {
-  const w = await world(t, { mode: 'refuse' });
+test('N2: a journal.lock whose owner cannot be verified is never taken over; it is reported at once without waits, and released only by sync unlock', { timeout: 240000 }, async t => {
+  const w = await world(t);
   await w.start();
-  const plant = (processSpace, pid) => {
-    const lock = join(w.folder, 'journal.lock');
-    const old = new Date(Date.now() - 120000);
-    writeFileSync(lock, JSON.stringify({ kind: 'kordrun-audit-journal-lock', schema_version: 1, pid, process_space: processSpace, token: randomUUID(), created_at: old.toISOString() }) + '\n');
-    utimesSync(lock, old, old);
-  };
-  for (const [variant, [label, processSpace, pid]] of [['another boot with a live PID', 'boot:another-boot-id', process.pid], ['an unknown process space', { unexpected: true }, 1]].entries()) {
-    plant(processSpace, pid);
-    for (const name of ['lock-a.md', 'lock-b.md', 'lock-c.md']) writeFileSync(join(w.tree, 'v' + variant + '-' + name), 'written with a stale lock: ' + label + '\n');
+  const variants = [['another boot with a live PID', 'boot:another-boot-id', process.pid], ['an unknown process space', { unexpected: true }, 1]];
+  for (const [index, [label, processSpace, pid]] of variants.entries()) {
+    const planted = plantLock(w, 'journal.lock', { pid, processSpace, createdAt: new Date(Date.now() - 120000).toISOString(), ageMs: 120000 });
+    const token = JSON.parse(planted).token;
+    const names = ['lock-a.md', 'lock-b.md', 'lock-c.md'].map(name => 'v' + index + '-' + name);
+    for (const name of names) writeFileSync(join(w.tree, name), 'written under an unverifiable lock: ' + label + '\n');
     const started = Date.now();
-    const synced = await w.sync();
+    const run = await w.sync();
     const elapsed = Date.now() - started;
-    assert.ok(elapsed < 12000, label + ': the sync took ' + elapsed + ' ms; every wait for a stale lock lasts 5 s');
-    assert.notEqual(synced.status, null, 'the sync finished');
-    for (const name of ['lock-a.md', 'lock-b.md', 'lock-c.md']) assert.ok(journalPaths(w).includes('v' + variant + '-' + name), label + ': ' + name + ' is journaled');
+    assert.ok(elapsed < 12000, label + ': the sync took ' + elapsed + ' ms; a cheap verdict never polls');
+    const result = parse(run.stdout);
+    assert.notEqual(result.status, 'synced', label + ': ' + run.out.slice(0, 1500));
+    assert.equal(result.status, 'pending', label);
+    assert.equal(result.reason, 'journal-busy', label);
+    assert.equal(result.journal_busy, true, label);
+    assert.equal(result.lock?.verdict, 'unverifiable', label + ': ' + JSON.stringify(result.lock));
+    assert.equal(result.lock?.reason, 'another-machine-or-os', label);
+    assert.equal(result.lock?.token, token, label);
+    assert.match(String(result.lock?.name ?? result.lock?.label), /journal/, label);
+    assert.equal(readFileSync(join(w.folder, 'journal.lock'), 'utf8'), planted, label + ': the lock bytes are unchanged');
+    for (const name of names) assert.ok(!journalPaths(w).includes(name), label + ': ' + name + ' is not journaled');
+    const recorded = Date.now();
+    assert.equal((await w.record()).status, 0, label + ': a runtime write skips and exits 0');
+    assert.ok(Date.now() - recorded < 12000, label + ': a runtime write does not wait for the lock');
+    assert.equal(readFileSync(join(w.folder, 'journal.lock'), 'utf8'), planted, label + ': the lock is still there after the write');
+    const listed = (await w.status()).locks?.find(lock => lock.name === 'journal');
+    assert.ok(listed, label + ': sync status lists the journal lock');
+    assert.equal(listed.verdict, 'unverifiable', label);
+    assert.equal(listed.token, token, label);
+    const unlocked = await w.rt(['sync', 'unlock', w.taskPath, '--lock', 'journal', '--token', token]);
+    assert.equal(unlocked.status, 0, label + ': ' + unlocked.out.slice(0, 1000));
+    assert.ok(!existsSync(join(w.folder, 'journal.lock')), label + ': unlock removed the lock');
+    const synced = await w.sync();
+    assert.equal(synced.status, 0, label + ': ' + synced.out.slice(0, 1500));
+    assert.equal(parse(synced.stdout).status, 'synced', label);
+    for (const name of names) {
+      assert.ok(w.service.revisions.has(name), label + ': ' + name + ' reached the service');
+      assert.equal(w.service.revisions.get(name).length, 1, label + ': one revision of ' + name);
+    }
+    assert.ok(!existsSync(join(w.folder, 'journal.lock')) && !existsSync(join(w.folder, 'sync.lock')), label + ': no lock is left behind');
   }
-  const recorded = Date.now();
-  assert.equal((await w.record()).status, 0);
-  assert.ok(Date.now() - recorded < 12000, 'a runtime write does not wait for a stale lock either');
-  assert.ok(!existsSync(join(w.folder, 'journal.lock')), 'no lock is left behind');
 });
 
 test('N3: during the pause after a 422 a file written directly by an agent is still journaled and delivered after the repair', { timeout: 240000 }, async t => {
@@ -882,4 +928,709 @@ test('a batch stops at a path already in it: two revisions of one path with othe
   for (const paths of batches) assert.equal(new Set(paths).size, paths.length, 'no batch carries a path twice: ' + paths);
   assert.deepEqual(batches, [['notes/a.md', 'notes/b.md'], ['notes/a.md', 'notes/c.md']], 'the batch stops at the second notes/a.md, so notes/c.md does not overtake it');
   assert.deepEqual(w.service.revisions.get('notes/a.md').map(item => item.content.toString('utf8')), ['a version 1\n', 'a version 2\n']);
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// sync-lock regressions, bug 2026-12-16 (task docs/tasks/2026-12-16-sync-resilience; issue #26)
+// A sync.lock or journal.lock left by a dead owner, an earlier boot or an interrupted creation must not block sync forever;
+// a lock held by a live owner must never be taken over. The locks are planted exactly as the runtime writes them.
+
+/** A PID that is proven dead: a short child is spawned, awaited to its exit, and its PID is used. */
+async function deadPid() {
+  const child = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore' });
+  const pid = child.pid;
+  await new Promise(resolve => child.on('close', resolve));
+  assert.throws(() => process.kill(pid, 0), 'the child is gone');
+  return pid;
+}
+/** A live owner: a child that stays up until the test ends. Returns its PID. */
+async function liveOwner(t) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)'], { stdio: 'ignore' });
+  t.after(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } });
+  await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+  process.kill(child.pid, 0);
+  return child.pid;
+}
+/** This machine's own process space with a different boot: booted_at 400,000 s earlier, or another Linux boot ID. */
+function previousBootSpace() {
+  const space = lockProcessSpace();
+  if (space === null) return null;
+  return space.platform === 'linux' ? { ...space, boot_id: '00000000-0000-4000-8000-000000000000' } : { ...space, booted_at: space.booted_at - 400000 };
+}
+/** Plant a schema-1 lock in the production shape (the content ends in a newline) and age its mtime by `ageMs`; returns the bytes. */
+function plantLock(w, name, { pid, processSpace, createdAt = new Date().toISOString(), ageMs = 0, bytes = null }) {
+  const lock = join(w.folder, name);
+  const kind = name === 'sync.lock' ? 'kordrun-audit-sync-lock' : 'kordrun-audit-journal-lock';
+  const content = bytes ?? JSON.stringify({ kind, schema_version: 1, pid, process_space: processSpace, token: randomUUID(), created_at: createdAt }) + '\n';
+  writeFileSync(lock, content);
+  if (ageMs > 0) { const old = new Date(Date.now() - ageMs); utimesSync(lock, old, old); }
+  return content;
+}
+const DAY = 24 * 3600 * 1000;
+/** A sync whose stdout may not be JSON (a failure): the parsed status, or null. */
+const statusOf = run => { try { return JSON.parse(run.stdout).status ?? null; } catch { return null; } };
+
+test('sync-lock regressions: a sync.lock from an earlier boot whose owner is dead is recovered, the sync uploads and leaves no lock', { timeout: 120000 }, async t => {
+  const space = previousBootSpace();
+  assert.ok(space, 'this platform has a process space');
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  const pid = await deadPid();
+  const planted = plantLock(w, 'sync.lock', { pid, processSpace: space, createdAt: new Date(Date.now() - DAY).toISOString(), ageMs: DAY });
+  assert.ok(planted.endsWith('}\n'));
+  const run = await w.sync();
+  assert.equal(run.status, 0, 'the sync after a restart: ' + run.out.slice(0, 2000));
+  assert.equal(parse(run.stdout).status, 'synced', run.out.slice(0, 2000));
+  assert.ok(w.service.posts.length >= 1, 'the pending documents were uploaded');
+  assert.ok(w.acks().some(ack => ack.path === 'task.json'), 'task.json is acknowledged');
+  assert.deepEqual(w.outbox(), []);
+  assert.ok(!existsSync(join(w.folder, 'sync.lock')), 'no sync.lock is left behind');
+});
+
+test('sync-lock regressions: an empty sync.lock (interrupted creation) a day old is recovered', { timeout: 120000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  plantLock(w, 'sync.lock', { bytes: '', ageMs: DAY });
+  const run = await w.sync();
+  assert.equal(run.status, 0, 'the sync with an empty lock: ' + run.out.slice(0, 2000));
+  assert.equal(parse(run.stdout).status, 'synced', run.out.slice(0, 2000));
+  assert.ok(w.service.posts.length >= 1, 'the pending documents were uploaded');
+  assert.ok(!existsSync(join(w.folder, 'sync.lock')), 'no sync.lock is left behind');
+});
+
+test('sync-lock regressions: a partial (truncated JSON) sync.lock a day old is recovered', { timeout: 120000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  const whole = JSON.stringify({ kind: 'kordrun-audit-sync-lock', schema_version: 1, pid: 4242, process_space: lockProcessSpace(), token: randomUUID(), created_at: new Date().toISOString() });
+  plantLock(w, 'sync.lock', { bytes: whole.slice(0, 60), ageMs: DAY });
+  const run = await w.sync();
+  assert.equal(run.status, 0, 'the sync with a truncated lock: ' + run.out.slice(0, 2000));
+  assert.equal(parse(run.stdout).status, 'synced', run.out.slice(0, 2000));
+  assert.ok(w.service.posts.length >= 1, 'the pending documents were uploaded');
+  assert.ok(!existsSync(join(w.folder, 'sync.lock')), 'no sync.lock is left behind');
+});
+
+test('sync-lock regressions: a journal.lock held by a live owner in this process space is never taken over by age alone', { timeout: 120000 }, async t => {
+  const space = lockProcessSpace();
+  assert.ok(space, 'this platform has a process space');
+  const w = await world(t);
+  await w.start();
+  const pid = await liveOwner(t);
+  const planted = plantLock(w, 'journal.lock', { pid, processSpace: space, ageMs: 120000 });
+  writeFileSync(join(w.tree, 'live-owner-note.md'), 'written while the journal lock owner is alive\n');
+  const run = await w.sync();
+  const after = existsSync(join(w.folder, 'journal.lock')) ? readFileSync(join(w.folder, 'journal.lock'), 'utf8') : null;
+  assert.equal(after, planted, 'the live owner\'s lock bytes are unchanged (null: the lock was removed)');
+  assert.ok(!journalPaths(w).includes('live-owner-note.md'), 'the new file is not journaled while the owner lives');
+  assert.notEqual(statusOf(run), 'synced', 'the sync does not report synced: ' + run.out.slice(0, 2000));
+});
+
+test('sync-lock regressions: a sync.lock held by a live owner in this process space is protected: busy, exit non-zero, bytes unchanged', { timeout: 120000 }, async t => {
+  const space = lockProcessSpace();
+  assert.ok(space, 'this platform has a process space');
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  const pid = await liveOwner(t);
+  const planted = plantLock(w, 'sync.lock', { pid, processSpace: space, ageMs: DAY });
+  const run = await w.sync();
+  assert.notEqual(run.status, 0, 'the sync is refused: ' + run.out.slice(0, 2000));
+  assert.equal(statusOf(run), 'busy', run.out.slice(0, 2000));
+  assert.equal(readFileSync(join(w.folder, 'sync.lock'), 'utf8'), planted, 'the live owner\'s lock bytes are unchanged');
+  assert.equal(w.service.posts.length, 0, 'nothing was uploaded');
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// Plan revision 003 coverage (task docs/tasks/2026-12-16-sync-resilience): helpers
+// ------------------------------------------------------------------------------------------------------------------
+const hostHash = () => createHash('sha256').update('kordrun-host:' + hostname()).digest('hex').slice(0, 16);
+const jsonOf = run => { try { return JSON.parse(run.stdout); } catch { return {}; } };
+const iso = offsetMs => new Date(Date.now() + offsetMs).toISOString();
+/** A bounded poll (25 ms steps) for a condition another process makes true. */
+async function waitUntil(condition, what, limitMs = 60000) {
+  const end = Date.now() + limitMs;
+  while (Date.now() < end) { if (condition()) return; await new Promise(resolve => setTimeout(resolve, 25)); }
+  assert.fail('timed out waiting for ' + what);
+}
+/** Linux start ticks of a live process (field 22 of /proc/<pid>/stat), or null elsewhere. */
+function startTicks(pid) {
+  try {
+    const text = readFileSync('/proc/' + pid + '/stat', 'utf8');
+    return Number(text.slice(text.lastIndexOf(')') + 2).split(' ')[19]);
+  } catch { return null; }
+}
+/** A schema-2 lock record for a live process that was just started: judged live by every rule. */
+function plantSchema2(w, name, pid, { ageMs = 0 } = {}) {
+  const space = lockProcessSpace();
+  const lock = join(w.folder, name);
+  const content = JSON.stringify({ kind: name === 'sync.lock' ? 'kordrun-audit-sync-lock' : 'kordrun-audit-journal-lock', schema_version: 2, pid, token: randomUUID(), created_at: iso(-ageMs),
+    owner_start_ms: Date.now(), owner_start_ticks: startTicks(pid),
+    machine: { platform: process.platform, host_hash: hostHash(), boot_id: space.boot_id ?? null, pid_namespace: space.pid_namespace ?? null }, process_space: space }) + '\n';
+  writeFileSync(lock, content);
+  if (ageMs > 0) { const old = new Date(Date.now() - ageMs); utimesSync(lock, old, old); }
+  return content;
+}
+/** PIDs recorded in the lock files a crash left behind whose process exists again (Windows reuses PIDs quickly). */
+function revivedOwners(w) {
+  const revived = [];
+  for (const name of ['sync.lock', 'journal.lock']) {
+    let pid = null;
+    try { pid = JSON.parse(readFileSync(join(w.folder, name), 'utf8')).pid; } catch { continue; }
+    if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+    try { process.kill(pid, 0); revived.push({ name, pid }); } catch (error) { if (error?.code !== 'ESRCH') revived.push({ name, pid }); }
+  }
+  return revived;
+}
+/**
+ * The sync that follows a crash. When the crashed owner's PID is alive again (a PID collision, as in 7B/7C) the lock is
+ * held conservatively and the run reports busy; it is never retried and `collided` tells the test to stop there. A run that
+ * nevertheless reports synced (the reuse was judged dead, e.g. an old schema-1 lock or a late reuse judged pid-reused) is a
+ * recovered run: it is returned with `collided: false` so the caller's full checks (no duplicate revision, increasing
+ * batch_seq, no leftovers) still run.
+ */
+async function nextSync(t, w, label, extra = {}) {
+  const before = revivedOwners(w);
+  const run = await w.sync(extra);
+  const after = before.length ? before : run.status === 0 ? [] : revivedOwners(w);
+  if (after.length === 0) return { run, collided: false };
+  t.diagnostic(label + ': PID collision, the crashed owner PID is alive again (' + after.map(item => item.name + ' ' + item.pid).join(', ') + '); the lock is held conservatively');
+  const out = jsonOf(run);
+  if (run.status === 0 && out.status === 'synced') return { run, collided: false };
+  assert.notEqual(run.status, 0, label + ': with the crashed owner PID alive again the sync must be busy or recovered: ' + run.out.slice(0, 1500));
+  assert.equal(out.status, 'busy', label + ': ' + run.out.slice(0, 1500));
+  return { run, collided: true };
+}
+/** Emits any lock.retry or outbox_retry a run reported (retry trace, M7a). */
+function diagnoseRetry(t, run, label) {
+  const out = jsonOf(run);
+  for (const value of [out.lock?.retry, out.outbox_retry]) if (value) t.diagnostic((label ?? 'sync') + ' retry trace: ' + JSON.stringify(value));
+}
+/** Every revision list has the expected length, resends are byte-identical and batch_seq increases with each new key. */
+function assertNoDuplicates(w, expectedPerPath = 1) {
+  for (const [path, list] of w.service.revisions) assert.equal(list.length, expectedPerPath, path + ' has ' + list.length + ' revisions');
+  const byKey = new Map(), order = [];
+  for (const post of w.service.posts) {
+    if (byKey.has(post.idempotency_key)) assert.deepEqual(post, byKey.get(post.idempotency_key), 'a resend is byte-identical');
+    else { byKey.set(post.idempotency_key, post); order.push(post.batch_seq); }
+  }
+  assert.equal(new Set(order).size, order.length, 'batch_seq is unique per batch: ' + order);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), 'batch_seq increases: ' + order);
+}
+const leftovers = (w, prefix) => readdirSync(w.folder).filter(name => name.startsWith(prefix));
+const lockIsValidOrAbsent = (w, name) => {
+  const file = join(w.folder, name);
+  if (!existsSync(file)) return true;
+  try { return JSON.parse(readFileSync(file, 'utf8')).kind.startsWith('kordrun-'); } catch { return false; }
+};
+/** A PowerShell child holding path open with FileShare.Read (no delete sharing, like a scanner); resolves once it is open. */
+async function holdHandle(t, path) {
+  const script = "$f = [System.IO.File]::Open($env:KORDRUN_HOLD_PATH, 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('OPEN'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $f.Close()";
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, KORDRUN_HOLD_PATH: path }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let seen = '', failure = '';
+  holder.stderr.on('data', chunk => { failure += chunk; });
+  const exited = new Promise(resolve => holder.on('close', resolve));
+  t.after(() => { try { holder.kill(); } catch { /* gone */ } });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the PowerShell holder did not open the file: ' + failure.slice(0, 500))), 60000);
+    holder.stdout.on('data', chunk => { seen += chunk; if (/OPEN/.test(seen)) { clearTimeout(timer); resolve(); } });
+    holder.on('close', () => { clearTimeout(timer); reject(new Error('the PowerShell holder exited early: ' + failure.slice(0, 500))); });
+  });
+  let closed = false;
+  return { pid: holder.pid, async close() { if (closed) return; closed = true; holder.stdin.end('\n'); await exited; } };
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// Issue #26 characterization (Windows only): a handle held on the leftover sync.lock of a crashed sync, as a scanner or an
+// indexer would hold it. The crash at `ack` is the one of crash window (d). 7A: a handle with delete sharing (Node's default on
+// Windows) does not matter. 7B: a handle without delete sharing gives a coded busy after the bounded retry, then a clean sync.
+// 7C: closing the handle inside the retry window lets the same sync succeed.
+// ------------------------------------------------------------------------------------------------------------------
+const WINDOWS_ONLY = process.platform === 'win32' ? false : 'a file handle on the leftover lock is a Windows sharing-violation case (issue #26)';
+async function crashedAtAck(t) {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  const crashed = await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: 'ack' } });
+  assert.equal(crashed.status, 75, crashed.out.slice(0, 2000));
+  const lock = join(w.folder, 'sync.lock');
+  assert.ok(existsSync(lock), 'the crash left sync.lock behind');
+  assert.ok(w.acks().length > 0 && w.outbox().length === 1);
+  return { w, lock, lockPid: JSON.parse(readFileSync(lock, 'utf8')).pid };
+}
+
+test('sync-lock regressions (7A, issue #26, Windows): a handle with delete sharing in the test process on the leftover sync.lock: exit 0, nothing resent', { timeout: 120000, skip: WINDOWS_ONLY }, async t => {
+  const { w, lock } = await crashedAtAck(t);
+  const postsBefore = w.service.posts.length;
+  const fd = openSync(lock, 'r');
+  let run;
+  try { run = await w.sync(); } finally { closeSync(fd); }
+  const detail = 'status ' + run.status + '; stdout ' + run.stdout.slice(0, 1500) + '; stderr ' + run.stderr.slice(0, 1500);
+  assert.equal(run.status, 0, detail);
+  assert.equal(parse(run.stdout).status, 'synced', detail);
+  assert.equal(w.service.posts.length, postsBefore, 'nothing is resent');
+  assert.deepEqual(w.outbox(), []);
+  diagnoseRetry(t, run, '7A');
+});
+
+test('sync-lock regressions (7B, issue #26, Windows): a handle without delete sharing on the leftover sync.lock gives busy lock-in-use with a retry trace; after it closes the sync succeeds without a resend', { timeout: 120000, skip: WINDOWS_ONLY }, async t => {
+  const { w, lock, lockPid } = await crashedAtAck(t);
+  const postsBefore = w.service.posts.length;
+  const holder = await holdHandle(t, lock);
+  let run;
+  try { run = await w.sync(); } finally { await holder.close(); }
+  const out = jsonOf(run);
+  const detail = 'status ' + run.status + '; stdout ' + run.stdout.slice(0, 1500) + '; stderr ' + run.stderr.slice(0, 1500);
+  assert.doesNotMatch(run.stderr, /\n\s+at\s|node:internal|Uncaught/, 'no uncaught exception\n' + detail);
+  assert.equal(run.status, 1, detail);
+  assert.equal(out.status, 'busy', detail);
+  if (holder.pid === lockPid) {
+    // C-4: the holder got the crashed owner's PID; both outcomes are conservative (live: lock-held, reused and old enough: lock-in-use).
+    t.diagnostic('PID collision: the holder has the PID of the crashed owner (' + lockPid + '); reason ' + out.reason);
+    assert.ok(['lock-held', 'lock-in-use'].includes(out.reason), detail);
+  } else {
+    assert.equal(out.reason, 'lock-in-use', detail);
+    assert.ok(['EBUSY', 'EPERM', 'EACCES'].includes(out.lock?.code), 'lock.code: ' + detail);
+    assert.ok(out.lock?.retry?.attempts >= 1, 'lock.retry.attempts: ' + detail);
+    t.diagnostic('7B retry trace: ' + JSON.stringify(out.lock?.retry));
+  }
+  assert.equal(w.service.posts.length, postsBefore, 'nothing was resent');
+  assert.ok(existsSync(lock), 'the leftover lock is still there while the handle is held');
+  const later = await w.sync();
+  assert.equal(later.status, 0, 'after the handle is closed: ' + later.out.slice(0, 2000));
+  assert.equal(parse(later.stdout).status, 'synced');
+  assert.equal(w.service.posts.length, postsBefore, 'nothing is resent after the handle is closed');
+  assert.ok(!existsSync(lock));
+});
+
+test('sync-lock regressions (7C, issue #26, Windows): closing the handle inside the retry window lets the same sync succeed without a resend', { timeout: 120000, skip: WINDOWS_ONLY }, async t => {
+  const { w, lock, lockPid } = await crashedAtAck(t);
+  const postsBefore = w.service.posts.length;
+  const signals = join(w.dir, 'signals');
+  mkdirSync(signals, { recursive: true });
+  const holder = await holdHandle(t, lock);
+  if (holder.pid === lockPid) { await holder.close(); t.skip('PID collision: the holder has the crashed owner PID, so the lock is conservatively held'); return; }
+  const running = w.sync({ env: { KORDRUN_TEST_SYNC_SIGNAL_DIR: signals } });
+  try {
+    await waitUntil(() => existsSync(join(signals, 'retry-sync.lock')), 'the retry signal retry-sync.lock');
+  } finally { await holder.close(); }
+  const run = await running;
+  const detail = 'status ' + run.status + '; stdout ' + run.stdout.slice(0, 1500) + '; stderr ' + run.stderr.slice(0, 1500);
+  assert.equal(run.status, 0, detail);
+  assert.equal(parse(run.stdout).status, 'synced', detail);
+  assert.equal(w.service.posts.length, postsBefore, 'nothing is resent');
+  assert.deepEqual(w.outbox(), []);
+  assert.ok(!existsSync(lock));
+  diagnoseRetry(t, run, '7C');
+});
+
+test('sync-lock regressions (outbox, issue #26, Windows): an acknowledged outbox file held open gives pending outbox-unlink-failed with a retry trace; after it closes the sync succeeds', { timeout: 120000, skip: WINDOWS_ONLY }, async t => {
+  const { w } = await crashedAtAck(t);
+  const postsBefore = w.service.posts.length;
+  const file = join(w.folder, 'outbox', w.outbox()[0]);
+  const holder = await holdHandle(t, file);
+  let run;
+  try { run = await w.sync(); } finally { await holder.close(); }
+  const out = jsonOf(run);
+  const detail = 'status ' + run.status + '; stdout ' + run.stdout.slice(0, 1500) + '; stderr ' + run.stderr.slice(0, 1500);
+  assert.doesNotMatch(run.stderr, /\n\s+at\s|node:internal|Uncaught/, 'no uncaught exception\n' + detail);
+  assert.equal(run.status, 1, detail);
+  assert.equal(out.status, 'pending', detail);
+  assert.equal(out.reason, 'outbox-unlink-failed', detail);
+  assert.ok(['EBUSY', 'EPERM', 'EACCES'].includes(out.code), 'code: ' + detail);
+  assert.ok(out.outbox_retry?.attempts >= 1, 'outbox_retry.attempts: ' + detail);
+  t.diagnostic('outbox retry trace: ' + JSON.stringify(out.outbox_retry));
+  assert.equal(w.service.posts.length, postsBefore, 'nothing was resent');
+  const later = await w.sync();
+  assert.equal(later.status, 0, later.out.slice(0, 2000));
+  assert.equal(parse(later.stdout).status, 'synced');
+  assert.equal(w.service.posts.length, postsBefore, 'nothing is resent after the handle is closed');
+  assert.deepEqual(w.outbox(), []);
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// AC2, AC8: every crash point of plan 003 section 3.7, plus the fake service's drop mode. Oracle: the next sync reaches synced
+// without waiting, any resend is byte-identical, no revision is duplicated and batch_seq keeps increasing.
+// ------------------------------------------------------------------------------------------------------------------
+for (const point of ['lock', 'journal-entry', 'outbox-written', 'outbox', 'send', 'ack', 'journal-released', 'outbox-removed']) {
+  test('crash window (3.7 ' + point + '): a crash at ' + point + ' is recovered by the next sync without waiting, a resend, or a duplicate revision', { timeout: 120000 }, async t => {
+    const w = await world(t, { mode: 'refuse' });
+    await w.start();
+    w.service.mode = 'ok';
+    writeFileSync(join(w.tree, 'notes.md'), 'written before the crash at ' + point + '\n');
+    const crashed = await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: point } });
+    assert.equal(crashed.status, 75, 'crash at ' + point + ': ' + crashed.out.slice(0, 2000));
+    const started = Date.now();
+    const { run: next, collided } = await nextSync(t, w, 'crash at ' + point);
+    if (collided) return;
+    assert.equal(next.status, 0, 'the sync after a crash at ' + point + ': ' + next.out.slice(0, 2000));
+    assert.equal(parse(next.stdout).status, 'synced', next.out.slice(0, 2000));
+    assert.ok(Date.now() - started < 12000, 'recovery waited ' + (Date.now() - started) + ' ms');
+    diagnoseRetry(t, next, point);
+    assert.ok(w.service.revisions.has('notes.md'), 'the new file arrived');
+    assertNoDuplicates(w);
+    assert.deepEqual(w.outbox(), []);
+    assert.ok(!existsSync(join(w.folder, 'sync.lock')) && !existsSync(join(w.folder, 'journal.lock')), 'no lock is left behind');
+    assert.deepEqual((await w.status()).pending_documents, []);
+  });
+}
+
+for (const point of ['rejected-written', 'rejected-released']) {
+  test('crash window (3.7 ' + point + '): a crash in the content-refusal path is recovered; after the repair the sync reaches synced with no duplicate revision', { timeout: 120000 }, async t => {
+    const w = await world(t, { mode: 'refuse' });
+    await w.start();
+    w.service.mode = 'ok';
+    const bad = Buffer.from('refused revision before ' + point + '\n');
+    writeFileSync(join(w.tree, 'notes.md'), bad);
+    w.service.refuseSha.add(sha(bad));
+    const crashed = await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: point } });
+    assert.equal(crashed.status, 75, 'crash at ' + point + ': ' + crashed.out.slice(0, 2000));
+    writeFileSync(join(w.tree, 'notes.md'), 'repaired after ' + point + '\n');
+    let last;
+    for (let round = 1; round <= 3; round++) {
+      const started = Date.now();
+      const attempt = await nextSync(t, w, 'crash at ' + point + ' round ' + round);
+      if (attempt.collided) return;
+      last = attempt.run;
+      assert.ok(Date.now() - started < 12000, 'round ' + round + ' waited');
+      diagnoseRetry(t, last, point + ' round ' + round);
+      if (last.status === 0) break;
+    }
+    assert.equal(last.status, 0, 'a sync reaches synced after the repair: ' + last.out.slice(0, 2000));
+    assert.equal(parse(last.stdout).status, 'synced');
+    assert.equal(w.service.revisions.get('notes.md').at(-1).content.toString('utf8'), 'repaired after ' + point + '\n');
+    assert.ok(!w.service.revisions.get('notes.md').some(item => item.sha256 === sha(bad)), 'the refused content never became a revision');
+    assertNoDuplicates(w);
+    assert.deepEqual(w.outbox(), []);
+  });
+}
+
+test('crash window (3.7 drop): a committed batch whose response was lost is replayed by key; the next sync reaches synced with no duplicate', { timeout: 120000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'drop';
+  writeFileSync(join(w.tree, 'notes.md'), 'response lost\n');
+  const lost = await w.sync();
+  assert.notEqual(lost.status, 0, 'a dropped response is not synced: ' + lost.out.slice(0, 1500));
+  assert.ok(w.service.byKey.size >= 1, 'the server committed the batch');
+  w.service.mode = 'ok';
+  const next = await w.sync();
+  assert.equal(next.status, 0, next.out.slice(0, 2000));
+  assert.equal(parse(next.stdout).status, 'synced');
+  assert.ok(w.service.posts.length > w.service.byKey.size, 'the batch was sent again and answered by key');
+  assertNoDuplicates(w);
+  assert.deepEqual(w.outbox(), []);
+});
+
+test('crash window (3.7 guard-taken, aside): a recoverer killed inside stale-lock recovery does not block the next sync', { timeout: 240000 }, async t => {
+  const space = previousBootSpace();
+  assert.ok(space, 'this platform has a process space');
+  for (const [name, point] of [['sync.lock', 'guard-taken:sync.lock'], ['sync.lock', 'aside:sync.lock'], ['journal.lock', 'guard-taken:journal.lock'], ['journal.lock', 'aside:journal.lock']]) {
+    const w = await world(t, { mode: 'refuse' });
+    await w.start();
+    w.service.mode = 'ok';
+    writeFileSync(join(w.tree, 'notes.md'), 'recovery crash at ' + point + '\n');
+    plantLock(w, name, { pid: await deadPid(), processSpace: space, createdAt: iso(-DAY), ageMs: DAY });
+    const crashed = await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: point } });
+    assert.equal(crashed.status, 75, point + ': ' + crashed.out.slice(0, 2000));
+    const started = Date.now();
+    const { run: next, collided } = await nextSync(t, w, 'recoverer died at ' + point);
+    if (collided) continue;
+    assert.equal(next.status, 0, 'the sync after a recoverer died at ' + point + ': ' + next.out.slice(0, 2000));
+    assert.equal(parse(next.stdout).status, 'synced', point);
+    assert.ok(Date.now() - started < 12000, point + ': the next sync waited ' + (Date.now() - started) + ' ms');
+    assert.ok(w.service.revisions.has('notes.md'), point);
+    assertNoDuplicates(w);
+    assert.ok(!existsSync(join(w.folder, 'sync.lock')) && !existsSync(join(w.folder, 'journal.lock')), point + ': no lock is left behind');
+  }
+});
+
+test('crash window (3.7 publish): a crash while a lock is being published never leaves an empty lock, and the leftover temporary file of the dead process is swept', { timeout: 240000 }, async t => {
+  for (const name of ['sync.lock', 'journal.lock']) {
+    const w = await world(t, { mode: 'refuse' });
+    await w.start();
+    w.service.mode = 'ok';
+    writeFileSync(join(w.tree, 'notes.md'), 'publish crash for ' + name + '\n');
+    const crashed = await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: 'publish:' + name } });
+    assert.equal(crashed.status, 75, name + ': ' + crashed.out.slice(0, 2000));
+    assert.ok(lockIsValidOrAbsent(w, name), name + ' is absent or a valid record, never empty or partial');
+    const { run: next, collided } = await nextSync(t, w, 'publish crash for ' + name);
+    if (collided) continue;
+    assert.equal(next.status, 0, name + ': ' + next.out.slice(0, 2000));
+    assert.equal(parse(next.stdout).status, 'synced', name);
+    assert.deepEqual(leftovers(w, name + '.tmp-'), [], name + ': the dead process\'s temporary file is swept');
+    assert.ok(w.service.revisions.has('notes.md'));
+    assertNoDuplicates(w);
+  }
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// AC3, AC17: live owners, status, unlock
+// ------------------------------------------------------------------------------------------------------------------
+test('AC3: a live schema-2 owner of sync.lock is judged live: busy lock-held with a lock report, no upload, bytes unchanged', { timeout: 120000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  const pid = await liveOwner(t);
+  const planted = plantSchema2(w, 'sync.lock', pid, { ageMs: DAY });
+  const run = await w.sync();
+  const out = jsonOf(run);
+  assert.notEqual(run.status, 0, run.out.slice(0, 2000));
+  assert.equal(out.status, 'busy', run.out.slice(0, 2000));
+  assert.equal(out.reason, 'lock-held', run.out.slice(0, 2000));
+  assert.equal(out.lock?.verdict, 'live');
+  assert.equal(out.lock?.holder_pid, pid);
+  assert.equal(readFileSync(join(w.folder, 'sync.lock'), 'utf8'), planted);
+  assert.equal(w.service.posts.length, 0);
+});
+
+test('AC17: sync status lists locks; sync unlock refuses a live lock, a wrong token and a missing token, and removes exactly the named unverifiable instance', { timeout: 240000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  const unlock = (...extra) => w.rt(['sync', 'unlock', w.taskPath, ...extra]);
+  // A lock from another machine: unverifiable, listed by status, and removable only by its own token.
+  const foreign = plantLock(w, 'sync.lock', { pid: 4242, processSpace: { platform: process.platform, host: 'some-other-host', booted_at: 1 }, createdAt: iso(-DAY), ageMs: DAY });
+  const token = JSON.parse(foreign).token;
+  const status = await w.status();
+  const listed = status.locks?.find(lock => lock.name === 'sync');
+  assert.ok(listed, 'sync status lists the sync lock: ' + JSON.stringify(status.locks));
+  assert.equal(listed.verdict, 'unverifiable');
+  assert.equal(listed.reason, 'another-machine-or-os');
+  assert.equal(listed.holder_pid, 4242);
+  assert.equal(listed.token, token);
+  assert.ok(Number.isInteger(listed.age_seconds) && listed.age_seconds >= 0);
+  const busy = await w.sync();
+  assert.equal(jsonOf(busy).status, 'busy');
+  assert.equal(jsonOf(busy).reason, 'lock-unverifiable');
+  assert.equal(readFileSync(join(w.folder, 'sync.lock'), 'utf8'), foreign, 'an unverifiable lock is never taken over');
+  const noToken = await unlock('--lock', 'sync');
+  assert.equal(noToken.status, 2, 'usage: ' + noToken.out.slice(0, 600));
+  const wrong = await unlock('--lock', 'sync', '--token', randomUUID());
+  assert.equal(wrong.status, 1, wrong.out.slice(0, 600));
+  assert.equal(readFileSync(join(w.folder, 'sync.lock'), 'utf8'), foreign, 'a wrong token removes nothing');
+  const right = await unlock('--lock', 'sync', '--token', token);
+  assert.equal(right.status, 0, right.out.slice(0, 600));
+  assert.ok(!existsSync(join(w.folder, 'sync.lock')));
+  const synced = await w.sync();
+  assert.equal(synced.status, 0, synced.out.slice(0, 1500));
+  // A live owner: unlock refuses.
+  const pid = await liveOwner(t);
+  const live = plantSchema2(w, 'sync.lock', pid);
+  const refused = await unlock('--lock', 'sync', '--token', JSON.parse(live).token);
+  assert.equal(refused.status, 1, refused.out.slice(0, 600));
+  assert.equal(readFileSync(join(w.folder, 'sync.lock'), 'utf8'), live, 'a live lock is not removed');
+  // After a failed run the status carries the new per-task fields.
+  rmSync(join(w.folder, 'sync.lock'), { force: true });
+  w.service.mode = 'refuse';
+  writeFileSync(join(w.tree, 'status-note.md'), 'x\n');
+  await w.sync();
+  const after = await w.status();
+  assert.ok(after.consecutive_failures >= 1, JSON.stringify(after).slice(0, 600));
+  assert.equal(typeof after.last_attempt_at, 'string');
+  assert.equal(after.last_category, 'service-unreachable');
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// AC10, AC11, AC29: categories, budget, request timeout
+// ------------------------------------------------------------------------------------------------------------------
+test('AC10: refused, 5xx and a recovery report their categories; only genuine failures back off; then synced', { timeout: 240000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  writeFileSync(join(w.tree, 'notes.md'), 'categories\n');
+  const refused = await w.sync();
+  assert.equal(jsonOf(refused).category, 'service-unreachable', refused.out.slice(0, 1500));
+  assert.ok(w.state().backoff_until, 'a refused connection backs off');
+  const failures = (await w.status()).consecutive_failures;
+  w.service.mode = '500';
+  const serverError = await w.sync();
+  assert.equal(jsonOf(serverError).category, 'http-5xx', serverError.out.slice(0, 1500));
+  assert.ok((await w.status()).consecutive_failures > failures, 'a 5xx counts as a failure');
+  w.service.mode = 'ok';
+  const synced = await w.sync();
+  assert.equal(synced.status, 0, synced.out.slice(0, 1500));
+  assert.equal(jsonOf(synced).category, 'synced');
+  assert.equal((await w.status()).last_category, 'synced');
+  // A busy lock is not a failure: the failure count does not move.
+  const before = await w.status();
+  const pid = await liveOwner(t);
+  plantSchema2(w, 'sync.lock', pid);
+  const busy = await w.sync();
+  assert.equal(jsonOf(busy).status, 'busy');
+  const after = await w.status();
+  assert.equal(after.consecutive_failures, before.consecutive_failures, 'busy does not count as a failure');
+});
+
+test('AC11: --deadline-seconds ends a pass as pending/deadline/budget after progress, with no backoff and the exit codes unchanged', { timeout: 240000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  mkdirSync(join(w.tree, 'notes'), { recursive: true });
+  for (const [path, text] of [['notes/a.md', 'a v1\n'], ['notes/b.md', 'b v1\n'], ['notes/a.md', 'a v2\n'], ['notes/c.md', 'c v1\n']]) {
+    writeFileSync(join(w.tree, ...path.split('/')), text);
+    await w.sync();
+  }
+  const before = await w.status();
+  const stateBefore = w.state();
+  w.service.mode = 'ok';
+  w.service.delayMs = 6000;
+  w.service.posts.length = 0;
+  const run = await w.rt(['sync', w.taskPath, '--deadline-seconds', '5']);
+  const out = jsonOf(run);
+  assert.equal(run.status, 1, run.out.slice(0, 2000));
+  assert.equal(out.status, 'pending', run.out.slice(0, 2000));
+  assert.equal(out.reason, 'deadline', run.out.slice(0, 2000));
+  assert.equal(out.category, 'budget', run.out.slice(0, 2000));
+  assert.ok(out.progress?.batches >= 1, 'the pass made progress: ' + JSON.stringify(out.progress));
+  assert.ok(w.service.posts.length >= 1, 'a batch was sent before the deadline');
+  const after = await w.status();
+  assert.ok(after.consecutive_failures <= before.consecutive_failures, 'the budget is not a failure: it does not add one (a batch that was acknowledged may reset the count): ' + before.consecutive_failures + ' -> ' + after.consecutive_failures);
+  const stateAfter = w.state();
+  assert.ok(!stateAfter.backoff_until || stateAfter.backoff_until === stateBefore.backoff_until, 'no new backoff');
+  assert.equal(after.last_category, 'budget');
+  w.service.delayMs = 0;
+  const finished = await w.sync();
+  assert.equal(finished.status, 0, finished.out.slice(0, 2000));
+  assert.deepEqual(w.service.revisions.get('notes/a.md').map(item => item.content.toString('utf8')), ['a v1\n', 'a v2\n']);
+});
+
+test('AC11: sync --all goes by least recent attempt first and lists the tasks it did not reach', { timeout: 240000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  const a = (await w.start('task-a')).taskPath;
+  const b = (await w.start('task-b')).taskPath;
+  w.service.mode = 'ok';
+  w.service.delayMs = 5000;
+  const first = jsonOf(await w.rt(['sync', '--all', '--deadline-seconds', '3']));
+  assert.equal(first.deadline_reached, true, JSON.stringify(first).slice(0, 1500));
+  assert.equal(typeof first.duration_ms, 'number');
+  assert.equal(first.tasks.length, 2);
+  assert.deepEqual([...first.tasks.map(item => item.task)].sort(), [a, b].sort());
+  const [ran, skipped] = first.tasks;
+  assert.notEqual(ran.not_reached, true, 'the first task was processed');
+  assert.equal(skipped.not_reached, true);
+  assert.equal(skipped.status, 'pending');
+  assert.equal(skipped.reason, 'deadline');
+  assert.equal(skipped.category, 'budget');
+  const second = await w.rt(['sync', '--all', '--deadline-seconds', '3']);
+  assert.equal(second.status, 1, 'exit 1 while anything is pending: ' + second.out.slice(0, 600));
+  assert.equal(jsonOf(second).tasks[0].task, skipped.task, 'the task not reached last time goes first');
+  assert.notEqual(jsonOf(second).tasks[0].not_reached, true);
+  w.service.delayMs = 0;
+  const done = await w.rt(['sync', '--all']);
+  assert.equal(done.status, 0, 'exit 0 only when everything is synced: ' + done.out.slice(0, 1000));
+});
+
+test('AC29: an explicit sync cuts a request that never answers at its own request limit (request-timeout), well before the task budget, and backs off', { timeout: 120000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'hang';
+  const config = defaultConfig();
+  const env = { ...process.env, ...w.env };
+  const files = centralTaskFiles(w.p.root, { id: config.project.id, tasksRoot: config.tasks.root, repositorySlug: config.repository.slug, summary: true }, { env });
+  const limits = { connectMs: 2000, requestMs: 1500, totalMs: 40000 };
+  const started = Date.now();
+  const result = await syncTask(files, w.taskPath, { explicit: true, env, limits });
+  const elapsed = Date.now() - started;
+  assert.notEqual(result.status, 'synced', JSON.stringify(result).slice(0, 1500));
+  assert.equal(result.category, 'request-timeout', JSON.stringify(result).slice(0, 1500));
+  assert.ok(w.service.posts.length === 0, 'the hanging request was never answered');
+  assert.ok(elapsed >= limits.requestMs - 100, 'the request was cut at its limit, not earlier: ' + elapsed + ' ms');
+  assert.ok(elapsed < limits.totalMs / 2, 'and long before the ' + limits.totalMs + ' ms task budget: ' + elapsed + ' ms');
+  assert.ok(w.state().backoff_until, 'a request timeout is a genuine failure and backs off');
+});
+
+test('AC29: the default limits of an explicit sync are a 5 s connect and a 60 s request inside a 120 s task budget', () => {
+  const source = readFileSync(new URL('../tools/workflow/audit-sync.mjs', import.meta.url), 'utf8');
+  const explicit = /const EXPLICIT = \{([^}]*)\}/.exec(source);
+  assert.ok(explicit, 'the explicit limits are one literal');
+  assert.match(explicit[1], /connectMs:\s*5000\b/);
+  assert.match(explicit[1], /requestMs:\s*60000\b/);
+  assert.match(explicit[1], /totalMs:\s*120000\b/);
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// AC5, AC22: invalid locks, journal and outbox temporary files
+// ------------------------------------------------------------------------------------------------------------------
+test('AC22: a journal .tmp survives while a live owner holds journal.lock and is removed once the lock is free; an outbox .tmp is removed under sync.lock', { timeout: 240000 }, async t => {
+  const w = await world(t);
+  await w.start();
+  const space = lockProcessSpace();
+  const journalTmp = join(w.folder, 'journal', 'entry-in-progress.tmp');
+  mkdirSync(join(w.folder, 'journal'), { recursive: true });
+  writeFileSync(journalTmp, 'a writer is creating this entry\n');
+  const pid = await liveOwner(t);
+  const planted = plantLock(w, 'journal.lock', { pid, processSpace: space, ageMs: 120000 });
+  writeFileSync(join(w.tree, 'tmp-note.md'), 'written while the journal lock is held\n');
+  const busy = await w.sync();
+  assert.notEqual(jsonOf(busy).status, 'synced', busy.out.slice(0, 1500));
+  assert.ok(existsSync(journalTmp), 'a journal .tmp is never swept while a live owner holds journal.lock');
+  assert.equal(readFileSync(join(w.folder, 'journal.lock'), 'utf8'), planted);
+  rmSync(join(w.folder, 'journal.lock'));
+  const outboxTmp = join(w.folder, 'outbox', '000009.json.tmp-1-abc');
+  writeFileSync(outboxTmp, '{"half":');
+  const synced = await w.sync();
+  assert.equal(synced.status, 0, synced.out.slice(0, 1500));
+  assert.ok(!existsSync(journalTmp), 'the scan removes the journal .tmp once the lock is free');
+  assert.ok(!existsSync(outboxTmp), 'an outbox .tmp is removed under sync.lock');
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// AC15, AC16: revisions across recovered locks, schema 2 record, an old state.json
+// ------------------------------------------------------------------------------------------------------------------
+test('AC15: A to B to A makes three revisions when every round is interrupted by a crash that leaves a lock behind', { timeout: 240000 }, async t => {
+  const w = await world(t);
+  await w.start();
+  const file = join(w.tree, 'notes.md');
+  for (const [index, text] of ['A\n', 'B\n', 'A\n'].entries()) {
+    writeFileSync(file, text);
+    const crashed = await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: index === 1 ? 'ack' : 'send' } });
+    assert.equal(crashed.status, 75, crashed.out.slice(0, 1500));
+    const { run: next, collided } = await nextSync(t, w, 'AC15 round ' + index);
+    if (collided) return;
+    assert.equal(next.status, 0, 'round ' + index + ': ' + next.out.slice(0, 1500));
+  }
+  assert.deepEqual(w.service.revisions.get('notes.md').map(item => item.content.toString('utf8')), ['A\n', 'B\n', 'A\n']);
+  assert.deepEqual(w.acks().filter(ack => ack.path === 'notes.md').map(ack => ack.revision), [1, 2, 3]);
+  assert.equal(w.service.byKey.size, new Set(w.service.posts.map(post => post.idempotency_key)).size, 'a resend never made a second server batch');
+});
+
+test('AC16: a held sync.lock is a schema-2 record that keeps pid and process_space; an old state.json without the new fields still syncs', { timeout: 120000 }, async t => {
+  const w = await world(t, { mode: 'refuse' });
+  await w.start();
+  w.service.mode = 'ok';
+  const crashed = await w.sync({ env: { KORDRUN_TEST_SYNC_EXIT_AFTER: 'lock' } });
+  assert.equal(crashed.status, 75, crashed.out.slice(0, 1500));
+  const record = JSON.parse(readFileSync(join(w.folder, 'sync.lock'), 'utf8'));
+  assert.equal(record.kind, 'kordrun-audit-sync-lock');
+  assert.equal(record.schema_version, 2);
+  assert.ok(Number.isSafeInteger(record.pid) && record.pid > 0);
+  assert.equal(typeof record.token, 'string');
+  assert.ok(Number.isSafeInteger(record.owner_start_ms));
+  assert.equal(record.machine?.platform, process.platform);
+  assert.match(String(record.machine?.host_hash), /^[0-9a-f]{16}$/);
+  assert.ok(sameProcessSpace(record.process_space, lockProcessSpace()), 'process_space is the legacy value: ' + JSON.stringify(record.process_space));
+  const state = w.state();
+  delete state.last_attempt_at;
+  delete state.last_category;
+  writeFileSync(join(w.folder, 'state.json'), JSON.stringify(state));
+  const { run: next, collided } = await nextSync(t, w, 'AC16 after a crash at lock');
+  if (collided) return;
+  assert.equal(next.status, 0, next.out.slice(0, 1500));
+  assert.equal(parse(next.stdout).status, 'synced');
+});
+
+// ------------------------------------------------------------------------------------------------------------------
+// AC28: the runtime-write observer never waits on a held journal.lock for the process table
+// ------------------------------------------------------------------------------------------------------------------
+test('AC28: a runtime write that meets a live schema-2 journal.lock returns with exit 0 and leaves the lock untouched', { timeout: 120000 }, async t => {
+  const w = await world(t);
+  await w.start();
+  const pid = await liveOwner(t);
+  const planted = plantSchema2(w, 'journal.lock', pid);
+  const started = Date.now();
+  const recorded = await w.record();
+  assert.equal(recorded.status, 0, recorded.out.slice(0, 1500));
+  assert.ok(Date.now() - started < 15000, 'the write took ' + (Date.now() - started) + ' ms');
+  assert.equal(readFileSync(join(w.folder, 'journal.lock'), 'utf8'), planted);
 });

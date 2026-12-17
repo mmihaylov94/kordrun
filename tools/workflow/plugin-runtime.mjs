@@ -1083,7 +1083,10 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('override <task-dir> --input <file>   (configured tasks: record one explicit user instruction {pointer, value, evidence_path, quote};');
     console.log('  JSON on stdout; exit 0 recorded, 1 rejected by the loader, 2 invalid input, 3 precondition)');
     console.log('sync <task-dir> | sync --all | sync status | sync verify <task-dir> | summary <task-dir> [--write]   (projects with config version 3');
-    console.log('  audit.storage central: upload the local audit store, show pending items, compare with the service, render the task summary)');
+    console.log('  audit.storage central: upload the local audit store, show pending items and locks, compare with the service, render the task summary;');
+    console.log('  sync <task-dir> and sync --all accept --deadline-seconds N (1-3600, one overall deadline; tasks not reached are listed);');
+    console.log('  sync unlock <task-dir> --lock sync|journal (--token <t>|--identity <id>) removes exactly that lock instance unless its owner is');
+    console.log('  live; exit 0 removed, 1 refused or not found, 2 usage)');
     console.log('<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a repository with a committed kordrun.config.json.');
     console.log('Only verify run executes configured commands: the run lines of committed version 2 configuration, inside that one runtime call');
     console.log('(not checked one by one against Claude permission rules). verify select only renders lines for your permission-checked shell tool.');

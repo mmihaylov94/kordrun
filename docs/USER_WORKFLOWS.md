@@ -208,6 +208,7 @@ kordrun doctor                      # status plus compatibility, retained releas
 kordrun project register <repo>     # also: unregister [path], list [--data-dir D]
 kordrun report docs/tasks/<task-id> # run inside the repository; takes no --data-dir
 kordrun service start               # also: stop, status (Windows and WSL2)
+kordrun sync-launcher status        # scheduled central audit sync monitor (Windows; see AUDIT_BACKEND.md)
 ```
 
 **Update, rollback, recovery, removal.** Before installing a new tarball, check it with the `kordrun` that is
@@ -1021,6 +1022,10 @@ create task files in the checkout. The legacy `start-task` CLI refuses an opted-
 - `runtime report` writes into the store. `runtime summary <task-dir> [--write]` renders the one optional repository file,
   `<tasks.root>/<task-id>.md`; stage no other `<tasks.root>` path and make no audit-only commits.
 - `kordrun status` prints an `audit sync:` line only when a central settings file or a store layout exists.
+- `runtime sync --all --deadline-seconds N` bounds one run; sync results carry a `category`, and `runtime sync unlock`
+  removes a lock whose owner cannot be verified. The scheduled monitor `kordrun sync-launcher`, the service restart
+  drop-in and the recovery steps are in [AUDIT_BACKEND.md](AUDIT_BACKEND.md#safe-manual-recovery); they are
+  fixture-tested only and not deployed.
 - Files over 2 MiB are blocked, not uploaded. There is no search before step 14, and no resume of a task that is not in
   the local store before step 13 (`audit-task-not-local`).
 

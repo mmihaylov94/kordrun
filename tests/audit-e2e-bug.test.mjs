@@ -141,6 +141,32 @@ test('offline resume: with the service down the bug task resumes from the local 
   assert.equal(fetched.text, 'written while the service is down\n');
 });
 
+test('sync resilience (AC15): A to B to A survives a crash at send, ack and journal-released on the real service: three revisions, no duplicate row, request keys unchanged', { skip, timeout: 300000 }, async () => {
+  const count = async sql => (await pg.query(sql)).rows[0].n;
+  const revisionsSql = "SELECT count(*)::int AS n FROM " + pg.schema + ".document_revisions";
+  const requestsSql = "SELECT count(*)::int AS n FROM " + pg.schema + ".requests";
+  const baseline = await bug.rt(['sync', bug.taskPath]);
+  assert.equal(baseline.status, 0, baseline.out.slice(0, 800));
+  const [revisionsBefore, requestsBefore] = [await count(revisionsSql), await count(requestsSql)];
+  const path = 'notes/sync-resilience.md';
+  const crashes = [['A\n', 'send'], ['B\n', 'ack'], ['A\n', 'journal-released']];
+  for (const [text, point] of crashes) {
+    bug.put(path, text);
+    const crashed = await bug.rt(['sync', bug.taskPath], { env: { KORDRUN_TEST_SYNC_EXIT_AFTER: point } });
+    assert.equal(crashed.status, 75, 'crash at ' + point + ': ' + crashed.out.slice(0, 800));
+    const recovered = await bug.rt(['sync', bug.taskPath]);
+    assert.equal(recovered.status, 0, 'recovery after ' + point + ': ' + recovered.out.slice(0, 1200));
+    assert.equal(JSON.parse(recovered.stdout).status, 'synced');
+  }
+  const rows = (await pg.query("SELECT r.revision, encode(r.content, 'escape') AS text FROM " + pg.schema + ".document_revisions r JOIN " + pg.schema + ".documents d ON d.id = r.document_id WHERE d.path = $1 ORDER BY r.revision", [path])).rows;
+  assert.deepEqual(rows.map(row => row.text), ['A\n', 'B\n', 'A\n'], 'three revisions in order, none duplicated by the resends');
+  assert.equal(await count(revisionsSql) - revisionsBefore, 3, 'no other revision row appeared');
+  assert.equal(await count(requestsSql), requestsBefore, 'request keys are unchanged');
+  const verify = await bug.rt(['sync', 'verify', bug.taskPath]);
+  assert.equal(verify.status, 0, verify.out.slice(0, 400));
+  assert.equal(JSON.parse(verify.stdout).status, 'complete');
+});
+
 test('clean repositories: nothing but summaries in either checkout, and no task directory, .kordrun or .dayflow', { skip, timeout: 120000 }, async () => {
   for (const project of [bug, minimal]) {
     const lines = project.gitStatus();

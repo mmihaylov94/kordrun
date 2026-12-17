@@ -512,3 +512,29 @@ test('requestSourceKey: request_id first, then client_request_id, then the full 
   assert.notEqual(hash.requestSourceKey(loose), hash.requestSourceKey({ ...loose, event_id: 'e2' }));
   assert.match(hash.requestSourceKey({}), /^[0-9a-f]{64}$/);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The restart drop-in (task 2026-12-16-sync-resilience, plan revision 003 section 3.8, AC18): exactly the reviewed keys and no
+// machine values.
+
+test('the kordrun-audit.service restart drop-in has exactly the reviewed keys and no machine values', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const dir = join(root, 'service', 'deploy', 'systemd', 'kordrun-audit.service.d');
+  assert.ok(existsSync(dir), 'the drop-in directory exists');
+  assert.deepEqual(readdirSync(dir), ['10-resilience.conf'], 'one drop-in file');
+  const text = readFileSync(join(dir, '10-resilience.conf'), 'utf8');
+  const sections = {};
+  let current = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    const header = /^\[(\w+)\]$/.exec(line);
+    if (header) { current = header[1]; sections[current] = []; continue; }
+    assert.ok(current, 'a key outside a section: ' + line);
+    sections[current].push(line);
+  }
+  assert.deepEqual(sections, { Unit: ['StartLimitIntervalSec=0'], Service: ['Restart=always', 'RestartSec=5s', 'RestartSteps=8', 'RestartMaxDelaySec=5min'] });
+  assert.ok(!/(^|\s)(\/|[A-Za-z]:\\)|~|\$HOME|@|ExecStart|ExecStop|User=|Group=|Environment|WorkingDirectory|After=|Wants=|Requires=|postgres/i.test(text.split('\n').filter(line => !/^\s*[#;]/.test(line)).join('\n')),
+    'no path, user, host, environment or unit ordering appears in the effective lines');
+  assert.ok(!/[A-Za-z0-9._-]+\.(local|lan|internal)\b/.test(text), 'no host name');
+});

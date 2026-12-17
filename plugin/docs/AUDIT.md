@@ -678,4 +678,20 @@ blocked), `runtime summary <task-dir> [--write]`. Writes sync automatically (2 s
 work continues and uploads later. The generated views `status.md` and `agents/execution.md` are captured as they were at
 sync time; records are authoritative. A task missing from this machine's store gives exit 3 `audit-task-not-local`; no
 resolvable sync directory gives exit 3 `audit-sync-unavailable` with nothing written.
+
+Sync results carry `status`, `category` (`synced`, `budget`, `busy`, `journal-busy`, `lock-unverifiable`, `lock-error`,
+`backoff`, `rejected`, `not-configured`, `error`, or the request class `service-unreachable`, `connect-timeout`,
+`request-timeout`, `tls-failed`, `network`, `http-5xx`), `progress`, `duration_ms`, and for busy or pending results a
+top-level `reason`. A busy result always carries a `lock` report; among pending results only `journal-busy` does
+(with `journal_busy: true`). A lock whose owner cannot be verified is `unverifiable`; one whose check was
+skipped (runtime writes never run the process-table lookup) is `unverified`. A recovery that needed a bounded retry on a
+sharing violation records `retry` in the lock report and `outbox_retry` for an acknowledged outbox file, even when it
+succeeded. `runtime sync status` adds `consecutive_failures`, `last_attempt_at`, `last_category` and `locks`.
+`runtime sync <task-dir>` and `runtime sync --all` accept `--deadline-seconds N` (1 to 3600): one overall deadline;
+tasks not reached are listed with `not_reached: true`. `--all` runs the least recently attempted task first, with or
+without the flag. A stuck lock whose
+owner cannot be verified is removed with `runtime sync unlock <task-dir> --lock sync|journal (--token <t> | --identity <id>)`
+(a live owner is refused; a recovery guard whose owner cannot be verified also blocks it). Locks, categories, the
+launcher and the recovery steps are in docs/AUDIT_BACKEND.md. These sync locks are separate from the task write locks
+described above and do not change them.
 <!-- /kordrun:central-audit -->

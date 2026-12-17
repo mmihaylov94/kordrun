@@ -217,7 +217,7 @@ test('the plugin artifact carries the four runtime modules and the v3 schema, im
   try {
     const built = buildPlugin({ output: join(temp, 'artifact') });
     const dest = built.destination;
-    for (const name of ['task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs']) assert.ok(existsSync(join(dest, 'tools', 'workflow', name)), name);
+    for (const name of ['task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs', 'owner-lock.mjs']) assert.ok(existsSync(join(dest, 'tools', 'workflow', name)), name);
     assert.ok(existsSync(join(dest, 'docs', 'workflow-config', 'project-config.v3.schema.json')), 'the v3 schema ships in the artifact');
     const all = walk(dest, () => true).map(path => relative(dest, path).split(sep).join('/'));
     assert.deepEqual(all.filter(name => /(^|\/)(?:service|node_modules)(\/|$)/.test(name)), []);

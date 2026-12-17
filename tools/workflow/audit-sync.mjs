@@ -11,14 +11,15 @@ import {
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
-import { dirname, join, sep } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { resolveAuditCentral, readSecretFile, centralFilePresent, AUDIT_CENTRAL_INVALID } from './audit-central-config.mjs';
 import { isTransientAuditFile, pathOK, requestSourceKey, sha256Raw, sha256Utf8Lf } from './audit-hash.mjs';
 import { safe, taskFiles } from './task-files.mjs';
-import { AUDIT_TREE_MARKER, lockProcessSpace, readTaskRecords, openItems, sameProcessSpace, setTaskWriteObserver } from './task-record.mjs';
+import { AUDIT_TREE_MARKER, readTaskRecords, openItems, setTaskWriteObserver } from './task-record.mjs';
 import { pathKey, openStore } from './audit-store.mjs';
 import { userStoreDir } from './agent-audit.mjs';
+import { acquireOwnerLock, inspectOwnerLock, ownerLockDeps, removeJudgedLock, SHARING_CODES } from './owner-lock.mjs';
 
 export const STORE_KIND = 'kordrun-audit-sync-store';
 export const TREE_KIND = 'kordrun-audit-tree';
@@ -31,13 +32,25 @@ export const SUMMARY_MARKER = '<!-- kordrun-audit-summary:1 -->';
 export const TEST_EXIT_ENV = 'KORDRUN_TEST_SYNC_EXIT_AFTER';
 /** The exit code of the KORDRUN_TEST_SYNC_EXIT_AFTER test hook (simulated crash). */
 export const TEST_EXIT_CODE = 75;
+/** Test-only: a directory where the first sharing-violation retry of a lock or outbox file creates retry-<name> (content: PID). */
+export const TEST_SIGNAL_ENV = 'KORDRUN_TEST_SYNC_SIGNAL_DIR';
+export const SYNC_LOCK_KIND = 'kordrun-audit-sync-lock';
+export const JOURNAL_LOCK_KIND = 'kordrun-audit-journal-lock';
+/** Wait for a recovery in progress and bound of the sharing-violation retries (plan revision 002 section 3.5). */
+const GUARD_WAIT_MS = 5000;
+const LOCK_POLL_MS = 50;
 const MAX_DOCUMENT = 2 * 1024 * 1024;
 const MAX_BATCH_DOCUMENTS = 200, MAX_BATCH_REQUESTS = 5000;
 /** Serialized batch body cap (base64 documents plus request JSON), well under the service's 32 MiB body limit. */
 export const MAX_BATCH_BODY_BYTES = 24 * 1024 * 1024;
 const DOCUMENT_OVERHEAD = 512;
+/** Automatic (hook) sync: 2 s connect, 10 s in total, requests included. */
 const AUTO = { connectMs: 2000, totalMs: 10000 };
-const EXPLICIT = { connectMs: 5000, totalMs: 120000 };
+/**
+ * Explicit sync: 5 s connect and 60 s per request; totalMs is the per-task budget (checked before scanning, building and
+ * sending, never cutting a request in flight) unless --deadline-seconds sets one overall deadline.
+ */
+const EXPLICIT = { connectMs: 5000, requestMs: 60000, totalMs: 120000 };
 const BACKOFF_MINUTES = [1, 2, 4, 8, 15];
 const CLIENT_RUNTIME = 'kordrun-bootstrap-v1';
 const seq6 = value => String(value).padStart(6, '0');
@@ -347,11 +360,83 @@ function readAcks(folder) {
 
 const JOURNAL_KIND = 'kordrun-audit-revision';
 const JOURNAL_NAME = /^(\d{12})-([0-9a-f]{12})-([0-9a-f]{16})-([0-9a-f]{8})\.json$/;
-const JOURNAL_LOCK_WAIT_MS = 5000, JOURNAL_LOCK_STALE_MS = 30000;
+const JOURNAL_LOCK_WAIT_MS = 5000;
 const pathTag = path => sha256Raw(path).slice(0, 12);
 function journalDir(folder) { return join(folder, 'journal'); }
 function setAsideDir(folder) { return join(folder, 'set-aside'); }
 const pause = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+
+// ------------------------------------------------------------------------------------------------------------------
+// Owner locks (owner-lock.mjs) and the test hooks
+
+/** KORDRUN_TEST_SYNC_EXIT_AFTER=<point>: exit with code 75 at that point (simulated crash; plan revision 003 section 3.7). */
+function testExit(point) {
+  if (process.env[TEST_EXIT_ENV] === point) {
+    process.stderr.write(TEST_EXIT_ENV + '=' + point + ': simulated crash\n');
+    process.exit(TEST_EXIT_CODE);
+  }
+}
+/** KORDRUN_TEST_SYNC_SIGNAL_DIR: create <dir>/<name> exclusively with this PID (test support only; failures are ignored). */
+function testSignal(name) {
+  const dir = process.env[TEST_SIGNAL_ENV];
+  if (!dir) return;
+  try { writeFileSync(join(dir, name), String(process.pid), { flag: 'wx' }); } catch { /* already signalled, or no directory */ }
+}
+let lockDepsValue = null;
+const lockDeps = () => (lockDepsValue ??= ownerLockDeps({ testExit, testSignal }));
+/** The lock's label in results and guidance: sync/<task-id>/<lock file>, never a machine path. */
+const lockLabel = (folder, name) => 'sync/' + basename(folder) + '/' + name;
+const LOCK_FILES = { sync: ['sync.lock', SYNC_LOCK_KIND], journal: ['journal.lock', JOURNAL_LOCK_KIND] };
+/** A LockReport as a task result field: { name, ...report }, with `runtime sync unlock` guidance for an unverifiable owner. */
+function lockField(name, report, taskPath) {
+  if (!report) return null;
+  const field = { name, ...report };
+  if ((report.verdict === 'unverifiable' || report.verdict === 'unverified') && typeof report.token === 'string') {
+    field.guidance = report.label + ' is held by ' + (report.holder_pid === null ? 'an unknown process' : 'PID ' + report.holder_pid) +
+      ' on another machine or OS, or cannot be verified (' + report.reason + '); if no Kordrun sync of this task runs anywhere: runtime sync unlock ' +
+      taskPath + ' --lock ' + name + ' --token ' + report.token;
+  } else if ((report.verdict === 'invalid-young' || report.verdict === 'invalid-stale') && typeof report.identity === 'string') {
+    field.guidance = report.guidance + '; to remove it by hand: runtime sync unlock ' + taskPath + ' --lock ' + name + ' --identity ' + report.identity;
+  }
+  return field;
+}
+/** The top-level reason of a busy result from its lock report. */
+function lockReason(report) {
+  switch (report?.verdict) {
+    case 'live': return 'lock-held';
+    case 'unverifiable': return 'lock-unverifiable';
+    case 'unverified': return 'lock-unverified';
+    case 'invalid-young': return 'lock-invalid-young';
+    case 'recovering': return 'lock-recovering';
+    default: return report?.reason === 'in-use' ? 'lock-in-use' : 'lock-error';
+  }
+}
+function lockCategory(reason) {
+  if (reason === 'lock-unverifiable' || reason === 'lock-unverified') return 'lock-unverifiable';
+  if (reason === 'lock-in-use' || reason === 'lock-error') return 'lock-error';
+  return 'busy';
+}
+/**
+ * Unlink a file whose removal is due (an acknowledged outbox batch). A sharing violation (EBUSY, EPERM, EACCES) is retried
+ * for up to GUARD_WAIT_MS; anything else fails at once. -> { ok, code, retry: null | { code, attempts, waited_ms } }
+ */
+function unlinkWithRetry(path, signal) {
+  const begin = performance.now();
+  let retry = null;
+  for (;;) {
+    try { unlinkSync(path); return { ok: true, code: null, retry }; } catch (error) {
+      const code = error?.code ?? 'error';
+      if (code === 'ENOENT') return { ok: true, code: null, retry };
+      if (!SHARING_CODES.has(code)) return { ok: false, code, retry };
+      if (retry === null) { retry = { code, attempts: 0, waited_ms: 0 }; testSignal(signal); } else retry.code = code;
+      const waited = performance.now() - begin;
+      retry.waited_ms = Math.round(waited);
+      if (waited >= GUARD_WAIT_MS) return { ok: false, code, retry };
+      pause(Math.max(1, Math.min(LOCK_POLL_MS, GUARD_WAIT_MS - waited)));
+      retry.attempts += 1;
+    }
+  }
+}
 /** Journal entries in order (name order = journal number, then a random tie-breaker), without reading their contents. */
 function journalEntries(folder) {
   const entries = [];
@@ -408,39 +493,22 @@ function knownRevision(path, sha256, open, acks, refused = null) {
 }
 /**
  * journal.lock (m3): reading the file bytes, the known-revision check, the journal number and the entry write happen under
- * one short exclusive lock per task. Any lock older than 30 s, or one whose owner is proven dead in this process space, is
- * taken over (N2). Throws `journal-busy` after JOURNAL_LOCK_WAIT_MS; the runtime skips the write and the sync scan stops
- * there, reporting journal_busy; the next scan catches up.
+ * one short exclusive owner lock per task (owner-lock.mjs). It is never taken over by age: only a dead owner's lock or an
+ * invalid lock unchanged for 5 s is recovered (bug 2026-12-16). The wait for a live owner is JOURNAL_LOCK_WAIT_MS (plus up to
+ * GUARD_WAIT_MS while a recovery is in progress); an owner that cannot be verified is reported at once. `expensive: false`
+ * (runtime writes, m1) never runs the process-table lookup. Throws `journal-busy` with `lock` (the LockReport); the runtime
+ * skips the write and the sync scan stops there, reporting journal_busy; the next scan catches up.
  */
-function withJournalLock(folder, action) {
-  const lock = join(folder, 'journal.lock');
-  const content = JSON.stringify({ kind: 'kordrun-audit-journal-lock', schema_version: 1, pid: process.pid, process_space: lockProcessSpace(), token: randomUUID(), created_at: now() }) + '\n';
-  const deadline = Date.now() + JOURNAL_LOCK_WAIT_MS;
-  const busy = () => Object.assign(new Error('The audit journal is busy.'), { code: 'journal-busy' });
-  for (let attempt = 0; ; attempt++) {
-    if (attempt > 0 && Date.now() >= deadline) throw busy();
-    try { writeFileSync(lock, content, { flag: 'wx' }); break; } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      let held = null, heldText = null, age = 0;
-      try { heldText = readFileSync(lock, 'utf8'); held = JSON.parse(heldText); } catch { held = null; }
-      try { age = Date.now() - lstatSync(lock).mtimeMs; } catch { continue; }
-      // N2: the lock is held for milliseconds, so any lock older than 30 s is left over (another boot, a reused PID, a crash)
-      // and is taken over whatever its process space; a younger one is taken over when its owner is proven dead here.
-      const stale = age > JOURNAL_LOCK_STALE_MS || Boolean(held && Number.isSafeInteger(held.pid) && sameProcessSpace(held.process_space, lockProcessSpace()) && !processAlive(held.pid));
-      if (stale) {
-        // Remove it only if it is still the lock judged stale (not a fresh lock another process just took over).
-        let current = null;
-        try { current = readFileSync(lock, 'utf8'); } catch { continue; }
-        if (current === heldText) { try { unlinkSync(lock); continue; } catch { /* another process took it over, or it is held open */ } }
-      }
-      pause(Math.min(5 + attempt * 5, 50));
-    }
-  }
-  try { return action(); } finally { try { if (readFileSync(lock, 'utf8') === content) unlinkSync(lock); } catch { /* gone */ } }
+function withJournalLock(folder, action, { expensive = true } = {}) {
+  const got = acquireOwnerLock({ file: join(folder, 'journal.lock'), label: lockLabel(folder, 'journal.lock'), kind: JOURNAL_LOCK_KIND, waitMs: JOURNAL_LOCK_WAIT_MS,
+    guardWaitMs: GUARD_WAIT_MS, pollMs: LOCK_POLL_MS, expensive, deps: lockDeps() });
+  if (!got.held) throw Object.assign(new Error('The audit journal is busy.'), { code: 'journal-busy', lock: got.report });
+  try { return action(); } finally { got.release(); }
 }
 /**
  * Journal the current bytes of one task file (read under the journal lock, m3) unless they are already the latest known
- * revision. Returns the entry ID or null. `context` carries the scan's acks and the refused pairs (N3).
+ * revision. Returns the entry ID or null. `context` carries the scan's acks and the refused pairs (N3). Runtime writes
+ * (source 'runtime') never make the expensive owner lookup.
  */
 function journalRevision(folder, taskDir, path, source, context = null) {
   ensureDir(folder);
@@ -457,8 +525,9 @@ function journalRevision(folder, taskDir, path, source, context = null) {
     const id = String(n + 1).padStart(12, '0') + '-' + pathTag(path) + '-' + sha256.slice(0, 16) + '-' + randomBytes(4).toString('hex');
     atomicWrite(join(journalDir(folder), id + '.json'), JSON.stringify({ kind: JOURNAL_KIND, schema_version: 1, id, path, size: bytes.length, sha256, source,
       journaled_at: now(), content_base64: bytes.toString('base64') }) + '\n');
+    testExit('journal-entry');
     return id;
-  });
+  }, { expensive: source !== 'runtime' });
 }
 /** Bytes of a task file that may be journaled (regular, safe name, not transient, within the document limit), else null. */
 function journalBytes(taskDir, rel) {
@@ -512,14 +581,15 @@ setTaskWriteObserver(journalRecorderWrite);
  * Sync start (and before each new batch), under the sync lock: remove acknowledged entries and leftover temporary files (m4),
  * then journal every file whose bytes differ from its latest journaled or acknowledged revision (records after the others,
  * each record's cited evidence first). `refused` (N3) is the set of refused path and hash pairs that count as known. The scan
- * stops at the first busy journal lock (N2) and returns 'journal-busy'; otherwise null. The next scan catches up.
+ * stops at the first busy journal lock (N2) and returns its LockReport; otherwise null. The next scan catches up. The journal
+ * temporary files are swept only under journal.lock (B1: runtime writers create them while holding only that lock).
  */
 function journalChanges(files, taskPath, { refused = null } = {}) {
   const folder = syncFolder(files, taskPath);
   const acks = readAcks(folder);
   ensureDir(folder);
   ensureDir(journalDir(folder));
-  const busy = error => { if (error?.code === 'journal-busy') return 'journal-busy'; throw error; };
+  const busy = error => { if (error?.code === 'journal-busy') return error.lock ?? { verdict: 'error', reason: 'fs-error', code: 'journal-busy' }; throw error; };
   try {
     withJournalLock(folder, () => {
       openEntries(folder, acks, { cleanup: true });
@@ -654,29 +724,49 @@ function nextSequence(folder, state, acks) {
   for (const seq of acks.batches) next = Math.max(next, seq + 1);
   return next;
 }
-function processAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
-}
-/** sync.lock: exclusive create; a lock whose owner is proven dead in the same process space is taken over once. */
+/**
+ * sync.lock (owner-lock.mjs, wait 0): only a dead owner's lock or an invalid lock unchanged for 5 s is recovered, under a
+ * guard; a live owner, or one that cannot be verified, gives busy with the LockReport. -> { held: true, release, retry } |
+ * { held: false, report }
+ */
 function acquireSyncLock(folder) {
-  const lock = join(folder, 'sync.lock');
-  const content = JSON.stringify({ kind: 'kordrun-audit-sync-lock', schema_version: 1, pid: process.pid, process_space: lockProcessSpace(), token: randomUUID(), created_at: now() }) + '\n';
-  const create = () => { try { writeDurable(lock, content); return true; } catch (error) { if (error.code === 'EEXIST') return false; throw error; } };
-  if (!create()) {
-    let held = null;
-    try { held = JSON.parse(readFileSync(lock, 'utf8')); } catch { held = null; }
-    const space = lockProcessSpace();
-    if (!held || !Number.isSafeInteger(held.pid) || !sameProcessSpace(held.process_space, space) || processAlive(held.pid)) return null;
-    try { unlinkSync(lock); } catch { return null; }
-    if (!create()) return null;
-  }
-  return () => { try { if (readFileSync(lock, 'utf8') === content) unlinkSync(lock); } catch { /* gone */ } };
+  return acquireOwnerLock({ file: join(folder, 'sync.lock'), label: lockLabel(folder, 'sync.lock'), kind: SYNC_LOCK_KIND, waitMs: 0, guardWaitMs: GUARD_WAIT_MS,
+    pollMs: LOCK_POLL_MS, expensive: true, deps: lockDeps() });
 }
-function testExit(point) {
-  if (process.env[TEST_EXIT_ENV] === point) {
-    process.stderr.write(TEST_EXIT_ENV + '=' + point + ': simulated crash\n');
-    process.exit(TEST_EXIT_CODE);
+/** Leftover temporary files of the outbox and of state.json (only sync writes them), removed under sync.lock. */
+function sweepSyncTemporaries(folder) {
+  for (const name of listNames(join(folder, 'outbox'))) if (!/^\d{6}\.json$/.test(name) && /\.tmp/.test(name)) { try { unlinkSync(join(folder, 'outbox', name)); } catch { /* retried next time */ } }
+  for (const name of listNames(folder)) if (/^state\.json\..+\.tmp$/.test(name)) { try { unlinkSync(join(folder, name)); } catch { /* retried next time */ } }
+}
+/** The task result category (plan revision 002 section 3.6) of a finished sync. */
+function resultCategory(status, extra) {
+  switch (status) {
+    case 'synced': return 'synced';
+    case 'pending': return extra.reason === 'deadline' ? 'budget' : extra.reason === 'journal-busy' ? 'journal-busy' : 'error';
+    case 'rejected': return 'rejected';
+    case 'backoff': return 'backoff';
+    case 'not-configured': return 'not-configured';
+    case 'offline': return 'network';
+    default: return 'error';
   }
+}
+/** The category of a failed request: the transport code of httpJson, refined by its underlying cause. */
+function requestCategory(error) {
+  switch (error?.code) {
+    case 'connect-timeout': return 'connect-timeout';
+    case 'timeout': return 'request-timeout';
+    case 'tls-failed': return 'tls-failed';
+    // Refused, or accepted and reset before any response (a relayed loopback port without a listener behaves so).
+    case 'network': return error?.cause === 'ECONNREFUSED' || error?.cause === 'ECONNRESET' ? 'service-unreachable' : 'network';
+    default: return 'error';
+  }
+}
+/** The pending counts of a task (the `pending` shape of a result), or null when they cannot be read. */
+function pendingCounts(files, taskPath, env) {
+  try {
+    const pending = pendingSet(files, taskPath, { env });
+    return { documents: pending.documents.length, revisions: revisionCount(pending), requests: pending.requests.length, outbox: outboxEntries(syncFolder(files, taskPath)).length, blocked: pending.blocked.length };
+  } catch { return null; }
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -725,7 +815,9 @@ export function httpJson(settings, method, path, token, payload, { connectMs, de
     const connect = setTimeout(() => { req.destroy(); finish(Object.assign(new Error('connect timeout'), { code: 'connect-timeout' })); }, Math.min(connectMs, remaining));
     const total = setTimeout(() => { req.destroy(); finish(Object.assign(new Error('timeout'), { code: 'timeout' })); }, remaining);
     req.on('socket', socket => { socket.on(secure ? 'secureConnect' : 'connect', () => clearTimeout(connect)); });
-    req.on('error', error => finish(Object.assign(new Error('network'), { code: /CERT|SSL|TLS/i.test(String(error?.code)) ? 'tls-failed' : 'network' })));
+    // `cause` keeps the transport code (for example ECONNREFUSED) for the result category; `code` stays as before.
+    req.on('error', error => finish(Object.assign(new Error('network'), { code: /CERT|SSL|TLS/i.test(String(error?.code)) ? 'tls-failed' : 'network',
+      cause: typeof error?.code === 'string' ? error.code : null })));
     if (data) req.write(data);
     req.end();
   });
@@ -820,23 +912,49 @@ function summarize(files, taskPath, state, env, status, extra = {}) {
 /**
  * Sync one task. explicit (runtime sync) ignores backoff and clears a rejection; automatic sync is bounded (2 s connect, 10 s
  * total), skips while in backoff or rejected, and never throws. Returns the audit_sync summary.
+ *
+ * Bug 2026-12-16 (plan revisions 002 and 003): sync.lock and journal.lock are owner locks (owner-lock.mjs). The budget (the
+ * per-task totalMs, or `deadlineAt` for one overall deadline) is checked before scanning, before building a batch and before
+ * sending one, and gives `pending` with reason `deadline` and category `budget` without backoff; explicit requests have their
+ * own timeout (requestMs) and are never cut off by the budget. Every result carries `category`, `progress`, `duration_ms`
+ * (explicit: also `pending_before`); every busy and pending result a top-level `reason`, busy also `lock`. state.json gains
+ * last_attempt_at and last_category (additive). `limits` (tests) replaces { connectMs, requestMs, totalMs } fields.
  */
-export async function syncTask(files, taskPath, { explicit = false, env = process.env, limits } = {}) {
-  const bounds = limits ?? (explicit ? EXPLICIT : AUTO);
-  const deadline = Date.now() + bounds.totalMs;
+export async function syncTask(files, taskPath, { explicit = false, env = process.env, limits, deadlineAt = null } = {}) {
+  const bounds = { ...(explicit ? EXPLICIT : AUTO), ...(limits ?? {}) };
+  const startedMs = Date.now(), startedAt = new Date(startedMs).toISOString();
+  const deadline = Number.isFinite(deadlineAt) ? deadlineAt : startedMs + bounds.totalMs;
   const folder = syncFolder(files, taskPath);
   ensureDir(folder);
   ensureDir(join(folder, 'outbox'));
   ensureDir(join(folder, 'rejected'));
-  const release = acquireSyncLock(folder);
-  if (!release) return summarize(files, taskPath, readState(folder), env, 'busy');
+  const lock = acquireSyncLock(folder);
+  if (!lock.held) {
+    const reason = lockReason(lock.report);
+    return summarize(files, taskPath, readState(folder), env, 'busy', { reason, category: lockCategory(reason), lock: lockField('sync', lock.report, taskPath),
+      duration_ms: Date.now() - startedMs });
+  }
+  testExit('lock');
   let state = readState(folder);
-  // N2: after the first busy journal lock this run scans no more and reports journal_busy: true.
-  let journalBusy = false;
-  const scan = options => { if (!journalBusy && journalChanges(files, taskPath, options) === 'journal-busy') journalBusy = true; };
-  const done = (status, extra = {}) => summarize(files, taskPath, state, env, status, { ...extra, ...(journalBusy ? { journal_busy: true } : {}) });
+  const progress = { batches: 0, documents: 0, revisions: 0, requests: 0 };
+  let pendingBefore = null, outboxRetry = null;
+  // N2: after the first busy journal lock this run scans no more and reports journal_busy: true with the journal lock.
+  let journalLock = null;
+  const scan = options => { if (!journalLock) journalLock = journalChanges(files, taskPath, options); };
+  const done = (status, extra = {}) => {
+    const category = extra.category ?? resultCategory(status, extra);
+    state = { ...state, last_attempt_at: startedAt, last_category: category };
+    try { writeState(folder, state); } catch { /* the result stands; the next run writes it */ }
+    const lockInfo = journalLock ? { journal_busy: true, lock: lockField('journal', journalLock, taskPath) }
+      : lock.retry ? { lock: { name: 'sync', label: lockLabel(folder, 'sync.lock'), retry: lock.retry } } : {};
+    return summarize(files, taskPath, state, env, status, { ...extra, category, ...lockInfo, progress, duration_ms: Date.now() - startedMs,
+      ...(pendingBefore ? { pending_before: pendingBefore } : {}), ...(outboxRetry ? { outbox_retry: outboxRetry } : {}) });
+  };
   try {
     const index = ensureTaskIndex(files, taskPath);
+    sweepSyncTemporaries(folder);
+    if (explicit) pendingBefore = pendingCounts(files, taskPath, env);
+    if (Date.now() >= deadline) return done('pending', { reason: 'deadline' });
     const pausedAuto = Boolean(state.rejected) && !explicit;
     if (explicit && state.rejected) { state = { ...state, rejected: null }; writeState(folder, state); }
     // Revisions changed out of band (agents write some files directly) are journaled before any upload or backoff. During a
@@ -851,7 +969,13 @@ export async function syncTask(files, taskPath, { explicit = false, env = proces
       if (Date.now() >= deadline) return done('pending', { reason: 'deadline' });
       const acks = readAcks(folder);
       let entry = outboxEntries(folder)[0] ?? null;
-      if (entry && acks.batches.has(entry.seq)) { try { unlinkSync(entry.path); } catch { /* gone */ } continue; }
+      if (entry && acks.batches.has(entry.seq)) {
+        // An acknowledged batch left by a crash: removed without sending; a sharing violation is retried within GUARD_WAIT_MS.
+        const removed = unlinkWithRetry(entry.path, 'retry-outbox');
+        if (removed.retry) outboxRetry = removed.retry;
+        if (!removed.ok) return done('pending', { reason: 'outbox-unlink-failed', code: removed.code });
+        continue;
+      }
       if (!entry) {
         scan();
         const pending = pendingSet(files, taskPath, { env });
@@ -859,23 +983,25 @@ export async function syncTask(files, taskPath, { explicit = false, env = proces
         const batch = buildBatch(files, taskPath, pending, seq, index);
         if (batch?.setAside) continue;
         if (batch?.transient) return done('pending', { reason: 'journal-read-failed' });
-        if (!batch) return done(journalBusy ? 'pending' : 'synced', journalBusy ? { reason: 'journal-busy' } : {});
+        if (!batch) return done(journalLock ? 'pending' : 'synced', journalLock ? { reason: 'journal-busy' } : {});
         const path = join(folder, 'outbox', seq6(seq) + '.json');
         atomicJson(path, batch);
+        testExit('outbox-written');
         state = { ...state, next_batch_seq: seq + 1 };
         writeState(folder, state);
         testExit('outbox');
         entry = { name: seq6(seq) + '.json', seq, path };
       }
+      if (Date.now() >= deadline) return done('pending', { reason: 'deadline' });
       const stored = readJson(entry.path, 64 * 1024 * 1024);
       let response;
       try {
         response = await httpJson(service, 'POST', '/v1/projects/' + encodeURIComponent(files.project.id) + '/batches', service.token, JSON.stringify(stored.body),
-          { connectMs: bounds.connectMs, deadline });
+          { connectMs: bounds.connectMs, deadline: Number.isFinite(bounds.requestMs) ? Date.now() + bounds.requestMs : deadline });
       } catch (error) {
         state = backoff(state, error?.code ?? 'network');
         writeState(folder, state);
-        return done('offline');
+        return done('offline', { category: requestCategory(error) });
       }
       if (response.status === 200 || response.status === 201) {
         testExit('send');
@@ -889,9 +1015,16 @@ export async function syncTask(files, taskPath, { explicit = false, env = proces
         ];
         appendDurable(join(folder, 'acks.jsonl'), lines.join('\n') + '\n');
         testExit('ack');
-        // The acks are durable: the acknowledged revisions' bytes leave the journal, then the batch file goes.
+        progress.batches += 1;
+        progress.documents += stored.body.documents.length;
+        progress.revisions += [...journaled.values()].filter(id => typeof id === 'string').length;
+        progress.requests += stored.body.requests.length;
+        // The acks are durable: the acknowledged revisions' bytes leave the journal, then the batch file goes (a batch file that
+        // cannot be removed now is removed, without sending, by the next round).
         for (const id of journaled.values()) { if (typeof id === 'string' && JOURNAL_NAME.test(id + '.json')) { try { unlinkSync(join(journalDir(folder), id + '.json')); } catch { /* gone */ } } }
-        try { unlinkSync(entry.path); } catch { /* gone */ }
+        testExit('journal-released');
+        try { unlinkSync(entry.path); } catch { /* gone, or removed by the next round */ }
+        testExit('outbox-removed');
         state = { ...state, last_success_at: at, last_error: null, backoff_until: null, consecutive_failures: 0 };
         writeState(folder, state);
         continue;
@@ -906,11 +1039,13 @@ export async function syncTask(files, taskPath, { explicit = false, env = proces
           return done('rejected');
         }
         atomicJson(join(folder, 'rejected', entry.name), { ...stored, error: { status: response.status, code, at: now() } });
+        testExit('rejected-written');
         // M2: the refused revisions leave the journal with their batch (the rejected file keeps their bytes), so the next
         // explicit sync journals the files' current bytes instead of resending the refused revisions.
         for (const item of Array.isArray(stored.revisions) ? stored.revisions : []) {
           if (typeof item?.id === 'string' && JOURNAL_NAME.test(item.id + '.json')) { try { unlinkSync(join(journalDir(folder), item.id + '.json')); } catch { /* gone */ } }
         }
+        testExit('rejected-released');
         try { unlinkSync(entry.path); } catch { /* gone */ }
         state = { ...state, rejected: { batch_seq: stored.batch_seq, code }, last_error: { code, at: now() } };
         writeState(folder, state);
@@ -918,16 +1053,16 @@ export async function syncTask(files, taskPath, { explicit = false, env = proces
       }
       state = backoff(state, 'http-' + response.status);
       writeState(folder, state);
-      return done('offline');
+      return done('offline', { category: response.status >= 500 ? 'http-5xx' : 'network' });
     }
-    return done('pending');
-  } finally { release(); }
+    return done('pending', { reason: 'round-limit' });
+  } finally { lock.release(); }
 }
 
 /** Best-effort automatic sync: never throws; the result is the `audit_sync` field. */
 export async function autoSync(files, taskPath, options = {}) {
   try { return await syncTask(files, taskPath, { ...options, explicit: false }); } catch (error) {
-    return { status: 'error', error: error?.code === PRECONDITION ? error.precondition : 'sync-failed' };
+    return { status: 'error', error: error?.code === PRECONDITION ? error.precondition : 'sync-failed', category: 'error' };
   }
 }
 
@@ -942,7 +1077,21 @@ function taskStatus(files, taskPath, env) {
   return { task: taskPath, audit_id: taskIndex(files, taskPath)?.audit_id ?? null, pending_documents: pending.documents.map(item => item.path), pending_revisions: revisionCount(pending),
     pending_requests: pending.requests.length,
     outbox_batches: outboxEntries(folder).length, blocked: pending.blocked.map(item => ({ path: item.path, size: item.size, reason: item.reason })), journal_set_aside: setAsideCount(folder),
-    last_success_at: state.last_success_at, last_error: state.last_error?.code ?? null, backoff_until: state.backoff_until, rejected: state.rejected };
+    last_success_at: state.last_success_at, last_error: state.last_error?.code ?? null, backoff_until: state.backoff_until, rejected: state.rejected,
+    consecutive_failures: Number.isSafeInteger(state.consecutive_failures) ? state.consecutive_failures : 0, last_attempt_at: typeof state.last_attempt_at === 'string' ? state.last_attempt_at : null,
+    last_category: typeof state.last_category === 'string' ? state.last_category : null, locks: taskLocks(folder) };
+}
+/**
+ * The task's existing locks, read only with the cheap rules (owner-lock inspectOwnerLock; a holder that needs the process-table
+ * lookup is `unverified`): [{ name, verdict, reason, holder_pid, age_seconds, token, identity }]; empty without locks.
+ */
+function taskLocks(folder) {
+  const locks = [];
+  for (const [name, [file, kind]] of Object.entries(LOCK_FILES)) {
+    const report = inspectOwnerLock({ file: join(folder, file), label: lockLabel(folder, file), kind, deps: lockDeps() });
+    if (report) locks.push({ name, verdict: report.verdict, reason: report.reason, holder_pid: report.holder_pid, age_seconds: report.age_seconds, token: report.token, identity: report.identity });
+  }
+  return locks;
 }
 function projectTasks(files) {
   const tasks = [];
@@ -1169,7 +1318,22 @@ export function writeSummary(files, taskPath) {
 // ------------------------------------------------------------------------------------------------------------------
 // runtime sync / summary commands
 
-const USAGE = 'usage: sync <task-dir> | sync --all | sync status | sync verify <task-dir> | summary <task-dir> [--write]';
+const USAGE = 'usage: sync <task-dir> [--deadline-seconds N] | sync --all [--deadline-seconds N] | sync status | sync verify <task-dir> | ' +
+  'sync unlock <task-dir> --lock sync|journal (--token <t> | --identity <id>) | summary <task-dir> [--write]';
+/** --deadline-seconds N: a whole number of seconds from 1 to 3600; undefined when absent, null when invalid. */
+function deadlineSeconds(value) {
+  if (value === undefined) return undefined;
+  if (!/^[1-9][0-9]{0,3}$/.test(value) || Number(value) > 3600) return null;
+  return Number(value);
+}
+/** `--all` order: least recent last_attempt_at first (never attempted first), then the task path. */
+function attemptOrder(files, tasks) {
+  const last = new Map(tasks.map(taskPath => {
+    const value = readState(syncFolder(files, taskPath)).last_attempt_at;
+    return [taskPath, typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : -Infinity];
+  }));
+  return [...tasks].sort((a, b) => last.get(a) - last.get(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
 /**
  * `runtime sync …` and `runtime summary …` for an opted-in project. `files` is the central task-file object; non-opted
  * projects get the audit-central-not-enabled precondition. Returns { output, exitCode }.
@@ -1177,38 +1341,73 @@ const USAGE = 'usage: sync <task-dir> | sync --all | sync status | sync verify <
 export async function syncMain(command, args, { files, env = process.env, requireTask }) {
   if (!files?.central) return { output: { kind: 'kordrun-precondition', code: 'audit-central-not-enabled', message: 'this project keeps its audit in the repository (config version 3 audit.storage central enables sync)', details: {} }, exitCode: 3 };
   let parsed;
-  try { parsed = parseArgs({ args, allowPositionals: true, options: { all: { type: 'boolean' }, write: { type: 'boolean' } } }); } catch { parsed = null; }
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, options: { all: { type: 'boolean' }, write: { type: 'boolean' }, 'deadline-seconds': { type: 'string' },
+      lock: { type: 'string' }, token: { type: 'string' }, identity: { type: 'string' } } });
+  } catch { parsed = null; }
   const usage = () => ({ output: { kind: 'kordrun-diagnostics', diagnostics: [{ code: 'usage', pointer: '', message: USAGE }] }, exitCode: 2 });
   if (!parsed) return usage();
   const [first, second, ...rest] = parsed.positionals;
+  const values = parsed.values;
   const task = value => { const taskPath = String(value).replaceAll('\\', '/').replace(/\/+$/, ''); requireTask(taskPath); return taskPath; };
+  const deadline = deadlineSeconds(values['deadline-seconds']);
+  if (deadline === null) return usage();
+  const unlockOptions = values.lock !== undefined || values.token !== undefined || values.identity !== undefined;
   if (command === 'summary') {
-    if (!first || second || parsed.values.all) return usage();
+    if (!first || second || values.all || deadline !== undefined || unlockOptions) return usage();
     const taskPath = task(first);
     const rendered = renderSummary(files, taskPath);
-    if (!parsed.values.write) return { output: { kind: 'kordrun-audit-summary', path: rendered.path, written: false, content: rendered.content }, exitCode: 0 };
+    if (!values.write) return { output: { kind: 'kordrun-audit-summary', path: rendered.path, written: false, content: rendered.content }, exitCode: 0 };
     const written = writeSummary(files, taskPath);
     return { output: { kind: 'kordrun-audit-summary', path: written.path, written: written.written }, exitCode: 0, sync: taskPath };
   }
-  if (parsed.values.write) return usage();
-  if (parsed.values.all) {
+  if (values.write) return usage();
+  if (first === 'unlock' && !values.all) {
+    // runtime sync unlock <task-dir> --lock sync|journal (--token <t> | --identity <id>): a guarded removal of exactly that
+    // instance; a live owner is refused. Exit 0 removed, 1 refused or not found, 2 usage.
+    if (!second || rest.length || deadline !== undefined || !Object.hasOwn(LOCK_FILES, values.lock ?? '') || (values.token === undefined) === (values.identity === undefined) ||
+      (values.token ?? values.identity) === '') return usage();
+    const taskPath = task(second);
+    const folder = syncFolder(files, taskPath);
+    const [file, kind] = LOCK_FILES[values.lock];
+    const result = removeJudgedLock({ file: join(folder, file), label: lockLabel(folder, file), kind, guardWaitMs: GUARD_WAIT_MS, pollMs: LOCK_POLL_MS,
+      ...(values.token !== undefined ? { token: values.token } : { identity: values.identity }), deps: lockDeps() });
+    const outcome = result.removed ? 'removed' : result.report === null ? 'not-found' : result.report.verdict === 'live' ? 'refused-live' : 'refused';
+    return { output: { kind: 'kordrun-audit-sync-unlock', task: taskPath, lock: values.lock, removed: result.removed, outcome,
+      report: result.report ? lockField(values.lock, result.report, taskPath) : null }, exitCode: result.removed ? 0 : 1 };
+  }
+  if (unlockOptions) return usage();
+  if (values.all) {
     if (first) return usage();
+    const startedMs = Date.now();
+    const deadlineAt = deadline === undefined ? null : startedMs + deadline * 1000;
     const results = [];
-    for (const taskPath of projectTasks(files).filter(item => existsSync(files.path(item)))) results.push({ task: taskPath, ...(await syncTask(files, taskPath, { explicit: true, env })) });
-    return { output: { kind: 'kordrun-audit-sync', project: files.project.id, tasks: results }, exitCode: results.every(item => item.status === 'synced') ? 0 : 1 };
+    let deadlineReached = false;
+    for (const taskPath of attemptOrder(files, projectTasks(files).filter(item => existsSync(files.path(item))))) {
+      if (deadlineAt !== null && Date.now() >= deadlineAt) {
+        deadlineReached = true;
+        results.push({ task: taskPath, status: 'pending', reason: 'deadline', category: 'budget', not_reached: true });
+        continue;
+      }
+      const result = await syncTask(files, taskPath, { explicit: true, env, deadlineAt });
+      if (result.reason === 'deadline') deadlineReached = true;
+      results.push({ task: taskPath, ...result });
+    }
+    return { output: { kind: 'kordrun-audit-sync', project: files.project.id, tasks: results, deadline_reached: deadlineReached, duration_ms: Date.now() - startedMs },
+      exitCode: results.every(item => item.status === 'synced') ? 0 : 1 };
   }
   if (first === 'status') {
-    if (second) return usage();
+    if (second || deadline !== undefined) return usage();
     return { output: { kind: 'kordrun-audit-sync-status', ...projectStatus(files, { env }) }, exitCode: 0 };
   }
   if (first === 'verify') {
-    if (!second || rest.length) return usage();
+    if (!second || rest.length || deadline !== undefined) return usage();
     const taskPath = task(second);
     const { exitCode, ...result } = await verifyTask(files, taskPath, { env });
     return { output: { kind: 'kordrun-audit-sync-verify', ...result }, exitCode };
   }
   if (!first || second) return usage();
   const taskPath = task(first);
-  const result = await syncTask(files, taskPath, { explicit: true, env });
+  const result = await syncTask(files, taskPath, { explicit: true, env, deadlineAt: deadline === undefined ? null : Date.now() + deadline * 1000 });
   return { output: { kind: 'kordrun-audit-sync', task: taskPath, ...result }, exitCode: result.status === 'synced' ? 0 : 1 };
 }
