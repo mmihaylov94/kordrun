@@ -99,7 +99,8 @@ test('the migration template checksum is the sha256-utf8-lf-v1 of the template f
   assert.equal(out.checksum_algorithm, 'sha256-utf8-lf-v1');
   assert.equal(out.schema, pg.schema);
   assert.equal(out.schema_present, false, 'the harness schema has no migration history yet');
-  assert.equal(out.pending.length, 2);
+  assert.equal(out.pending.length, 3);
+  assert.equal(out.pending[2].version, 3);
   assert.equal(out.pending[1].version, 2);
   assert.equal(out.pending[0].version, 1);
   assert.equal(out.pending[0].checksum, sha256Utf8Lf(readFileSync(TEMPLATE)));
@@ -129,18 +130,18 @@ test('migrate applies the template into the chosen schema only, is idempotent, a
   assertNoSettings('migrate stdout', first.stdout);
   assertNoSettings('migrate stderr', first.stderr);
   const out = json(first.stdout);
-  assert.equal(out.applied_now.length, 2);
+  assert.equal(out.applied_now.length, 3);
   assert.equal(out.applied_now[0].checksum, sha256Utf8Lf(readFileSync(TEMPLATE)));
   const again = pg.migrate();
   assert.equal(again.status, 0);
   assert.deepEqual(json(again.stdout).applied_now, []);
   const rows = (await pg.query('SELECT version, name, checksum, checksum_algorithm FROM ' + pg.schema + '.schema_migrations ORDER BY version')).rows;
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
   assert.equal(rows[0].checksum, sha256Utf8Lf(readFileSync(TEMPLATE)));
   assert.equal(rows[0].checksum_algorithm, 'sha256-utf8-lf-v1');
   const status = json(pg.cli(['migrate', '--status']).stdout);
   assert.deepEqual(status.pending, []);
-  assert.equal(status.applied.length, 2);
+  assert.equal(status.applied.length, 3);
   // Nothing leaked into other schemas: the audit tables exist only in the per-file schema.
   const tables = (await pg.query("SELECT table_schema FROM information_schema.tables WHERE table_name = 'records' AND table_schema NOT IN ('pg_catalog', 'information_schema')")).rows.map(row => row.table_schema);
   assert.deepEqual(tables, [pg.schema]);
@@ -172,7 +173,7 @@ test('upgrading a v1 schema preserves an existing project key as a sync credenti
       SELECT id, repeat('a',16), repeat('b',64), 'existing' FROM ${schema}.projects`);
     const result = pg.cli(['migrate', '--schema', schema]);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(json(result.stdout).applied_now.map(m => m.version), [2]);
+    assert.deepEqual(json(result.stdout).applied_now.map(m => m.version), [2, 3]);
     const rows = (await pg.query(`SELECT key_id, secret_sha256, scope FROM ${schema}.api_credentials`, [], 'app')).rows;
     assert.deepEqual(rows, [{ key_id: 'a'.repeat(16), secret_sha256: 'b'.repeat(64), scope: 'sync' }]);
   } finally { await pg.query('DROP SCHEMA ' + schema + ' CASCADE'); }
@@ -274,7 +275,7 @@ test('the audit tables carry the plan columns: no search column, and separate co
   const columns = async table => (await pg.query('SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2', [pg.schema, table])).rows.map(row => row.column_name);
   const all = [];
   for (const table of ['projects', 'tasks', 'documents', 'document_revisions', 'records', 'dispatches', 'requests']) all.push(...(await columns(table)));
-  assert.ok(!all.includes('search'), 'search is deferred to step 14');
+  assert.ok(!all.includes('search'), 'search lives in the derived search_* tables (migration 0003), never as a column of an evidence table');
   const requests = await columns('requests');
   for (const name of ['configured_model', 'configured_effort', 'requested_model', 'requested_effort', 'observed_model', 'observed_effort', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'ingested_at']) {
     assert.ok(requests.includes(name), 'requests.' + name);

@@ -126,8 +126,15 @@ const METHODS = {
   '/v1/projects/{p}/tasks/{audit_id}/export': 'GET', '/v1/projects/{p}/tasks/{audit_id}/request-keys': 'GET', '/v1/projects/{p}/tasks/{audit_id}/documents/{path}': 'GET',
 };
 
-/** Build the request handler. state: {pool, schema, schemaVersion, logger}. */
-export function createHandler({ pool, schema, schemaVersion, logger }) {
+/** New revision and record IDs of an accepted (not replayed) batch, for the search indexer. */
+function indexKick(body) {
+  if (body?.status !== 'accepted') return null;
+  return { revisions: (body.documents ?? []).filter(item => item.new).map(item => item.revision_id),
+    records: (body.records ?? []).map(item => item.record_id) };
+}
+
+/** Build the request handler. state: {pool, schema, schemaVersion, logger, indexer?}; indexer.kick runs after the response. */
+export function createHandler({ pool, schema, schemaVersion, logger, indexer = null }) {
   const q = quoteIdent(schema);
   return async function handle(req, res) {
     const started = process.hrtime.bigint();
@@ -150,7 +157,7 @@ export function createHandler({ pool, schema, schemaVersion, logger }) {
       if ((auth.scope === 'audit:read') !== (route.template === '/v1/projects/{p}/review/{operation}')) {
         throw new HttpError(403, 'scope-denied', 'Credential scope does not allow this route.');
       }
-      let status = 200, body;
+      let status = 200, body, kick = null;
       switch (route.template) {
         case '/v1/projects/{p}/review/{operation}':
           body = await review(pool, schema, auth, route.operation, url.searchParams); break;
@@ -170,6 +177,7 @@ export function createHandler({ pool, schema, schemaVersion, logger }) {
           const batch = validateBatch(parseJson(raw, 'invalid-batch'));
           ({ status, body } = await ingestBatch(pool, schema, { ...scope, credentialId: auth.credentialId, batch, rawSha256: bodySha256(raw) }));
           log.batch_id = body.batch_id;
+          kick = indexKick(body);
           break;
         }
         case '/v1/projects/{p}/tasks/{audit_id}':
@@ -201,6 +209,9 @@ export function createHandler({ pool, schema, schemaVersion, logger }) {
         default: throw new HttpError(404, 'not-found', 'No such route.');
       }
       send(res, status, body); log.status = status;
+      if (kick && indexer) {
+        try { indexer.kick(kick); } catch { /* indexing never fails a request */ }
+      }
     } catch (error) {
       let status, payload;
       if (error instanceof HttpError) {

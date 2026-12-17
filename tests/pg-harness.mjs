@@ -162,6 +162,14 @@ function opensslCertificate(dir) {
   return { key, cert };
 }
 
+/** The initdb locale: C by default. KORDRUN_TEST_PG_LOCALE selects another (a plain locale name such as en-US or en_US.UTF-8). */
+function clusterLocale() {
+  const value = process.env.KORDRUN_TEST_PG_LOCALE;
+  if (value === undefined || value === '') return 'C';
+  if (!/^[A-Za-z][A-Za-z0-9_.@-]{0,63}$/.test(value)) throw new Error('KORDRUN_TEST_PG_LOCALE is not a plain locale name.');
+  return value;
+}
+
 async function startCluster(bin, { tls }) {
   const base = scrubPgEnv(process.env);
   const dir = mkdtempSync(join(tmpdir(), 'kordrun-pg-'));
@@ -181,7 +189,7 @@ async function startCluster(bin, { tls }) {
   };
   process.once('exit', stop);
   try {
-    tool(bin, 'initdb', ['-D', data, '-U', 'kordrun_super', '--auth=scram-sha-256', '--pwfile=' + files.super, '-E', 'UTF8', '--locale=C'], base, { timeout: 180000 });
+    tool(bin, 'initdb', ['-D', data, '-U', 'kordrun_super', '--auth=scram-sha-256', '--pwfile=' + files.super, '-E', 'UTF8', '--locale=' + clusterLocale()], base, { timeout: 180000 });
     let conf = '\nport = ' + port + "\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nfsync = off\n";
     let certificate = null;
     if (tls) {

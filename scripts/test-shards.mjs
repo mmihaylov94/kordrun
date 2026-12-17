@@ -34,7 +34,7 @@ const RESULT_KIND = 'kordrun-test-shard-result';
 // Real-PostgreSQL files: they need `npm ci --prefix service` and PostgreSQL binaries, which the Windows workflow installs
 // and locates on shards 2-4 only. `check` fails when one of them is assigned to shard 1.
 export const SERVICE_FILES = Object.freeze(new Set(['tests/audit-schema.test.mjs', 'tests/audit-service.test.mjs',
-  'tests/audit-e2e-feature.test.mjs', 'tests/audit-e2e-bug.test.mjs']));
+  'tests/audit-e2e-feature.test.mjs', 'tests/audit-e2e-bug.test.mjs', 'tests/audit-search.test.mjs']));
 
 // [file, weight in seconds]; `estimated` marks a weight that was not measured.
 export const SHARDS = Object.freeze([
@@ -46,7 +46,7 @@ export const SHARDS = Object.freeze([
     ['tests/route-record.test.mjs', 48.8], ['tests/routing-skills.test.mjs', 79.6], ['tests/routing-agents.test.mjs', 155.2],
     ['tests/audit-sync.test.mjs', 476, 'estimated'], ['tests/audit-config.test.mjs', 5, 'estimated'],
     ['tests/audit-invariants.test.mjs', 20, 'estimated'], ['tests/audit-service-unit.test.mjs', 5, 'estimated'], ['tests/audit-review.test.mjs', 3, 'estimated'],
-    ['tests/repair-rounds.test.mjs', 30, 'estimated'], ['tests/review-coverage.test.mjs', 20, 'estimated'],
+    ['tests/audit-search-unit.test.mjs', 10, 'estimated'], ['tests/repair-rounds.test.mjs', 30, 'estimated'], ['tests/review-coverage.test.mjs', 20, 'estimated'],
   ] },
   { id: 2, validate: false, packaging: false, files: [
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],
@@ -58,7 +58,7 @@ export const SHARDS = Object.freeze([
     ['tests/config-specialists.test.mjs', 0.5], ['tests/test-writer-routing.test.mjs', 53.7],
     ['tests/audit-e2e-feature.test.mjs', 420, 'estimated'], ['tests/verify-focused.test.mjs', 60, 'estimated'],
     ['tests/resource-lock-race.test.mjs', 20, 'estimated'], ['tests/owner-lock.test.mjs', 4, 'estimated'],
-    ['tests/verify-diagnostics.test.mjs', 150, 'estimated'],
+    ['tests/verify-diagnostics.test.mjs', 150, 'estimated'], ['tests/audit-search.test.mjs', 240, 'estimated'],
   ] },
   { id: 3, validate: false, packaging: false, files: [
     ['tools/workflow/workflow.test.mjs', 54], ['tests/ci-readiness.test.mjs', 141.8], ['tests/profile-record.test.mjs', 278.1],

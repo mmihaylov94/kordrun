@@ -37,6 +37,28 @@ const commands = {
   sync: ['get_sync_status', 'Last server receipt, sequence gaps and checkpoint. Other machines may have unsynced work.', ['id']],
 };
 
+// CLI-only search (not an MCP tool): its own field table, so the MCP tool list and the fields above stay unchanged.
+const searchFields = {
+  query: { type: 'string', minLength: 1, maxLength: 400, description: 'Search text (at most 200 characters).' },
+  mode: { type: 'string', enum: ['text', 'phrase', 'literal'] },
+  revisions: { type: 'string', enum: ['latest', 'all'] },
+  source: { type: 'string', enum: ['all', 'document', 'record'] },
+  category: { type: 'string', enum: ['decisions', 'findings', 'verification', 'followups', 'outcomes', 'plans', 'prompts', 'progress'] },
+  kind: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,79}$' },
+  follow_up: { type: 'string', pattern: '^F[0-9]{3,6}$' },
+  since: { type: 'string', pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z)?$' },
+  until: { type: 'string', pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z)?$' },
+  id: fields.id, task: fields.task, repo: fields.repo, pr: fields.pr, commit: fields.commit,
+  after: { ...number, minimum: 0, maximum: 999 }, limit: fields.limit,
+};
+const cliOnly = {
+  search: ['search', 'Search redacted, review-visible audit text and record events of this project.',
+    ['query', 'mode', 'revisions', 'source', 'category', 'kind', 'follow_up', 'since', 'until', 'id', 'task', 'repo', 'pr', 'commit', 'limit', 'after']],
+};
+const searchSchema = { type: 'object', additionalProperties: false,
+  properties: Object.fromEntries(cliOnly.search[2].map(k => [k, searchFields[k]])), required: ['query'] };
+const fieldFor = (operation, k) => (operation === 'search' ? searchFields : fields)[k];
+
 export const reviewTools = Object.entries(commands).map(([operation, [name, description, keys]]) => ({
   operation, name, description, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   inputSchema: { type: 'object', additionalProperties: false,
@@ -45,25 +67,27 @@ export const reviewTools = Object.entries(commands).map(([operation, [name, desc
 }));
 
 function valid(operation, args) {
-  const schema = reviewTools.find(tool => tool.operation === operation)?.inputSchema;
+  const schema = operation === 'search' ? searchSchema : reviewTools.find(tool => tool.operation === operation)?.inputSchema;
   if (!schema || !args || typeof args !== 'object' || Array.isArray(args)) return false;
   if (schema.required.some(k => !Object.hasOwn(args, k))) return false;
   for (const [k, value] of Object.entries(args)) {
     if (!Object.hasOwn(schema.properties, k)) return false;
-    const field = fields[k];
+    const field = fieldFor(operation, k);
     if (field.type === 'integer') {
       if (!Number.isInteger(value) || value < field.minimum || value > field.maximum) return false;
-    } else if (typeof value !== 'string' || value.length > (field.maxLength ?? 300) ||
-      (field.pattern && !new RegExp(field.pattern).test(value))) return false;
+    } else if (typeof value !== 'string' || value.length > (field.maxLength ?? 300) || value.length < (field.minLength ?? 0) ||
+      (field.pattern && !new RegExp(field.pattern).test(value)) || (field.enum && !field.enum.includes(value))) return false;
   }
   if (operation === 'find' && (!(args.id || args.task || args.repo || args.commit) || (args.pr && !args.repo))) return false;
   if (operation === 'document' && (!pathOK(args.path) || (args.after && !args.revision))) return false;
+  if (operation === 'search' && ((args.pr && !args.repo) || (args.after ?? 0) + (args.limit ?? 12) > 1000)) return false;
   return true;
 }
 
 const failure = error => ({ ok: false, error, source: 'unavailable', freshness: 'unknown' });
 const networkErrors = ['insecure-service-url', 'connect-timeout', 'timeout', 'response-too-large', 'tls-failed', 'network'];
-const denials = ['credential-revoked', 'unauthenticated', 'project-mismatch', 'scope-denied', 'invalid-request', 'non-text', 'not-found'];
+const denials = ['credential-revoked', 'unauthenticated', 'project-mismatch', 'scope-denied', 'invalid-request', 'non-text', 'not-found',
+  'query-unsearchable', 'search-timeout'];
 
 export function reviewer({ project, client, env = process.env }) {
   if (!project || project.length > 100 || !key.test(project) || (client !== undefined && (!key.test(client) || client.length > 60))) return null;
@@ -88,7 +112,7 @@ export function reviewer({ project, client, env = process.env }) {
         { connectMs: 2500, deadline: Date.now() + 10000, maxBytes: 2 * 1024 * 1024 });
       if (status !== 200) return failure(denials.includes(body?.error) ? body.error : 'http-' + status);
       if (body?.source !== 'server' || body.project !== project || !body.as_of ||
-          (args.id && operation !== 'find' && body.task?.audit_id !== args.id) ||
+          (args.id && operation !== 'find' && operation !== 'search' && body.task?.audit_id !== args.id) ||
           (operation === 'doctor' && body.scope !== 'audit:read')) return failure('invalid-response');
       return { ...body, ok: true };
     } catch (e) {
@@ -102,7 +126,9 @@ const usage = [
   'kordrun mcp serve --project ID [--client NAME]',
   ...reviewTools.map(({ operation, inputSchema: s }) => '  ' + operation + ' ' + Object.keys(s.properties).map(k =>
     s.required.includes(k) ? '--' + k + ' VALUE' : '[--' + k + ' VALUE]').join(' ')),
+  '  search ' + cliOnly.search[2].map(k => (k === 'query' ? '--query VALUE' : '[--' + k.replace('_', '-') + ' VALUE]')).join(' '),
   'Find requires an ID, task, repo or commit. --pr needs --repo. --head compares the live PR SHA.',
+  'Search modes: text (default), phrase, literal. Search is CLI-only; it is not an MCP tool.',
   'Use --snapshot to label the selected response as offline evidence before saving it outside Git.',
 ].join('\n');
 
@@ -111,8 +137,9 @@ export async function reviewCommand([command, operation, ...argv], deps) {
   if (!operation || operation === '--help') { out(usage); return operation ? 0 : 2; }
   const mcp = command === 'mcp';
   const refuse = () => { if (!mcp) out(JSON.stringify(failure('usage'))); return 2; };
-  if (mcp ? operation !== 'serve' : !Object.hasOwn(commands, operation)) return refuse();
-  const keys = ['project', 'client', ...(mcp ? [] : commands[operation][2])];
+  if (mcp ? operation !== 'serve' : !Object.hasOwn(commands, operation) && !Object.hasOwn(cliOnly, operation)) return refuse();
+  const cli = mcp ? [] : (commands[operation] ?? cliOnly[operation])[2].map(k => (k === 'follow_up' ? 'follow-up' : k));
+  const keys = ['project', 'client', ...cli];
   const options = Object.fromEntries(keys.map(k => [k, { type: 'string' }]));
   if (!mcp) Object.assign(options, { json: { type: 'boolean' }, snapshot: { type: 'boolean' } });
   let parsed;
@@ -124,8 +151,10 @@ export async function reviewCommand([command, operation, ...argv], deps) {
     const { serve } = await import('./review-mcp.mjs');
     return serve(call, reviewTools, deps);
   }
+  // Map the CLI spelling before any field lookup.
+  if (Object.hasOwn(args, 'follow-up')) { args.follow_up = args['follow-up']; delete args['follow-up']; }
   for (const k of Object.keys(args)) {
-    if (fields[k].type === 'integer' && /^(0|[1-9]\d*)$/.test(args[k])) args[k] = Number(args[k]);
+    if (fieldFor(operation, k).type === 'integer' && /^(0|[1-9]\d*)$/.test(args[k])) args[k] = Number(args[k]);
   }
   const result = await call(operation, args);
   if (result.ok && snapshot) Object.assign(result, { source: 'offline-snapshot', freshness: 'unknown', operation });
