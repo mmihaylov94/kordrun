@@ -489,9 +489,12 @@ unit, and writes no `state.json`, `sync-latest.json` or `history.jsonl`; see [Sy
 4. Run `runtime sync --all --deadline-seconds <deadline_seconds>` for every configured project, even when the probe
    failed. A project that is not reached or fails does not stop the others. The child is killed after
    `deadline_seconds + request_timeout_seconds + watchdog_grace_seconds` (default 210 + 60 + 60 = 330 s).
-5. Classify every listed task, update the conditions, advance the incident machine and send local notifications: a
-   retained or new incident, reminder or recovery notice first, then, if a lock incident was merged (see
-   [Sync launcher lock](#sync-launcher-lock)), a "lock cleared" notice. Neither is dropped.
+5. Classify every listed task, update the conditions, merge a notified lock incident (see
+   [Sync launcher lock](#sync-launcher-lock)), advance the incident machine and send local notifications, judged on the
+   state after the merge and the advance: first the incident or reminder notice that is still true, or the owed recovery
+   notice when the run is healthy, then, if a lock incident was merged and the incident stays open, a "lock cleared"
+   notice. A retained notice that is no longer true is dropped (see the retry rules under
+   [Incident rules and notifications](#scheduled-sync-and-monitoring)).
 
 **Legacy mode.** If an installed runtime refuses `--deadline-seconds` (a `usage` diagnostic), the launcher runs
 `runtime sync <task>` per task with uploadable pending work, least recently attempted first, against the same deadline,
@@ -535,16 +538,18 @@ did not reach; in legacy mode every task of `sync status` together with the per-
   or blocked data at its last observation. It clears only when the task is observed again, resolved or progressing. A
   task that had nothing at stake is forgotten silently.
 - **`state-corrupt`** (stalled, run level): `state.json` could not be parsed. The run logs it and starts a rebuild. The
-  open incident, its pending notice and the task memory are lost with the file: a problem that persists is notified again
-  only after a new threshold, and one that recovered gets no recovery notice. The same rebuild starts when an older
+  open incident, its pending notice, the owed recovery and the task memory are lost with the file: a problem that persists
+  is notified again only after a new threshold, and one that recovered gets no recovery notice. The same rebuild starts when an older
   `state.json` has no conditions (an upgrade).
 - **Rebuild rule:** until every listed task has been observed `resolved` or `progressing` at least once since the
   rebuild, the incident cannot close, even when the condition set is empty. A task whose progress rests only on the
   first-sighting rule (a success within the last interval at its first sighting, no progress counts) is cleared or held
   as before, but does not count as seen for this rule.
 - Conditions of projects that are no longer in the configuration are dropped with a log event. If that empties the set
-  and no condition was cleared by observation in that run, the incident closes silently; if one was, it closes with the
-  one recovery notice.
+  and no condition was cleared by observation in that run, and the run merged no notified lock incident, the incident
+  closes silently: its pending notice is dropped and a recovery owed for that incident ends. A recovery still owed for an **earlier** incident survives and is sent in
+  that healthy run. If a condition was cleared by observation, or the run merged a notified lock incident (its lock
+  has cleared), the incident closes with the one recovery notice.
 - Display health of a condition: `blocked`, `busy`, `journal-busy`, `backoff`, `budget`, `slow-drain`, `task-missing`,
   `listing-empty`, `not-reached` and `state-corrupt` are `stalled`; every other kind (the failure categories, `service`,
   `rejected`) is `failed`. `waiting` is `neutral`. Ranking: **failed > stalled > neutral > progressing > healthy**. A
@@ -568,11 +573,26 @@ did not reach; in legacy mode every task of `sync status` together with the per-
   observed, so they neither add time nor reset it.
 - A reminder follows every `reminder_hours` (6) while it stays open: it is due when the time since the last reminder (or
   since the incident notice) plus `S` reaches `reminder_hours`, because the notice time is stamped after the toast.
-- It **closes only when the condition set is empty** through observation (and the rebuild rule allows it). Then exactly one
-  recovery notification is sent if the incident notification was sent, otherwise it closes silently. Partial recovery
-  keeps it open.
-- A failed notification is kept as the pending one and retried on later runs; a newly queued notice replaces a
-  retained one. Bodies carry the counts of open condition kinds ("Open conditions: 2 blocked, 1 busy.")
+- It **closes only when the condition set is empty** through observation (and the rebuild rule allows it). Partial
+  recovery keeps it open. An incident whose notice was never delivered closes silently.
+- **Recovery obligation.** Once an attention notice is delivered (the incident notice, a reminder, or a lock incident
+  that a holder run merges), a recovery notice is owed for the incident of the most recent such notice (`state.json`
+  field `recovery_owed`). It is sent only by a holder run that is **healthy after its merge and incident advance**: no
+  open condition, no incomplete rebuild and the incident closed. In any other run it is **held**: not sent and not
+  counted as an attempt. A held recovery never delays an incident or reminder notice: a new outage is notified from its
+  own start, and the recovery that follows names the incident of the latest delivered notice. Runs that did not get the
+  lock (exit 5) and overlap runs never touch it.
+- **Retries.** A notice that fails to send is retried on later runs, but only while it is still true: a retained
+  incident notice only while its incident is open and not yet notified, a retained reminder only while its incident is
+  open and notified, and a recovery only in a healthy run (a failed recovery is retried by the next healthy run). A
+  newly queued incident or due reminder takes the slot; a retained notice that is no longer true is dropped and logged
+  (`notification_superseded:<kind>`). Every send, first or retried, builds its body from the current run's substate
+  and conditions; the incident time and the attempt counters are kept.
+- **Invariant:** no recovery notice is ever delivered in a run that is not healthy, and after a delivered attention
+  notice the first healthy run whose toast succeeds delivers exactly one recovery notice, with no second one before a
+  new attention notice. The exceptions are a configuration close (above), a corrupt `state.json` (above) and a failed
+  write of `state.json`, after which a notice already sent can be sent again (see Limitations).
+- Bodies carry the counts of open condition kinds ("Open conditions: 2 blocked, 1 busy.")
   and never paths. For blocked documents they add the guidance below; for the two manual substates they point to
   [Safe manual recovery](#safe-manual-recovery). The titles are `Kordrun audit sync needs attention`, `Kordrun audit sync
   is still failing` (reminder) and `Kordrun audit sync recovered`.
@@ -621,8 +641,13 @@ problem: `verdict`, `reason`, `code`, `holder_pid`, `age_ms`, `since`, `notified
 there is none; `token` is shown only when it matches `^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$` and is otherwise null, and then
 the guidance points to [Sync launcher lock](#sync-launcher-lock) without an `unlock` command), `conditions` (per open condition: `project`, `task`, `blocked`, `kind`, `since`, `runs`,
 `observed_minutes`), `attention` (`journal-set-aside` counts per project), `rebuild`, `state_unreadable` and per project
-`pending_after`, `blocked` and `journal_set_aside`. Exit 4 while any of an open incident, a pending notification, a
-stale run or an active `launcher_lock` holds.
+`pending_after`, `blocked` and `journal_set_aside`. `notification_pending` (also in `sync-latest.json`) is true while an
+incident or reminder notice waits to be delivered, or while a recovery is owed outside an open incident (held, or
+failing to send); during an open incident the owed recovery alone does not count. `pending_notification` gives `kind`,
+`state` (`retrying`, or `held` for a recovery that the last holder run could not send because sync was not yet
+healthy; `status` judges this from the state that run saved and runs no check of its own),
+`incident_id`, `attempts` and `last_code`; `recovery_owed` names the incident a recovery is owed for. Exit 4 while any of
+an open incident, a pending notification, a stale run or an active `launcher_lock` holds.
 
 **Install and upgrade (after merge; the packaged `kordrun` is not used by the scheduled task).**
 1. At the merged commit, copy the six-file closure into `<app>\` (for example `<launcher dir>\app\<commit>\`), keeping
@@ -681,6 +706,10 @@ stale run or an active `launcher_lock` holds.
   above), nothing notifies; `status` shows `stale`.
 - A holder run deletes every file of the lock ledger, including a claim another run might hold at that moment (the
   next run then notifies again at worst).
+- A lock-ledger file that a holder run fails to delete is merged again by the next holder run, which can then send a
+  second recovery notice (known, not fixed).
+- While a due reminder keeps failing to send it is queued again on every run, so `status` shows `attempts` 1 and a
+  `first_attempt_at` that moves forward; the body is current and delivery is unaffected (known, not fixed).
 - A recovery guard (`launcher.lock.break-*`) left by an owner that cannot be verified also blocks `sync-launcher unlock`
   (outcome `recovering`); it is cleared by hand like the sync lock guards.
 
@@ -742,12 +771,16 @@ section, and is still sent and recorded. The pre-lock threshold has no cap: it i
 Each notice carries guidance for the case (below) and no path.
 
 **The next holder run** merges notified markers into the sync incident (it opens, with the earlier start and the
-marker's notification time) and deletes the ledger. Then the normal machine decides: if no sync condition is open, it
-closes with one `Kordrun audit sync recovered` notice; otherwise it stays open and one `Kordrun sync launcher lock cleared`
-notice says the lock no longer blocks but audit sync still needs attention. A lock incident and a sync incident are one
-incident; the merge never replaces a retained pending notification, and the retained notice is sent first. If the
-notice cannot be shown, the markers are kept and it is retried on the next holder run. Markers that were never notified
-are deleted at once.
+marker's notification time, and a recovery is now owed for it) and deletes the ledger. Then the normal machine decides:
+if no sync condition is open, it closes with one `Kordrun audit sync recovered` notice, also when the same run drops
+the conditions of a project removed from the configuration (a merge is never a silent configuration close); otherwise it
+stays open and one
+`Kordrun sync launcher lock cleared` notice says the lock no longer blocks but audit sync still needs attention, with the
+current conditions. A lock incident and a sync incident are one incident. Because the merge marks the incident notified,
+a retained, undelivered incident notice is no longer true and is dropped; a reminder that is due is still sent, with a
+current body, before the "lock cleared" notice. If the "lock cleared" notice cannot be shown, the markers are kept and
+it is retried on the next holder run. If the recovery notice cannot be shown, the ledger is still deleted: the owed
+recovery is kept in `state.json` and sent by the next healthy run. Markers that were never notified are deleted at once.
 
 **Operator steps per case** (first confirm that no Kordrun sync launcher is running, for example no scheduled-task run is
 active and no manual `run` is open):

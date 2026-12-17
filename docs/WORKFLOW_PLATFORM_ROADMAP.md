@@ -307,6 +307,10 @@ still fixture-tested only, and the launcher is not deployed. See
 [AUDIT_BACKEND.md](AUDIT_BACKEND.md#scheduled-sync-and-monitoring) and
 [Sync launcher lock](AUDIT_BACKEND.md#sync-launcher-lock).
 
+Follow-up F002 corrects the notification retries: a recovery notice that failed to send is no longer sent during a later
+outage; it is owed and held until a healthy holder run sends exactly one. A retried incident or reminder is sent only while
+it is still true, with a current body. This is still fixture-tested only, and the launcher is not deployed.
+
 - [x] Linger and the restart drop-in applied in the maintainer's WSL deployment and checked in place (no restart performed).
 - [ ] Deploy the pinned sync launcher, health check and notifications after merge (not deployed).
 - [ ] `wsl --shutdown`, then the keepalive restarts WSL: API healthy, collector and timers active, no terminal.

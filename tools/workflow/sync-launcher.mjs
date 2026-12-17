@@ -15,9 +15,18 @@
 // - Incident (DC2, B1, M2): it tracks the condition set, accumulates observed time (a gap neither counts nor resets),
 //   opens after incident_after_minutes of observed time (less a jitter slack S = min(interval / 2, 60 s); each run adds at
 //   most a cap that follows the real cadence, decision 003 R1), min_consecutive observed runs and the boot grace, and
-//   closes only when the set is empty (one recovery notice if notified; silently only when the set was emptied by
-//   removing projects from the configuration and nothing was cleared by observation in that run, R3). After a rebuild (upgrade or corrupt state) it cannot close before every listed task was
-//   observed resolved or progressing.
+//   closes only when the set is empty (silently only when the set was emptied by removing projects from the
+//   configuration and nothing was cleared by observation in that run, R3). After a rebuild (upgrade or corrupt state) it
+//   cannot close before every listed task was observed resolved or progressing.
+// - Notification retry (follow-up F002, decision 001): a delivered attention notice (incident, reminder, or a merged
+//   pre-lock incident) creates a recovery obligation (state.recovery_owed) naming that incident. The recovery is sent only
+//   by a holder run whose state after its merge and incident advance is healthy (no condition, no incomplete rebuild,
+//   incident ok); otherwise it is held without counting an attempt, and a failed send is retried by the next healthy run.
+//   A retained incident or reminder is retried only while it is still true, with a body built from the current run;
+//   otherwise it is dropped. A configuration close (never in a run that merged a notified lock incident) ends only the
+//   obligation of the incident it closes. Invariant: no recovery in an unhealthy run, and exactly one recovery after a
+//   delivered attention notice (except a configuration close, a corrupt state.json, and the documented resend after a
+//   failed state.json write).
 // - Before launcher.lock (DC3, M5, M6, m1 to m5; decision 003 R2, R5, K1): a live, recent holder is harmless overlap
 //   (exit 0; its own run log plus log retention that keeps the live holder's log). A stuck holder's condition dates
 //   from the lock's creation; a lock token reaches a notice only when it is a safe code.
@@ -792,10 +801,26 @@ function normalizeConditions(value) {
   return out;
 }
 const LEGACY_PROJECT_FIELDS = ['busy_token', 'busy_since', 'busy_count'];
+const freshObligation = incidentId => ({ incident_id: typeof incidentId === 'string' ? incidentId : null, attempts: 0, first_attempt_at: null, last_code: null });
+/**
+ * F002 RS6: a notification is pending while an attention notice (incident, reminder) waits to be delivered, or while a
+ * recovery is owed outside an open incident (held, or failing to send). During an open incident the obligation alone
+ * does not count.
+ */
+export function notificationPending(state) {
+  const s = isObject(state) ? state : {};
+  return isObject(s.pending_notification) || (isObject(s.recovery_owed) && s.incident?.status !== 'open');
+}
+/** F002 RS2: a recovery may be sent only when the condition set is empty, no rebuild is incomplete and the incident is ok. */
+const recoveryHealthy = (size, closable, incident) => size === 0 && closable && incident.status === 'ok';
 /**
  * A complete launcher state with defaults; tolerant to an absent, older or malformed state.json. The old per-project
- * busy_* fields are accepted and dropped. `schema_version` stays 1; conditions, rebuild and the incident's observed_ms
- * and last_observed_at are additive.
+ * busy_* fields are accepted and dropped. `schema_version` stays 1; conditions, rebuild, the incident's observed_ms
+ * and last_observed_at, last_run_duration_ms and recovery_owed are additive.
+ * F002 RS1: `pending_notification` holds attention notices only (incident, reminder). `recovery_owed =
+ * { incident_id, attempts, first_attempt_at, last_code }` is the recovery obligation. Compatibility with a state written
+ * before it: a pending `recovery` becomes the obligation with its counters, and an open, notified incident implies an
+ * obligation for itself (it is the most recent notified incident, so it wins over an older pending recovery).
  */
 export function normalizeState(value) {
   const raw = isObject(value) ? value : {};
@@ -806,13 +831,20 @@ export function normalizeState(value) {
     if (Number.isSafeInteger(raw.incident.consecutive_non_healthy) && raw.incident.consecutive_non_healthy >= 0) incident.consecutive_non_healthy = raw.incident.consecutive_non_healthy;
     if (Number.isFinite(raw.incident.observed_ms) && raw.incident.observed_ms >= 0) incident.observed_ms = raw.incident.observed_ms;
   }
+  const counters = item => ({ attempts: Number.isSafeInteger(item?.attempts) && item.attempts >= 0 ? item.attempts : 0,
+    first_attempt_at: typeof item?.first_attempt_at === 'string' ? item.first_attempt_at : null, last_code: typeof item?.last_code === 'string' ? item.last_code : null });
   let pending = null;
   const p = raw.pending_notification;
-  if (isObject(p) && ['incident', 'reminder', 'recovery'].includes(p.kind)) {
+  if (isObject(p) && ['incident', 'reminder'].includes(p.kind)) {
     pending = { kind: p.kind, incident_id: typeof p.incident_id === 'string' ? p.incident_id : null, substate: typeof p.substate === 'string' ? p.substate : null,
-      summary: normalizeSummary(p.summary), attempts: Number.isSafeInteger(p.attempts) && p.attempts >= 0 ? p.attempts : 0,
-      first_attempt_at: typeof p.first_attempt_at === 'string' ? p.first_attempt_at : null, last_code: typeof p.last_code === 'string' ? p.last_code : null };
+      summary: normalizeSummary(p.summary), ...counters(p) };
   }
+  let owed = null;
+  const o = raw.recovery_owed;
+  if (isObject(o)) owed = { incident_id: typeof o.incident_id === 'string' ? o.incident_id : null, ...counters(o) };
+  else if (isObject(p) && p.kind === 'recovery') owed = { incident_id: typeof p.incident_id === 'string' ? p.incident_id : null, ...counters(p) };
+  const openId = incident.incident_id ?? incident.since;
+  if (incident.status === 'open' && incident.notified_at && (!owed || owed.incident_id !== openId)) owed = freshObligation(openId);
   const projects = {};
   if (isObject(raw.projects)) {
     for (const [name, project] of Object.entries(raw.projects)) {
@@ -829,7 +861,7 @@ export function normalizeState(value) {
     last_run_at: typeof raw.last_run_at === 'string' ? raw.last_run_at : null,
     last_healthy_at: typeof raw.last_healthy_at === 'string' ? raw.last_healthy_at : null,
     last_run_duration_ms: Number.isFinite(raw.last_run_duration_ms) && raw.last_run_duration_ms >= 0 ? raw.last_run_duration_ms : null,
-    incident, pending_notification: pending, service: normalizeService(raw.service),
+    incident, pending_notification: pending, recovery_owed: owed, service: normalizeService(raw.service),
     conditions: normalizeConditions(raw.conditions), rebuild,
     projects,
   };
@@ -870,10 +902,20 @@ export function notificationText(pending) {
  * The incident accumulates `observed_ms += min(time since the previous observed run, cap)` with the cadence-aware cap of
  * observationCapMs (M2 and decision 003 R1: a gap neither counts beyond the cap nor resets) and opens when
  * observed_ms + S ≥ incident_after_minutes (S = slackMs), at least min_consecutive observed runs and the boot grace has
- * passed; a reminder is due when now − (last_reminder_at ?? notified_at) + S ≥ reminder_hours. It closes only when the set is empty: one recovery notice if it was notified.
+ * passed; a reminder is due when now − (last_reminder_at ?? notified_at) + S ≥ reminder_hours. It closes only when the set
+ * is empty.
+ * Retry semantics (F002 decision 001), judged on the state after this run's advance (and the holder's merge before it):
+ * - RS3: a newly queued incident or due reminder takes the pending slot. A retained incident is sent only while its
+ *   incident is open and not notified, a retained reminder only while its incident is open and notified; any other
+ *   retained notice is dropped (event notification_superseded). Every body is built from this run's substate and summary;
+ *   incident_id and the attempt counters are kept.
+ * - RS2: the recovery obligation (state.recovery_owed) is sent only when the set is empty, the state is closable and the
+ *   incident is ok; otherwise it is held (not sent, no attempt counted). It names the owed incident.
+ * - RS4: a configuration close drops the pending attention notice and ends an obligation naming the closed incident; an
+ *   obligation for an earlier incident survives.
  * `thresholds` = incident_after_minutes, reminder_hours, interval_minutes, min_consecutive, boot_grace_minutes;
- * `uptimeMs` null means unknown (no grace applied). A newly queued notification replaces any retained pending one.
- * Returns `{ state, notifications: [{ kind, incident_id, title, body }], events }`.
+ * `uptimeMs` null means unknown (no grace applied).
+ * Returns `{ state, notifications: [{ kind, incident_id, title, body }], events }` with at most one notification.
  */
 export function advanceIncident(state, run, nowMs, thresholds = {}, uptimeMs = null) {
   const t = { ...Object.fromEntries(INCIDENT_KEYS.map(key => [key, DEFAULTS[key]])) };
@@ -894,12 +936,14 @@ export function advanceIncident(state, run, nowMs, thresholds = {}, uptimeMs = n
   else { size = incident.status === 'ok' ? 0 : 1; observed = false; }
   const closable = run?.closable !== false;
   const slack = slackMs(t.interval_minutes * MIN);
+  let owed = s.recovery_owed;
   if (size === 0 && closable) {
-    if (incident.status === 'open') {
-      if (run?.config_closed) { pending = null; events.push('incident_closed_config'); }
-      else if (incident.notified_at) queued = { kind: 'recovery', incident_id: incident.incident_id, substate: null, summary: null };
-      else { pending = null; events.push('incident_closed_unnotified'); }
-    } else if (incident.status === 'degraded' && run?.config_closed) events.push('incident_closed_config');
+    if (run?.config_closed && incident.status !== 'ok') {
+      // RS4: silent; only an obligation naming the incident closed here ends.
+      pending = null;
+      events.push('incident_closed_config');
+      if (owed && incident.status === 'open' && owed.incident_id === (incident.incident_id ?? incident.since)) { owed = null; events.push('recovery_obligation_ended_config'); }
+    } else if (incident.status === 'open' && !incident.notified_at) { pending = null; events.push('incident_closed_unnotified'); }
     incident = freshIncident();
     s.last_healthy_at = at;
   } else if (size > 0) {
@@ -924,28 +968,50 @@ export function advanceIncident(state, run, nowMs, thresholds = {}, uptimeMs = n
   }
   // size 0 while a rebuilt state is incomplete: nothing changes (carried).
   if (queued) pending = { ...queued, attempts: 0, first_attempt_at: null, last_code: null };
+  else if (pending) {
+    // RS3: a retained attention notice is sent only while it is still true, with a body from this run.
+    const sameIncident = pending.incident_id === null || pending.incident_id === incident.incident_id;
+    const valid = incident.status === 'open' && sameIncident && (pending.kind === 'incident' ? !incident.notified_at : Boolean(incident.notified_at));
+    if (!valid) { events.push('notification_superseded:' + pending.kind); pending = null; }
+    else pending = { ...pending, substate, summary };
+  }
   s.incident = incident;
   s.pending_notification = pending;
+  s.recovery_owed = owed;
   s.last_run_at = at;
-  const notifications = pending ? [{ kind: pending.kind, incident_id: pending.incident_id, ...notificationText(pending) }] : [];
+  let notifications = [];
+  if (pending) notifications = [{ kind: pending.kind, incident_id: pending.incident_id, ...notificationText(pending) }];
+  else if (owed && recoveryHealthy(size, closable, incident)) {
+    notifications = [{ kind: 'recovery', incident_id: owed.incident_id, ...notificationText({ kind: 'recovery', incident_id: owed.incident_id }) }];
+  } else if (owed && incident.status !== 'open') events.push('recovery_held'); // F002 N5: held only outside an open incident (RS6)
   return { state: s, notifications, events };
 }
 
 /**
- * Record a notification attempt (pure). Success: `incident` sets notified_at, `reminder` sets last_reminder_at,
- * `recovery` only clears; the matching pending notification is cleared. Failure: the pending one is kept with
- * attempts + 1, first_attempt_at and last_code, and is retried on later runs.
+ * Record a notification attempt (pure). Success: `incident` sets notified_at, `reminder` sets last_reminder_at, and
+ * both make the recovery obligation name this incident (F002 RS1); `recovery` ends the obligation; the matching pending
+ * notice is cleared. Failure: the pending notice (or the obligation, for a recovery) keeps attempts + 1,
+ * first_attempt_at and last_code, and is retried on later runs while it is still true.
  */
 export function recordNotification(state, kind, { ok = false, code = null } = {}, nowMs) {
   const s = normalizeState(state);
   const at = iso(nowMs);
   const pending = s.pending_notification;
+  const failed = item => ({ ...item, attempts: item.attempts + 1, first_attempt_at: item.first_attempt_at ?? at, last_code: safeCode(code) ?? 'failed' });
+  if (kind === 'recovery') {
+    if (s.recovery_owed) s.recovery_owed = ok ? null : failed(s.recovery_owed);
+    return s;
+  }
   if (ok) {
-    if (kind === 'incident' && s.incident.status === 'open') s.incident.notified_at = at;
-    if (kind === 'reminder' && s.incident.status === 'open') s.incident.last_reminder_at = at;
+    if ((kind === 'incident' || kind === 'reminder') && s.incident.status === 'open') {
+      if (kind === 'incident') s.incident.notified_at = at;
+      else s.incident.last_reminder_at = at;
+      const id = s.incident.incident_id ?? s.incident.since;
+      if (s.recovery_owed?.incident_id !== id) s.recovery_owed = freshObligation(id);
+    }
     if (pending?.kind === kind) s.pending_notification = null;
   } else if (pending?.kind === kind) {
-    s.pending_notification = { ...pending, attempts: pending.attempts + 1, first_attempt_at: pending.first_attempt_at ?? at, last_code: safeCode(code) ?? 'failed' };
+    s.pending_notification = failed(pending);
   }
   return s;
 }
@@ -953,7 +1019,9 @@ export function recordNotification(state, kind, { ok = false, code = null } = {}
 /**
  * B1: merge notified pre-lock markers `[{ key, since, notified_at, last_reminder_at }]` into the sync incident (pure). The
  * incident becomes (or stays) open with `since` = the earlier of the two, `notified_at` = the marker's time unless it
- * was already notified, and the latest reminder time. Never touches `pending_notification`. Idempotent.
+ * was already notified, and the latest reminder time. The recovery obligation then names this incident (F002 RS1); a
+ * retained incident notice becomes stale and is dropped by advanceIncident (RS5). Never touches `pending_notification`.
+ * Idempotent.
  * Returns `{ state, merged }`.
  */
 export function mergePrelockIncident(state, markers) {
@@ -976,6 +1044,7 @@ export function mergePrelockIncident(state, markers) {
   }
   if (Number.isFinite(reminded) && (!incident.last_reminder_at || reminded > parseTime(incident.last_reminder_at))) incident.last_reminder_at = iso(reminded);
   s.incident = incident;
+  if (s.recovery_owed?.incident_id !== incident.incident_id) s.recovery_owed = freshObligation(incident.incident_id);
   return { state: s, merged: true };
 }
 
@@ -1366,16 +1435,22 @@ export function readLauncherStatus({ root, config, nowMs }) {
   const lastRun = parseTime(s.last_run_at);
   const interval = config?.interval_minutes ?? DEFAULTS.interval_minutes;
   const stale = !Number.isFinite(lastRun) || nowMs - lastRun > 3 * interval * MIN;
-  const notificationPending = s.pending_notification !== null;
+  const isPending = notificationPending(s);
   const prelock = prelockStatus(root);
-  const exitCode = s.incident.status === 'open' || notificationPending || stale || prelock !== null ? 4 : 0;
+  const exitCode = s.incident.status === 'open' || isPending || stale || prelock !== null ? 4 : 0;
+  const owed = s.recovery_owed && s.incident.status !== 'open' ? s.recovery_owed : null;
+  // A held recovery: the last holder run left conditions, an incomplete rebuild or a non-ok incident; otherwise it is failing to send.
+  const held = owed !== null && (Object.keys(s.conditions).length > 0 || s.rebuild !== null || s.incident.status !== 'ok');
   const latestProjects = Array.isArray(latest?.projects) ? latest.projects : [];
   const status = {
     kind: STATUS_KIND, schema_version: 1, configured: true,
     health: prelock ? prelock.health : (isObject(latest) && typeof latest.health === 'string' ? latest.health : null),
     run_id: isObject(latest) && typeof latest.run_id === 'string' ? latest.run_id : null,
-    last_run_at: s.last_run_at, last_healthy_at: s.last_healthy_at, stale, notification_pending: notificationPending,
-    pending_notification: s.pending_notification ? { kind: s.pending_notification.kind, attempts: s.pending_notification.attempts, last_code: s.pending_notification.last_code } : null,
+    last_run_at: s.last_run_at, last_healthy_at: s.last_healthy_at, stale, notification_pending: isPending,
+    pending_notification: s.pending_notification
+      ? { kind: s.pending_notification.kind, state: 'retrying', incident_id: s.pending_notification.incident_id, attempts: s.pending_notification.attempts, last_code: s.pending_notification.last_code }
+      : owed ? { kind: 'recovery', state: held ? 'held' : 'retrying', incident_id: owed.incident_id, attempts: owed.attempts, last_code: owed.last_code } : null,
+    recovery_owed: s.recovery_owed ? { incident_id: s.recovery_owed.incident_id, attempts: s.recovery_owed.attempts, last_code: s.recovery_owed.last_code } : null,
     incident: { status: s.incident.status, since: s.incident.since, incident_id: s.incident.incident_id, notified_at: s.incident.notified_at,
       observed_minutes: Math.floor(s.incident.observed_ms / MIN), observed_runs: s.incident.consecutive_non_healthy },
     launcher_lock: prelock ? prelock.lock : null,
@@ -1741,10 +1816,12 @@ async function runHolder({ d, config, root, logDir, logName, log, runId, started
   const summary = conditionSummary(state.conditions);
   const size = Object.keys(state.conditions).length;
   const advanced = advanceIncident(state, { health: runHealth, substate: diagnosis.substate, conditions: size, observed: updated.observed.size > 0,
-    closable: updated.closable, config_closed: updated.dropped > 0 && updated.cleared === 0, summary }, nowMs, config, uptime);
+    // F002 M1: a run that merged a notified lock incident observed its resolution, so it is never a silent configuration close.
+    closable: updated.closable, config_closed: updated.dropped > 0 && updated.cleared === 0 && !merge.merged, summary }, nowMs, config, uptime);
   state = advanced.state;
   for (const event of advanced.events) log(event, {});
-  // A retained or new notice first, then the merge notice; neither is dropped.
+  // The attention notice that is still true (or a recovery owed in a healthy state) first, then the merge notice. A
+  // recovery and "lock cleared" never meet: one needs an ok incident, the other an open one (F002 RS2, RS5).
   const outgoing = [...advanced.notifications];
   const lockCleared = merge.merged && state.incident.status === 'open';
   if (lockCleared) outgoing.push({ kind: 'lock-cleared', incident_id: state.incident.incident_id, ...notificationText({ kind: 'lock-cleared', incident_id: state.incident.incident_id, substate: diagnosis.substate, summary }) });
@@ -1768,7 +1845,7 @@ async function runHolder({ d, config, root, logDir, logName, log, runId, started
     projects,
     conditions: { count: size, kinds: summary },
     incident: { status: state.incident.status, since: state.incident.since, incident_id: state.incident.incident_id },
-    notifications, notification_pending: state.pending_notification !== null, stale: false, maintenance: maintenance.active,
+    notifications, notification_pending: notificationPending(state), stale: false, maintenance: maintenance.active,
   };
   state.last_run_duration_ms = durationMs; // R1: the next run's observation cap
   writeJsonAtomic(join(root, 'state.json'), state);

@@ -1782,3 +1782,291 @@ test('K1 (regression 10) harmless overlap applies log retention: 16 overlap runs
   for (const name of ['state.json', 'sync-latest.json', 'history.jsonl']) assert.ok(!existsSync(join(rg.root, name)), name + ' is written by the lock holder only');
   assert.deepEqual(alertFiles(rg), [], 'overlap leaves no ledger entry');
 });
+
+// =====================================================================================================================
+// Follow-up F002 (decision 001, retry semantics): a notice that fails to send is retried only while it is still true.
+// RS1 recovery obligation, RS2 recovery only from a healthy holder run, RS3 attention notices never stale, RS4 configuration
+// close, RS5 merge, RS6 reporting. The tests assert delivered notices (minute, kind, title, body) and notification_pending.
+// =====================================================================================================================
+
+const stampOf = ms => iso(ms).replace(/\.\d{3}Z$/, 'Z');
+const stampAt = minute => stampOf(T0 + minute * MIN);
+/** A scene rig whose notifier records delivered and failed sends with the minute: `failIf(minute, kind, message)` makes a send fail. `lock` uses the real owner lock. */
+function retryRig(t, { lock = false, failIf = () => false, tasksAt, probeAt = () => true, ...options }) {
+  const delivered = [], failed = [];
+  let rg;
+  const notify = message => {
+    const entry = { min: Math.round((rg.clock.now - T0) / MIN), kind: kindOf(message.title), title: message.title, body: message.body };
+    if (failIf(entry.min, entry.kind, message)) { failed.push(entry); return { ok: false, code: 'toast-failed' }; }
+    delivered.push(entry);
+    return { ok: true, code: null };
+  };
+  rg = (lock ? sceneLock : sceneRig)(t, { tasksAt, probeAt, notify, ...options });
+  rg.delivered = delivered;
+  rg.failed = failed;
+  return rg;
+}
+/** Runs at each absolute minute (`hook(minute)` first; `configAt(minute)` may swap the configuration); records exit, latest and the toasts delivered by each run. */
+async function walk(rg, minutes, { hook = null, configAt = null } = {}) {
+  const steps = [];
+  for (const min of minutes) {
+    hook?.(min);
+    const before = rg.delivered.length;
+    const delta = T0 + min * MIN - rg.clock.now;
+    rg.clock.now += delta; rg.clock.mono += delta;
+    const result = await runLauncher({ config: configAt?.(min) ?? rg.config, deps: rg.deps });
+    steps.push({ min, exit: result.exitCode, latest: result.latest, delivered: rg.delivered.slice(before) });
+  }
+  return steps;
+}
+const deliveredOf = rg => rg.delivered.map(item => [item.min, item.kind]);
+const failedOf = rg => rg.failed.map(item => [item.min, item.kind]);
+const pendingOf = (steps, from, to) => steps.filter(step => step.min >= from && step.min <= to).map(step => step.latest?.notification_pending);
+const removeLock = rg => rmSync(join(rg.root, 'launcher.lock'), { force: true });
+const healthyAt = (...ranges) => min => ranges.some(([from, to = Infinity]) => min >= from && min < to);
+
+test('F002 S1 (scenario 1, sequence 1): a failed recovery is not sent during the next outage; the new incident is notified from its own start and one recovery names it', async t => {
+  const up = healthyAt([35, 40], [100]);
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, up(min) ? 'synced' : 'unreachable')], probeAt: up, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  const steps = await walk(rg, at(0, 110));
+  assert.deepEqual(failedOf(rg), [[35, 'recovery']], 'the recovery at minute 35 failed');
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [70, 'incident'], [100, 'recovery']], 'delivered: ' + JSON.stringify(deliveredOf(rg)) + ' (nothing from 40 to 65, no "healthy again" while unhealthy)');
+  assert.ok(rg.delivered[1].body.includes(stampAt(40)), 'the second incident starts at minute 40');
+  assert.ok(rg.delivered[2].body.includes(stampAt(40)), 'the recovery names the incident since minute 40: ' + rg.delivered[2].body);
+  assert.ok(pendingOf(steps, 35, 65).every(value => value === true), 'a recovery owed outside an open incident is reported pending: ' + pendingOf(steps, 35, 65));
+  assert.ok(pendingOf(steps, 70, 95).every(value => value === false), 'during an open, notified incident the obligation alone does not count: ' + pendingOf(steps, 70, 95));
+  assert.equal(steps.find(step => step.min === 110).latest.notification_pending, false);
+});
+
+test('F002 S2 (scenario 2, sequence 2): the launcher-lock incident, a failed recovery at the holder run, then a sync failure: no recovery during the failure, one at the genuine recovery', async t => {
+  const healthy = healthyAt([0, 45], [100]);
+  const rg = retryRig(t, { lock: true, tasksAt: (project, min) => [tk(B1, healthy(min) ? 'synced' : 'unreachable')], probeAt: healthy, failIf: (min, kind) => min === 40 && kind === 'recovery' });
+  foreignLockText(rg);
+  const steps = await walk(rg, at(0, 110), { hook: min => { if (min === 40) removeLock(rg); } });
+  assert.deepEqual(steps.filter(step => step.min < 40).map(step => step.exit), steps.filter(step => step.min < 40).map(() => 5), 'blocked until the lock is removed');
+  assert.deepEqual(failedOf(rg), [[40, 'recovery']]);
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [75, 'incident'], [100, 'recovery']], 'delivered: ' + JSON.stringify(deliveredOf(rg)));
+  assert.equal(rg.delivered[0].title, 'Kordrun sync launcher needs attention', 'the first notice is the pre-lock incident');
+  assert.equal(rg.delivered[1].title, 'Kordrun audit sync needs attention');
+  assert.ok(rg.delivered[2].body.includes(stampAt(45)), 'the recovery names the sync incident since minute 45: ' + rg.delivered[2].body);
+});
+
+test('F002 S3 (scenario 3, guard) a failed recovery is retried at the next healthy run and delivered once, then nothing', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, min <= 30 ? 'unreachable' : 'synced')], probeAt: min => min > 30, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  const before = await walk(rg, at(0, 35));
+  const retrying = launcher.readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now }).status.pending_notification;
+  assert.deepEqual({ ...retrying, incident_id: Date.parse(retrying.incident_id) }, { kind: 'recovery', state: 'retrying', attempts: 1, last_code: 'toast-failed', incident_id: T0 }, 'after the failed send at a healthy run the recovery is retrying');
+  const steps = [...before, ...await walk(rg, at(40, 65))];
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [40, 'recovery']], JSON.stringify(deliveredOf(rg)));
+  assert.deepEqual(failedOf(rg), [[35, 'recovery']]);
+  assert.deepEqual(pendingOf(steps, 35, 35), [true]);
+  assert.ok(pendingOf(steps, 40, 65).every(value => value === false), 'nothing pending after the delivery');
+});
+
+test('F002 S4a (scenario 4) a failed recovery is held while an unresolved busy condition is open, and one recovery follows when everything resolves before a new incident opens', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, min <= 30 ? 'unreachable' : min === 35 || min >= 65 ? 'synced' : 'busy')], probeAt: min => min > 30, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  await walk(rg, at(0, 85));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [65, 'recovery']], 'held from 40 to 60 while busy, then one recovery: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(0)), 'it names the incident that was notified (since minute 0): ' + rg.delivered[1].body);
+});
+
+test('F002 S4b (scenario 4) a failed recovery is held while a blocked-document condition is open; the new incident is notified from its own start and the one recovery names it', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [min <= 30 ? tk(B1, 'unreachable') : tk(B1, 'synced', { blocked: min >= 40 && min < 100 ? 1 : 0 })], probeAt: min => min > 30, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  await walk(rg, at(0, 110));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [70, 'incident'], [100, 'recovery']], JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes('blocked'), 'the second incident reports the blocked condition');
+  assert.ok(rg.delivered[2].body.includes(stampAt(40)), rg.delivered[2].body);
+});
+
+test('F002 S4c (scenario 4) a held recovery under an upgrade rebuild: an old-format state with a pending recovery and no conditions sends nothing until every listed task has been seen', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => (min < 5 ? [tk(A1, 'synced'), tk('work/audit/x', 'budget-progress'), tk(B1, 'not-reached')] : [tk(A1, 'synced'), tk('work/audit/x', 'synced'), tk(B1, 'synced')]) });
+  mkdirSync(rg.root, { recursive: true });
+  const old = normalizeState(null);
+  old.pending_notification = { kind: 'recovery', incident_id: iso(T0 - HOUR), substate: null, attempts: 1, first_attempt_at: iso(T0 - 5 * MIN), last_code: 'toast-failed' };
+  old.last_run_at = iso(T0 - 5 * MIN);
+  delete old.conditions;
+  writeFileSync(join(rg.root, 'state.json'), JSON.stringify(old));
+  const steps = await walk(rg, [0, 5, 10]);
+  assert.deepEqual(deliveredOf(rg), [[5, 'recovery']], 'no recovery while the rebuild is incomplete (minute 0), one when it completes: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[0].body.includes(stampOf(T0 - HOUR)), 'it names the owed incident');
+  assert.equal(steps[0].latest.notification_pending, true, 'held');
+});
+
+test('F002 S4d (scenario 4, compatibility) an old-format pending recovery is held while the state is unhealthy and delivered once at the next healthy run, keeping its incident', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, min < 10 ? 'unreachable' : 'synced')], probeAt: min => min >= 10 });
+  mkdirSync(rg.root, { recursive: true });
+  const old = normalizeState(null);
+  old.pending_notification = { kind: 'recovery', incident_id: iso(T0 - HOUR), substate: null, attempts: 2, first_attempt_at: iso(T0 - 10 * MIN), last_code: 'toast-failed' };
+  old.last_run_at = iso(T0 - 5 * MIN);
+  writeFileSync(join(rg.root, 'state.json'), JSON.stringify(old));
+  await walk(rg, at(0, 25));
+  assert.deepEqual(deliveredOf(rg), [[10, 'recovery']], JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[0].body.includes(stampOf(T0 - HOUR)));
+});
+
+test('F002 S5 (scenario 5, sequence 6): every send fails from 35 to 70; exactly one recovery is delivered at 75, naming the first incident, and a held recovery is reported as notification_pending', async t => {
+  const up = healthyAt([35, 40], [75]);
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, up(min) ? 'synced' : 'unreachable')], probeAt: up, failIf: min => min >= 35 && min <= 70 });
+  const steps = await walk(rg, at(0, 100));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [75, 'recovery']], 'delivered: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(0)), 'the recovery names the first incident (minute 0): ' + rg.delivered[1].body);
+  assert.ok(pendingOf(steps, 35, 70).every(value => value === true), 'pending while the recovery is held or an incident is undelivered: ' + pendingOf(steps, 35, 70));
+  assert.ok(pendingOf(steps, 75, 100).every(value => value === false), 'nothing pending after the delivery');
+  const status = launcher.readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.equal(status.status.notification_pending, false);
+});
+
+test('F002 S5b (scenario 5) status reports a held recovery outside an open incident as notification_pending with exit 4', async t => {
+  const up = healthyAt([35, 40]);
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, up(min) ? 'synced' : 'unreachable')], probeAt: up, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  await walk(rg, at(0, 50));
+  const status = launcher.readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.equal(status.status.notification_pending, true, 'the recovery is owed and held');
+  assert.equal(status.exitCode, 4);
+  const held = status.status.pending_notification;
+  assert.deepEqual({ ...held, incident_id: Date.parse(held.incident_id) }, { kind: 'recovery', state: 'held', attempts: 1, last_code: 'toast-failed', incident_id: T0 }, 'status shows the recovery as held, naming the incident since minute 0');
+  const owed = status.status.recovery_owed;
+  assert.equal(Date.parse(owed.incident_id), T0, 'recovery_owed names the same incident');
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident']], 'and none was delivered during the second outage: ' + JSON.stringify(deliveredOf(rg)));
+});
+
+test('F002 S6 (scenario 6, guard) a genuine recovery after a renewed outage with its incident notice delivered: exactly one recovery with the right incident, none at the next healthy runs', async t => {
+  const up = healthyAt([35, 40], [100]);
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, up(min) ? 'synced' : 'unreachable')], probeAt: up });
+  await walk(rg, at(0, 130));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [35, 'recovery'], [70, 'incident'], [100, 'recovery']], JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[3].body.includes(stampAt(40)), rg.delivered[3].body);
+});
+
+test('F002 S7 (scenario 7, guard) a failed reminder is retried while the incident stays open; the reminder schedule and the later recovery are correct', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, min < 760 ? 'unreachable' : 'synced')], probeAt: min => min >= 760, failIf: (min, kind) => min === 390 && kind === 'reminder' });
+  await walk(rg, at(0, 770));
+  assert.deepEqual(failedOf(rg), [[390, 'reminder']], 'the reminder due at 390 failed');
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [395, 'reminder'], [755, 'reminder'], [760, 'recovery']], 'retried at 395, then six hours after that, then the recovery: ' + JSON.stringify(deliveredOf(rg)));
+  assert.equal(rg.delivered[3].title, 'Kordrun audit sync recovered');
+});
+
+test('F002 S8 (scenario 8, sequence 4) a retried incident notice is built from the current run: busy conditions and no WSL steps after the service came back', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, min <= 30 ? 'unreachable' : 'busy')], probeAt: min => min >= 35, failIf: (min, kind) => min === 30 && kind === 'incident' });
+  await walk(rg, at(0, 40));
+  assert.ok(rg.failed[0].body.includes('Safe manual recovery'), 'the notice that failed at 30 carried the WSL steps (the service was down)');
+  assert.deepEqual(deliveredOf(rg), [[35, 'incident']], JSON.stringify(deliveredOf(rg)));
+  const body = rg.delivered[0].body;
+  assert.ok(/1 busy/.test(body), 'the retried body shows the current condition: ' + body);
+  assert.ok(!body.includes('Safe manual recovery') && !/service-unreachable/.test(body), 'and none of the stale substate or conditions: ' + body);
+});
+
+test('F002 S9 (scenario 9, sequence 3) a held recovery while a merged pre-lock incident is open: only "lock cleared" is sent in the merge run, no recovery while the incident is open, one recovery at the end', async t => {
+  const up = healthyAt([35, 40], [120]);
+  const rg = retryRig(t, { lock: true, tasksAt: (project, min) => [tk(B1, up(min) ? 'synced' : 'unreachable')], probeAt: up, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  const steps = await walk(rg, at(0, 130), { hook: min => { if (min === 40) foreignLockText(rg); if (min === 80) removeLock(rg); } });
+  assert.deepEqual(steps.find(step => step.min === 80).delivered.map(item => item.kind), ['lock-cleared'], 'the merge run sends only "lock cleared"');
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [70, 'incident'], [80, 'lock-cleared'], [120, 'recovery']], 'delivered: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[3].body.includes(stampAt(40)), 'the recovery names the merged incident (since minute 40): ' + rg.delivered[3].body);
+});
+
+test('F002 S10 (scenario 10, sequence 5) a retained, undelivered incident plus a merge: the merge run delivers "lock cleared" and not the stale incident, and the reminder time is not shifted', async t => {
+  const rg = retryRig(t, { lock: true, tasksAt: () => [tk(B1, 'unreachable')], probeAt: () => false, failIf: (min, kind) => kind === 'incident' && min <= 30 });
+  const steps = await walk(rg, at(0, 440), { hook: min => { if (min === 35) foreignLockText(rg); if (min === 75) removeLock(rg); } });
+  assert.deepEqual(failedOf(rg), [[30, 'incident']]);
+  assert.deepEqual(steps.find(step => step.min === 75).delivered.map(item => item.kind), ['lock-cleared'], 'the stale incident is dropped (RS5)');
+  assert.deepEqual(deliveredOf(rg), [[65, 'incident'], [75, 'lock-cleared'], [425, 'reminder']], 'the reminder comes six hours after the merged notice (minute 65), not after a late incident: ' + JSON.stringify(deliveredOf(rg)));
+});
+
+test('F002 S11a (scenario 11, guard) an open, notified incident closed by removing its project is silent: no recovery, then or later', async t => {
+  const rg = retryRig(t, { projects: ['alpha', 'beta'], tasksAt: (project, min) => (project === 'alpha' ? [tk(A1, 'synced')] : [tk(B1, 'unreachable')]) });
+  const reduced = { ...rg.config, projects: rg.config.projects.filter(item => item.name === 'alpha') };
+  const steps = await walk(rg, at(0, 60), { configAt: min => (min >= 35 ? reduced : rg.config) });
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident']], JSON.stringify(deliveredOf(rg)));
+  assert.equal(steps.at(-1).latest.incident.status, 'ok');
+  assert.equal(steps.at(-1).latest.notification_pending, false);
+});
+
+test('F002 S11b (scenario 11) a held recovery for an earlier incident survives a degraded configuration close and is sent in that healthy run', async t => {
+  const rg = retryRig(t, { projects: ['alpha', 'beta'], tasksAt: (project, min) => (project === 'alpha' ? [tk(A1, 'synced')] : [tk(B1, min <= 30 || (min >= 40 && min < 45) ? 'unreachable' : 'synced')]), failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  const reduced = { ...rg.config, projects: rg.config.projects.filter(item => item.name === 'alpha') };
+  await walk(rg, at(0, 60), { configAt: min => (min >= 45 ? reduced : rg.config) });
+  assert.deepEqual(failedOf(rg), [[35, 'recovery']]);
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [45, 'recovery']], 'held while beta failed again (minute 40), sent in the healthy run that dropped it: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(0)), 'it names the earlier incident');
+});
+
+test('F002 S12a (scenario 12) boot grace with a held recovery: held while unhealthy during the grace, and one recovery when sync heals within the grace', async t => {
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, min <= 30 || min === 40 ? 'unreachable' : 'synced')], probeAt: min => min !== 40 && min > 30,
+    uptimeAt: min => (min < 40 ? 3 * HOUR : (min - 38) * MIN), failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  await walk(rg, at(0, 60));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [45, 'recovery']], 'nothing at 40 (reboot, unhealthy), one recovery at 45 (still inside the 10 minute grace): ' + JSON.stringify(deliveredOf(rg)));
+});
+
+test('F002 S12b (scenario 12) a failure that outlasts the boot grace: the recovery stays held, the new incident opens from its own start, and one recovery follows', async t => {
+  const up = healthyAt([35, 40], [75]);
+  const rg = retryRig(t, { tasksAt: (project, min) => [tk(B1, up(min) ? 'synced' : 'unreachable')], probeAt: up, uptimeAt: min => (min < 40 ? 3 * HOUR : (min - 38) * MIN), failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  await walk(rg, at(0, 90));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [70, 'incident'], [75, 'recovery']], JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[2].body.includes(stampAt(40)), rg.delivered[2].body);
+});
+
+test('F002 S13 (scenario 13, guard) lock-blocked runs leave a held recovery untouched: no send, no attempt, state unchanged; the next healthy holder run sends it', async t => {
+  const rg = retryRig(t, { lock: true, tasksAt: (project, min) => [tk(B1, min <= 30 ? 'unreachable' : 'synced')], probeAt: min => min > 30, failIf: (min, kind) => min === 35 && kind === 'recovery' });
+  let held = null;
+  const steps = await walk(rg, at(0, 80), { hook: min => {
+    if (min === 40) { held = readFileSync(join(rg.root, 'state.json'), 'utf8'); foreignLockText(rg); }
+    if (min === 65) { assert.equal(readFileSync(join(rg.root, 'state.json'), 'utf8'), held, 'blocked runs never touch state.json'); removeLock(rg); }
+  } });
+  assert.deepEqual(steps.filter(step => step.min >= 40 && step.min < 65).map(step => step.exit), [5, 5, 5, 5, 5], 'blocked runs exit 5');
+  assert.deepEqual(failedOf(rg), [[35, 'recovery']], 'and make no send attempt');
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [65, 'recovery']], JSON.stringify(deliveredOf(rg)));
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F002 repair round 1 (decision 002): M1 lock incident cleared next to a configuration close, M3 an open incident closed by
+// configuration while an obligation names an earlier incident, N9a and N9b merge runs.
+
+test('F002 M1 a lock incident that clears in the same holder run as a configuration close is not a silent close: exactly one recovery, naming the merged incident, and nothing afterwards', async t => {
+  const rg = retryRig(t, { lock: true, projects: ['alpha', 'beta'], tasksAt: (project, min) => (project === 'alpha' || min < 5 ? [tk(A1, 'synced')] : [tk(B1, 'unreachable')]) });
+  const reduced = { ...rg.config, projects: rg.config.projects.filter(item => item.name === 'alpha') };
+  const steps = await walk(rg, at(0, 70), { hook: min => { if (min === 10) foreignLockText(rg); if (min === 45) removeLock(rg); }, configAt: min => (min >= 45 ? reduced : rg.config) });
+  assert.deepEqual(steps.filter(step => step.min >= 10 && step.min < 45).map(step => step.exit), steps.filter(step => step.min >= 10 && step.min < 45).map(() => 5), 'blocked from 10 to 40');
+  assert.equal(rg.delivered[0].title, 'Kordrun sync launcher needs attention', 'the pre-lock incident is delivered at its threshold');
+  assert.deepEqual(deliveredOf(rg), [[40, 'incident'], [45, 'recovery']], 'the lock is free and beta is gone: the user is told it resolved, once: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(5)), 'the recovery names the merged incident since minute 5: ' + rg.delivered[1].body);
+  assert.equal(steps.find(step => step.min === 45).latest.incident.status, 'ok');
+  assert.ok(pendingOf(steps, 45, 70).every(value => value === false), 'nothing pending afterwards');
+});
+
+test('F002 M3 an open incident closed by configuration while an obligation names an earlier incident: exactly one recovery, naming that earlier incident', async t => {
+  const rg = retryRig(t, { projects: ['alpha', 'beta'], tasksAt: (project, min) => (project === 'alpha' ? [tk(A1, 'synced')] : [tk(B1, min <= 30 || (min >= 40 && min <= 70) ? 'unreachable' : 'synced')]),
+    failIf: (min, kind) => (min === 35 && kind === 'recovery') || (min === 70 && kind === 'incident') });
+  const reduced = { ...rg.config, projects: rg.config.projects.filter(item => item.name === 'alpha') };
+  const steps = await walk(rg, at(0, 95), { configAt: min => (min >= 75 ? reduced : rg.config) });
+  assert.deepEqual(failedOf(rg), [[35, 'recovery'], [70, 'incident']]);
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [75, 'recovery']], 'the second incident closes silently, the earlier one is recovered once: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(0)) && !rg.delivered[1].body.includes(stampAt(40)), 'it names the incident since minute 0: ' + rg.delivered[1].body);
+  assert.ok(pendingOf(steps, 75, 95).every(value => value === false));
+});
+
+test('F002 N9a a due reminder in a merge run is sent before "lock cleared", and both carry the current conditions', async t => {
+  const rg = retryRig(t, { lock: true, tasksAt: (project, min) => [tk(B1, min <= 375 ? 'unreachable' : 'busy')], probeAt: min => min > 375 });
+  const steps = await walk(rg, at(0, 420), { hook: min => { if (min === 380) foreignLockText(rg); if (min === 415) removeLock(rg); } });
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [410, 'incident'], [415, 'reminder'], [415, 'lock-cleared']], 'delivered: ' + JSON.stringify(deliveredOf(rg)));
+  assert.deepEqual(steps.find(step => step.min === 415).delivered.map(item => item.kind), ['reminder', 'lock-cleared'], 'the reminder first');
+  for (const item of rg.delivered.slice(2)) {
+    assert.ok(/1 busy/.test(item.body), item.kind + ' shows the current condition: ' + item.body);
+    assert.ok(!item.body.includes('Safe manual recovery') && !/service-unreachable/.test(item.body), item.kind + ' carries nothing of the earlier outage: ' + item.body);
+  }
+});
+
+test('F002 N9b a failed recovery in a merge run is retried by the next healthy run, with no later incident to supply the obligation', async t => {
+  const rg = retryRig(t, { lock: true, tasksAt: () => [tk(B1, 'synced')], failIf: (min, kind) => min === 40 && kind === 'recovery' });
+  foreignLockText(rg);
+  const steps = await walk(rg, at(0, 40), { hook: min => { if (min === 40) removeLock(rg); } });
+  assert.equal(rg.delivered[0].title, 'Kordrun sync launcher needs attention');
+  assert.deepEqual(failedOf(rg), [[40, 'recovery']], 'the merge run is healthy and its recovery fails');
+  const status = launcher.readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
+  assert.equal(status.status.notification_pending, true);
+  assert.equal(status.status.pending_notification.state, 'retrying', 'a healthy run failed to send it, so it is retrying, not held');
+  assert.ok(steps.at(-1).latest.notification_pending);
+  await walk(rg, at(45, 70));
+  assert.deepEqual(deliveredOf(rg), [[30, 'incident'], [45, 'recovery']], 'exactly one recovery at the next healthy run: ' + JSON.stringify(deliveredOf(rg)));
+  assert.ok(rg.delivered[1].body.includes(stampAt(0)), 'it names the merged incident (since minute 0): ' + rg.delivered[1].body);
+});
