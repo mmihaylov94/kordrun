@@ -5,8 +5,8 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { git } from './start-task.mjs';
-import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode } from './config-loader.mjs';
-import { evaluateProfile } from './dispatch-profile.mjs';
+import { PROJECT_CONFIG_FILE, loadConfig, platformFromNode, sourceHash } from './config-loader.mjs';
+import { evaluateProfile, evaluateCodex } from './dispatch-profile.mjs';
 import { parseFrontmatter, maxTurnsOf } from './frontmatter.mjs';
 import { readTaskRecords, appliedTaskOverrides } from './task-record.mjs';
 import { machineDefaults, resolveMachineLocal } from './machine-local.mjs';
@@ -343,6 +343,16 @@ function cleanupError({ leftovers, parent, worktree, admin, guarded = true }, ou
 }
 
 const sourceOf = (resolution, layer) => resolution?.sources?.find(item => item.layer === layer) ?? null;
+// Bootstrap adoption only. The older resolution merged Claude defaults. Read only the
+// field names from its exact validated source and take values from the redacted record.
+export function projectProfiles(root, resolution) {
+  const bytes = readFileSync(join(root, CONFIG_FILE));
+  if (sourceHash(bytes) !== sourceOf(resolution, 'project')?.sha256) throw new Error('Project profile source changed. Resume before dispatch.');
+  const profiles = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')).agents?.profiles ?? {};
+  return Object.fromEntries(ROLES.filter(role => Object.hasOwn(profiles, role)).map(role => [role,
+    Object.fromEntries(['model', 'effort', 'max_turns'].filter(key => Object.hasOwn(profiles[role], key))
+      .map(key => [key, resolution.configured_profiles[role][key]]))]));
+}
 export function taskSource(resolution, taskPath) {
   return resolution?.sources?.find(item => item.layer === 'task' && item.label === taskPath + '/task.json') ?? null;
 }
@@ -416,10 +426,13 @@ export function summary({ resolution, warnings = [], latest = null, installedPro
   // Fresh evaluation per role (no worker): what a new dispatch would send or take from the installed definition file.
   const profiles = {}, blockedRoles = [];
   for (const role of ROLES) {
-    const evaluated = evaluateProfile({ role, configured: resolution.configured_profiles?.[role] ?? null, effective: effective.profiles?.effective?.[role] ?? {},
+    const evaluated = installed?.provider === 'codex'
+      ? evaluateCodex({ role, resolution, session: null, preview: true, installed: null, anchor: null, reuseContext: {} })
+      : evaluateProfile({ role, configured: resolution.configured_profiles?.[role] ?? null, effective: effective.profiles?.effective?.[role] ?? {},
       installed: installed?.[role] ?? null, anchor: null, reuseContext: {} });
     const fields = {};
-    for (const row of evaluated.fields) fields[row.field] = { configured: row.configured, installed: row.installed, value: row.value, via: row.via, status: row.status };
+    for (const row of evaluated.fields ?? []) fields[row.field] = { configured: row.configured, installed: row.installed, value: row.value, via: row.via, status: row.status };
+    if (installed?.provider === 'codex') fields.requested = evaluated.agent_parameters;
     profiles[role] = { decision: evaluated.decision, fields, diagnostics: evaluated.diagnostics };
     if (evaluated.decision === 'blocked') blockedRoles.push(role);
   }

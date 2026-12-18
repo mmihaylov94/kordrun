@@ -7,7 +7,7 @@ import { hostname, uptime } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { evaluateProfile, evaluationInput, agentChangeReason, anchorInstalled, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
+import { evaluateProfile, evaluateCodex, evaluationInput, agentChangeReason, anchorInstalled, PROFILE_ROLES, PROFILE_FIELDS, EFFORT_LEVELS } from './dispatch-profile.mjs';
 import { pathOK, sha256Utf8Lf, EVIDENCE_ALGORITHM } from './audit-hash.mjs';
 import { activeRun } from './verify-coordination.mjs';
 
@@ -535,9 +535,14 @@ function normalize(input, mode = 'input') {
         (event.supersedes !== null && !/^O[0-9]{3}$/.test(event.supersedes))) {
       throw new Error('Invalid task override record.');
     }
+  } else if (type === 'provider-session') {
+    const fields = ['type', 'provider', 'session_id'];
+    keys(input, fields, fields);
+    if (input.provider !== 'codex' || !/^codex\.[A-Za-z0-9][A-Za-z0-9._-]{0,192}$/.test(input.session_id)) throw new Error('Invalid provider session.');
+    event = { type, provider: input.provider, session_id: input.session_id };
   } else if (type === 'dispatch') {
     keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'profile_evidence', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason',
-      'agent', 'skills', 'repair_round', 'review_areas'], ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
+      'agent', 'skills', 'repair_round', 'review_areas', 'codex_profile'], ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
     event = { type, dispatch_id: input.dispatch_id, worker_id: input.worker_id, mode: input.mode, role: input.role,
       runtime_id: optionalText(input.runtime_id), profile: input.profile ?? null, phase: optionalText(input.phase), group: optionalText(input.group),
       dependencies: strings(input.dependencies), ownership: strings(input.ownership), snapshot: optionalText(input.snapshot), prompt_path: input.prompt_path, reason: optionalText(input.reason) };
@@ -546,6 +551,12 @@ function normalize(input, mode = 'input') {
         !pathOK(event.prompt_path) || !validStrings(event.dependencies) || !validStrings(event.ownership) ||
         ['runtime_id', 'phase', 'group', 'snapshot', 'reason'].some(key => event[key] !== null && !text(event[key])) ||
         (event.mode === 'replacement' && !text(event.reason))) throw new Error('Invalid dispatch.');
+    if (input.codex_profile !== undefined) {
+      const profile = input.codex_profile;
+      if (!object(profile) || profile.provider !== 'codex' || !text(profile.session_id, 200) ||
+          event.role !== 'kordrun:' + profile.role || input.profile_evidence || event.profile !== null) throw new Error('Invalid Codex profile.');
+      event.codex_profile = structuredClone(profile);
+    }
     if (event.profile !== null) {
       keys(event.profile, ['model', 'effort'], ['model', 'effort']);
       if ([event.profile.model, event.profile.effort].some(value => value !== null && !text(value, 200))) throw new Error('Invalid requested profile.');
@@ -760,12 +771,12 @@ function stateFor(records) {
       // The anchor is the most recent new/replacement dispatch; a resume never moves it.
       const anchor = event.mode === 'resume' ? prior.anchor
         : { dispatch_id: event.dispatch_id, sequence: record.sequence, profile_evidence: evidence ?? null, legacy_profile: event.profile ?? null,
-          agent: agentState.value, skills: skillsState.value };
+          ...(event.codex_profile ? { codex_profile: event.codex_profile } : {}), agent: agentState.value, skills: skillsState.value };
       // Runtime IDs retired by replacements accumulate; a resume or a result never clears them. Replay never rejects on them
       // (historical records stay readable); new events are checked in enforceRuntimeIdentity.
       const retired = [...(prior?.retired_runtime_ids ?? [])];
       if (event.mode === 'replacement' && prior.runtime_id !== null && !retired.includes(prior.runtime_id)) retired.push(prior.runtime_id);
-      const worker = { ...event, active: true, outcome: null, runtime_session_id: context?.session_id ?? null, anchor, retired_runtime_ids: retired,
+      const worker = { ...event, active: true, outcome: null, runtime_session_id: event.codex_profile?.session_id ?? context?.session_id ?? null, anchor, retired_runtime_ids: retired,
         agent_state: agentState, skills_state: skillsState };
       state.workers.set(event.worker_id, worker);
       const scope = state.active_follow_up?.id ?? null;
@@ -803,6 +814,8 @@ function stateFor(records) {
       }
       state.outcomes.push(event); // Evidence only: does not confer completion, CI readiness or merge permission.
       closeRounds(scope);
+    } else if (event.type === 'provider-session') {
+      state.session = event;
     } else if (event.type === 'checkpoint') {
       state.checkpoint = event;
       state.open_items = event.open_items;
@@ -947,6 +960,7 @@ export function workerState(records) {
       retired_runtime_ids: [...worker.retired_runtime_ids],
       anchor:worker.anchor ? { dispatch_id: worker.anchor.dispatch_id, sequence: worker.anchor.sequence,
         profile_evidence: worker.anchor.profile_evidence ? structuredClone(worker.anchor.profile_evidence) : null,
+        ...(worker.anchor.codex_profile ? { codex_profile: structuredClone(worker.anchor.codex_profile) } : {}),
         legacy_profile: worker.anchor.legacy_profile ? { ...worker.anchor.legacy_profile } : null,
         agent: worker.anchor.agent ? structuredClone(worker.anchor.agent) : null, skills: worker.anchor.skills ? structuredClone(worker.anchor.skills) : null } : null,
       // Effective agent and skills (null: the built-in role / none) and the dispatch that stated them.
@@ -1356,6 +1370,106 @@ function installedFor(prior, event, installedProfiles, repository, role) {
     definition: { definition: now.definition, definition_sha256: now.definition_sha256 } };
 }
 const withDefinition = (evidence, definition) => (evidence && definition ? { ...evidence, installed: { ...evidence.installed, ...definition } } : evidence);
+// Codex task names are lowercase identifiers under /root. Relative targets are valid
+// for messaging, but accepting them as identities would let one worker use aliases.
+const codexPath = /^\/root(?:\/[a-z0-9_]+)+$/;
+const codexUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+function enforceCodexIdentity(records, dispatch, runtimeId) {
+  const parent = dispatch.codex_profile?.session_id;
+  const raw = runtimeId.slice(parent?.length + 1);
+  const uuid = codexUuid.test(raw);
+  if (!parent || !runtimeId.startsWith(parent + ':') || !(codexPath.test(raw) || uuid)) {
+    throw new Error('Use a session-qualified Codex subagent ID with a canonical /root/name path or lowercase UUID.');
+  }
+  // Paths are local to the parent thread. UUIDs retain their identity across sessions.
+  const owners = new Map();
+  for (const { event } of records) {
+    if (event.type === 'provider-session' && uuid && event.session_id.toLowerCase() === 'codex.' + raw) {
+      throw new Error('A Codex coordinator cannot be its own subagent.');
+    }
+    if (event.type === 'dispatch') owners.set(event.dispatch_id, event.worker_id);
+    if (event.runtime_id === runtimeId && owners.get(event.dispatch_id) !== dispatch.worker_id) {
+      throw new Error('Codex runtime ID already belongs to a different worker. Review must be independent.');
+    }
+    if (uuid && event.runtime_id !== runtimeId && event.runtime_id?.endsWith(':' + raw)) {
+      throw new Error('A Codex worker UUID cannot be reused under another session.');
+    }
+  }
+}
+
+// A binding is an explicit opt-in. Provider and session come from the task history under
+// the same lock as the dispatch, never from an untrusted event's choice of profile.
+function enforceProvider(task, records, event, installedProfiles, repository) {
+  const session = records.findLast(r => r.event.type === 'provider-session')?.event.session_id;
+  const metadata = JSON.parse(readFileSync(file(task, 'task.json'), 'utf8'));
+  if (event.type === 'provider-session') {
+    if (repository?.binding !== event.session_id) throw new Error('Use runtime bind to record a provider session.');
+    if (!session && metadata.provider !== 'codex' && (!repository.adopt || metadata.provider || metadata.session_id ||
+        records.some(r => ['dispatch', 'delivery', 'follow-up'].includes(r.event.type)))) {
+      throw new Error('Cannot adopt a task with a previous provider or worker history.');
+    }
+    return;
+  }
+  if (!session && metadata.provider !== 'codex') {
+    if (event.codex_profile) throw new Error('Codex dispatch requires a Codex task.');
+    if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles, repository);
+    return;
+  }
+  if (event.type === 'follow-up' && event.action !== 'finish' && (!session || event.session_id !== session)) {
+    throw new Error('Follow-up requires the current Codex session.');
+  }
+  if (event.type === 'delivery' && event.state === 'ready') {
+    const writers = new Set(records.filter(r => r.event.type === 'dispatch' && !readOnly(r.event)).map(r => r.event.dispatch_id));
+    // A follow-up changes the scope even if it has no writer. Check results too so a
+    // review begun before a writer finished cannot certify a previously recorded run.
+    const boundary = records.findLast(r => writers.has(r.event.dispatch_id) ||
+      (r.event.type === 'follow-up' && r.event.action !== 'finish'));
+    const review = records.findLast(r => r.event.type === 'dispatch' && r.event.role === 'kordrun:code-reviewer');
+    if (!review || review.sequence <= (boundary?.sequence ?? 0) || !records.some(r => r.event.type === 'result' &&
+        r.event.dispatch_id === review.event.dispatch_id && r.event.outcome === 'completed' && r.event.review_coverage?.every(c => c.status === 'covered'))) {
+      throw new Error('Ready requires completed independent Codex review of the latest scope after all writers finish.');
+    }
+  }
+  if (!['dispatch', 'result'].includes(event.type)) return;
+  const dispatch = event.type === 'dispatch' ? event : records.find(r => r.event.type === 'dispatch' && r.event.dispatch_id === event.dispatch_id)?.event;
+  if (!dispatch) throw new Error('Unknown Codex dispatch.');
+  if (event.runtime_id !== null) enforceCodexIdentity(records, dispatch, event.runtime_id);
+  if (event.type === 'result') {
+    if (event.outcome === 'completed' && !event.runtime_id && !dispatch.runtime_id) throw new Error('Completed Codex result requires an actual worker ID.');
+    return;
+  }
+  const role = PROFILE_ROLE.exec(event.role)?.[1];
+  if (!session || !event.codex_profile || !PROFILE_ROLES.includes(role) || repository?.codexSession?.() !== session) {
+    throw new Error('Bind the current Codex session and supply codex_profile from dispatch-profile.');
+  }
+  if (!records.some(r => r.event.type === 'route')) throw new Error('Record a route before a Codex dispatch.');
+  if (role === 'code-reviewer' && !event.review_areas) throw new Error('Independent review requires review_areas and READ ONLY ownership.');
+  if (role === 'code-reviewer' && [...stateFor(records).workers.values()].some(worker => worker.active && !readOnly(worker))) {
+    throw new Error('Join active writers before dispatching an independent Codex review.');
+  }
+  if (role !== 'code-reviewer' && event.review_areas) throw new Error('Only the independent reviewer can cover review areas.');
+  if (['implementer', 'test-writer'].includes(role) && (!event.ownership.length || readOnly(event))) throw new Error('Codex writers need explicit file ownership.');
+  const state = workerState(records);
+  const { anchor, reuseContext } = evaluationInput(state, event.worker_id);
+  if (reuseContext.follow_up_id && reuseContext.session_id !== session) throw new Error('Record follow-up continuation in this session first.');
+  const agent = dispatchAgent(state.workers[event.worker_id], event);
+  const installed = agent?.source === 'project' ? repository.agent(agent.name) : null;
+  const last = records.findLast(r => r.event.type === 'config-resolution');
+  const latest = last && resolutionEvidence(task, last).resolution;
+  const resolution = latest ? { ...latest, explicit_profiles: latest.explicit_profiles ?? repository.explicitProfiles(latest) } : null;
+  if (agent?.source === 'project' && !resolution?.effective?.agents?.specialists?.some(s => s.agent === agent.name && s.roles.includes(role))) {
+    throw new Error('The previous Codex specialist is no longer declared for this role. Select a replacement.');
+  }
+  const decision = evaluateCodex({ role, resolution, session, anchor, reuseContext, installed });
+  if (decision.decision === 'blocked') throw new Error(decision.diagnostics.map(d => d.message).join(' '));
+  const from = anchor?.agent?.name ?? event.role, to = agent?.name ?? event.role;
+  const reason = anchor && from !== to ? agentChangeReason(anchor.dispatch_id, from, to) : decision.reason;
+  if (canonical(event.codex_profile) !== canonical(decision.codex_profile) ||
+      (reason && event.reason !== reason) || (event.mode !== decision.mode && !(event.mode === 'replacement' && decision.mode === 'resume')) ||
+      (event.mode === 'resume' && (reason || event.runtime_id !== decision.runtime_id))) {
+    throw new Error('Codex profile, mode or replacement reason differs from dispatch-profile. Recompute before dispatch.');
+  }
+}
 function enforceProfile(task, records, event, installedProfiles, repository) {
   const resolutions = records.filter(record => record.event.type === 'config-resolution');
   if (!resolutions.length) {
@@ -1456,6 +1570,7 @@ function link(path, fromLedger = false) { return '[' + md(path) + '](' + (fromLe
 const settingText = (field, setting) => (field === 'max_turns' ? 'maxTurns ' : field + ' ') + setting.value;
 /** Ledger detail for a configured task's dispatch: runtime-computed values to send, installed definition file values, anchor, reason. */
 function profileDetail(e) {
+  if (e.codex_profile) return ['Codex ' + e.codex_profile.session_id + ' requested ' + JSON.stringify(e.codex_profile.requested) + ' / observed model and usage unknown'];
   const evidence = e.profile_evidence;
   if (!evidence) return e.profile ? ['profile (coordinator-reported, legacy): model ' + (e.profile.model ?? 'unavailable') + ', effort ' + (e.profile.effort ?? 'unavailable')] : [];
   const parts = ['config r' + evidence.config_record];
@@ -1603,6 +1718,7 @@ function views(records) {
       : e.type === 'result' ? [e.outcome, ...applicationDetail(e), ...coverageDetail(e)].join(' · ') : e.type === 'checkpoint' ? e.stage : e.type === 'follow-up' ? e.follow_up_id + ' / ' + e.action + ' / ' + (e.context_mode ?? e.outcome)
         : e.type === 'outcome' ? (e.follow_up_id ?? 'task') + ' / ' + e.outcome
         : e.type === 'progress' ? progressDetail(e) : e.type === 'progress-state' ? progressStateDetail(e) : e.type === 'route' ? routeDetail(e)
+        : e.type === 'provider-session' ? e.provider + ' / ' + e.session_id
         : e.type === 'repair-round' ? repairRoundDetail(e)
         : e.type === 'config-resolution' ? e.phase + ' / project ' + e.project_id + ' / changed: ' + (e.changed_sources.join(', ') || 'none')
           : e.type === 'task-override' ? e.override_id + ' / ' + e.pointer + ' / user instruction' + (e.supersedes ? ' / supersedes ' + e.supersedes : '') : e.state;
@@ -1735,7 +1851,7 @@ function newRecord(task, records, input, { installedProfiles, workflow, fixedTim
   enforceRuntimeIdentity(records, event);
   enforceRoute(task, records, event, workflow);
   enforceRouting(task, records, event, repository);
-  if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles, repository);
+  enforceProvider(task, records, event, installedProfiles, repository);
   enforceConfiguredRules(task, records, event);
   enforceRepair(task, records, event);
   enforceVerifyRun(event, verifyLiveness);

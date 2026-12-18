@@ -2079,6 +2079,8 @@ test('A-02 sourceHash vectors: LF normalisation, BOM kept, one-character change,
 test('A-01 the resolution has exactly the settled members and no requested_*, observed_* or absolute path', () => {
   const { resolution } = good(DAYFLOW);
   assert.deepEqual(Object.keys(resolution).sort(), ['applied_overrides', 'configured_profiles', 'effective', 'evidence_verification', 'platform', 'project_id', 'remote_head_default', 'repository_slug', 'schema_version', 'shared_defaults', 'sources', 'superseded_overrides', 'task_id'].sort());
+  const codex = runTask(newTask({ fields: { provider: 'codex' } }), [], DAYFLOW);
+  assert.deepEqual(JSON.parse(JSON.stringify(codex.resolution.explicit_profiles)), DAYFLOW.agents?.profiles ?? {});
   assert.equal(resolution.schema_version, 1);
   assert.equal(resolution.project_id, 'dayflow');
   assert.equal(resolution.repository_slug, 'mmihaylov94/dayflow');
@@ -2353,6 +2355,8 @@ test('F-1 credential-shaped model names never reach the resolution (configured_p
     assert.ok(!JSON.stringify(result.resolution).includes(sample), `${name}: resolution carries the credential-shaped model`);
     assert.ok(!JSON.stringify(result.warnings).includes(sample), `${name}: warnings carry the credential-shaped model`);
     assert.equal(result.resolution.configured_profiles.planner.model, '<redacted>', name);
+    const codex = runTask(newTask({ fields: { provider: 'codex' } }), [], config);
+    assert.equal(codex.resolution.explicit_profiles.planner.model, '<redacted>', name);
     assert.equal(result.resolution.effective.agents.profiles.planner.model, '<redacted>', name);
   }
   const sample = CREDS['url-userinfo'];

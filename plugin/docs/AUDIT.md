@@ -7,6 +7,11 @@ launch agents, approve work, run checks, query GitHub, clear context or change p
 
 ## One record per transition
 
+For Codex, [CODEX.md](CODEX.md) specifies how to bind and dispatch. Runtime bind
+appends a `provider-session` event when the actual parent changes. Each Codex
+dispatch uses the returned `codex_profile` in place of Claude profile fields.
+These additive records require an updated reader. Earlier records keep their format.
+
 Save a UTF-8 JSON input under the ignored scratch directory reported by runtime prepare and invoke
 (<task-dir> is docs/tasks/<task-id>, or <tasks.root>/<task-id> in a configured repository):
 

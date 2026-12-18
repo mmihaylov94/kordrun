@@ -27,7 +27,7 @@ describe inactive templates or untested platform support as operational.
 
 The definitions under templates/dayflow/.claude are inactive source material. Do not invoke them as
 Kordrun workflows or apply their Android-specific instructions to this repository. Active portable
-definitions live in plugin/ and load only through the explicit personal plugin installation. Do not copy or
+definitions live in plugin/ and load through explicit provider setup. Do not copy or
 rewrite historical Dayflow task audits. Preserve extraction provenance and append decision evidence.
 
 Use relevant Node tests and `npm run check` for full tooling changes. `npm run pack:local` builds
@@ -47,6 +47,11 @@ Kordrun's own delivery waits for them with `ci wait --timeout-minutes 45`. The W
 aggregate job over four test shards with `if: always()`, so the CI bundle records a job decision
 for `Workflow tooling checks (Windows)` (job layout in docs/CI.md).
 Update this file and CLAUDE.md consistently, and keep README setup aligned with implemented behavior.
+
+Codex entry points are `$kordrun-task`, `$kordrun-bug` and `$kordrun-follow-up` after
+[explicit setup](docs/PROVIDERS.md). Use the installed Codex adapter with the shared
+protocol. Keep the provider and actual worker identities across continuations. Never
+infer telemetry or switch providers when a mandatory capability is missing.
 
 For new explicitly invoked Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
 conversation. They run the lightweight route by default; `--full` or an explicit request selects the full

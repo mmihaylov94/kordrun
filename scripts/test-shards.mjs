@@ -72,6 +72,8 @@ export const SHARDS = Object.freeze([
   ] },
   // The lightest critical path (longest file 210.5 s): it also runs the validator and both packaging steps.
   { id: 4, validate: true, packaging: true, files: [
+    ['tests/codex-profile.test.mjs', 1, 'estimated'], ['tests/codex-install.test.mjs', 10, 'estimated'],
+    ['tests/codex-runtime.test.mjs', 60, 'estimated'],
     ['tests/verification.test.mjs', 56], ['tests/dispatch-profile.test.mjs', 149.5], ['tests/profile-report.test.mjs', 126.5],
     ['tests/rename-compat.test.mjs', 20.8], ['tests/release.test.mjs', 24.8], ['tests/tar-reader.test.mjs', 4.1],
     ['tests/compat.test.mjs', 0.1], ['tests/collector-marker.test.mjs', 0.1], ['tests/kordrun-plugin-only.test.mjs', 11.3],

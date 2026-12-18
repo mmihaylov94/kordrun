@@ -49,6 +49,16 @@ remains local, with no npm publication or hosted package release.
 The release tarball (`npm run release:pack`, installed with `npm install -g --offline --ignore-scripts <tgz>`) and the `kordrun`
 command are described in [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md#packaged-command-line). It manages a Windows scheduled task or a WSL2 systemd user service. Each runs in its own environment and writes to its local audit store.
 
+## Codex workflows
+
+From the checkout run `node bin/kordrun.mjs codex setup`, then
+`node bin/kordrun.mjs codex doctor --json`. In a fresh Codex thread use
+`$kordrun-task` or `$kordrun-bug` with the full request. Use `$kordrun-follow-up`
+with the returned task path for corrections. These opt-in skills share the workflow
+and audit runtime with Claude. They require native Codex subagents. Installation
+checks do not establish client discovery or telemetry coverage.
+See [provider setup, examples and rollback](docs/PROVIDERS.md).
+
 ## Claude workflows
 
 Run `npm run plugin:install`, then start a fresh Claude conversation in the project and invoke

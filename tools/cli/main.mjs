@@ -12,6 +12,7 @@ import { KordrunError } from './errors.mjs';
 import { readManifest } from './release.mjs';
 import * as lifecycle from './lifecycle.mjs';
 import { permissions } from './permissions.mjs';
+import { codex } from './codex.mjs';
 import { TEST_PREFIX, createScheduler } from '../workflow/collector-windows.mjs';
 import { release as kernelRelease } from 'node:os';
 import { createSystemdScheduler } from './collector-systemd.mjs';
@@ -32,6 +33,7 @@ const OPTIONS = {
 
 // Which flags each command accepts (anything else is a usage error).
 const ACCEPTS = {
+  codex: ['home'],
   version: ['home'], verify: ['release-hash', 'tarball', 'sha256'],
   check: ['sha256', 'release-hash', 'home', 'config-home', 'install-dir', 'data-dir', 'port', 'task-name', 'no-collector'],
   doctor: ['home'], status: ['home'], recover: ['home', 'wait-seconds'],
@@ -42,6 +44,7 @@ const ACCEPTS = {
 };
 
 const HANDLERS = {
+  codex,
   version: lifecycle.version, verify: lifecycle.verify, check: lifecycle.check, doctor: lifecycle.doctor, status: lifecycle.status,
   init: lifecycle.init, update: lifecycle.update, rollback: lifecycle.rollback, remove: lifecycle.remove, recover: lifecycle.recover,
   service: lifecycle.service, project: lifecycle.project, report: lifecycle.report, telemetry: lifecycle.telemetry, permissions,
@@ -49,6 +52,7 @@ const HANDLERS = {
 
 const USAGE = [
   'kordrun <command> [--json]',
+  '  codex setup|status|doctor|update|rollback|remove|recover [--home USER_HOME]   explicit user skills only',
   '  version                                   CLI release, compatibility and the active release',
   '  verify [--release-hash H] | verify --tarball F [--sha256 H]   verify this package or a tarball',
   '  check <tarball> [--sha256 H] [--release-hash H]   read-only: verify a release tarball and inspect the installation as',
@@ -224,7 +228,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   if (!HANDLERS[command]) return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: 'Unknown command ' + redact(command) + '. Run kordrun --help.' }], EXIT.USAGE));
   const extra = Object.keys(values).filter(name => name !== 'json' && name !== 'help' && !ACCEPTS[command].includes(name));
   if (extra.length) return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: `kordrun ${command} does not accept --${extra.join(', --')}.` }], EXIT.USAGE));
-  if (!['check', 'service', 'project', 'report', 'telemetry', 'permissions'].includes(command) && args.length) {
+  if (!['check', 'service', 'project', 'report', 'telemetry', 'permissions', 'codex'].includes(command) && args.length) {
     return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: `kordrun ${command} takes no positional arguments.` }], EXIT.USAGE));
   }
 
@@ -236,6 +240,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     // m6: kordrun permissions status and remove still work (remove must stay possible); preview and apply stop.
     // D013 (6b): preview --remove is exempt exactly as remove is.
     const manifestExempt = ['version', 'status', 'doctor', 'check', 'project', 'report', 'service'].includes(command)
+      || (command === 'codex' && !['setup', 'update'].includes(args[0]))
       || (command === 'permissions' && (['status', 'remove'].includes(args[0]) || (args[0] === 'preview' && values.remove === true)));
     if (manifestError && !manifestExempt) throw manifestError;
     const nowMs = typeof deps.now === 'function' ? deps.now : () => (deps.now ?? Date.now());

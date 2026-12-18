@@ -160,6 +160,57 @@ export function evaluateProfile({ role, configured = null, effective = null, ins
     fresh_agent_parameters: { ...f.parameters }, fresh_profile_evidence: fragment() };
 }
 
+/**
+ * Codex's generic subagent tool accepts a role brief, not Claude model aliases or maxTurns.
+ * Only explicit project/task settings are constraints here. The merged Claude defaults cannot
+ * tell us whether the owner explicitly required the very same value. Decisions describe what
+ * to request, never which model, context size, permissions or usage the client actually supplied.
+ */
+export function evaluateCodex({ role, resolution = null, anchor = null, reuseContext = {}, session, installed = null, preview = false }) {
+  const diagnostics = [];
+  const block = (field, message) => diagnostics.push({ severity: 'error', code: 'codex.' + field, field, message });
+  if (!preview && !session) block('session', 'Bind an actual Codex session before dispatch.');
+  if (resolution && !resolution.explicit_profiles) block('profile', 'Cannot establish the explicit project settings for Codex.');
+  const requirements = { ...resolution?.explicit_profiles?.[role] };
+  for (const override of resolution?.applied_overrides ?? []) {
+    if (override.layer !== 'task') continue;
+    const field = PROFILE_FIELDS.find(key => override.pointer === '/agents/profiles/' + role + '/' + key);
+    if (field) requirements[field] = override.value;
+  }
+  if (installed?.status && installed.status !== 'ok') block('agent', 'The project specialist definition is ' + installed.status + '.');
+  if ([requirements.model, installed?.model].some(model => model != null && model !== 'inherit')) {
+    block('model', 'Codex cannot guarantee a pinned model for this role. Only inheritance is supported.');
+  }
+  if (requirements.max_turns != null || installed?.max_turns != null || installed?.max_turns_raw != null) {
+    block('max_turns', 'Codex cannot enforce a per-agent turn cap. Do not dispatch.');
+  }
+  const effort = requirements.effort ?? installed?.effort;
+  if (effort != null) {
+    if (role === 'code-reviewer') block('effort', 'The reviewer requires full inherited context and strength. An effort override requires an independent context.');
+    else if (!['low', 'medium', 'high', 'xhigh'].includes(effort)) block('effort', 'Codex cannot request this reasoning effort.');
+    else if (installed?.effort != null && installed.effort !== effort) block('effort', 'The specialist and role require different reasoning efforts.');
+  }
+  const base = { diagnostics, mode: null, reason: null, runtime_id: null, call: null, agent_parameters: {}, codex_profile: null };
+  if (diagnostics.length) return { ...base, decision: 'blocked' };
+  // Full-history forks inherit the parent's settings. Explicit effort is a fresh-context call;
+  // the coordinator must include the complete role brief and all required evidence in that case.
+  const requested = effort == null ? { fork_turns: 'all' } : { fork_turns: 'none', reasoning_effort: effort };
+  if (preview) return { ...base, decision: 'dispatch', agent_parameters: requested };
+  const codex_profile = { provider: 'codex', session_id: session, role, config_record: reuseContext.config_record ?? null,
+    definition_sha256: installed?.definition_sha256 ?? null, requested };
+  const spawn = { ...base, codex_profile, call: 'spawn_agent', agent_parameters: { ...requested } };
+  if (!reuseContext.worker) return { ...spawn, decision: 'dispatch', mode: 'new' };
+  const previous = anchor?.codex_profile;
+  const replace = reason => ({ ...spawn, decision: 'replacement-required', mode: 'replacement', reason });
+  if (!previous || previous.session_id !== session) return replace(CROSS_SESSION);
+  if (!reuseContext.worker.runtime_id) return replace('Codex worker ID unknown. Cannot target a continuation.');
+  if (previous.requested?.fork_turns !== requested.fork_turns || previous.requested?.reasoning_effort !== requested.reasoning_effort ||
+      previous.definition_sha256 !== codex_profile.definition_sha256) {
+    return replace('Codex dispatch requirements or specialist definition changed since ' + anchor.dispatch_id + '.');
+  }
+  return { ...base, codex_profile, decision: 'resume', mode: 'resume', call: 'followup_task', runtime_id: reuseContext.worker.runtime_id };
+}
+
 /** Anchor and reuse context for one worker, from the workerState(records) shape exported by task-record.mjs. */
 export function evaluationInput(state, workerId) {
   const workers = state?.workers ?? {};
@@ -287,6 +338,27 @@ export async function dispatchProfileMain(args, deps) {
     return deps.inspectAgent(agentName);
   };
   const latestResolution = configuration.latest?.resolution ?? {};
+  const session = deps.codexSession?.(taskPath);
+  if (session != null) {
+    const latest = configuration.configured ? configuration.latest : null;
+    const resolution = latest ? { ...latestResolution, explicit_profiles: latestResolution.explicit_profiles ?? deps.explicitProfiles?.(latestResolution) } : null;
+    const definition = agentName === null ? null : declared ? inspect() : anchor.agent;
+    const evaluation = evaluateCodex({ role, resolution, anchor, reuseContext, session, installed: definition });
+    if (agentName !== null && !declared) {
+      evaluation.diagnostics.unshift({ code: 'agent.not-declared', severity: 'error', field: 'agent', message: notDeclaredMessage(agentName, anchor.dispatch_id, role) });
+      Object.assign(evaluation, { decision: 'blocked', mode: null, reason: null, runtime_id: null, call: null, agent_parameters: {}, codex_profile: null });
+    } else if (changeReason && evaluation.decision !== 'blocked') {
+      Object.assign(evaluation, { decision: 'replacement-required', mode: 'replacement', reason: changeReason, call: 'spawn_agent',
+        runtime_id: null, agent_parameters: { ...evaluation.codex_profile.requested } });
+    }
+    return { output: {
+      kind: 'kordrun-dispatch-profile', schema: 1, provider: 'codex', configured: Boolean(configuration.configured),
+      task: taskPath, role, agent_type: agentName ?? builtinName, worker_id: values.worker,
+      ...(definition ? { agent: { source: 'project', name: agentName, definition: definition.definition, definition_sha256: definition.definition_sha256 } } : {}),
+      config_record: latest ? { sequence: latest.sequence, resolution_path: latest.resolution_path, evidence_sha256: latest.evidence_sha256 } : null,
+      ...evaluation,
+    }, exitCode: evaluation.decision === 'blocked' ? 1 : 0 };
+  }
   const evaluate = installed => (configuration.configured
     ? evaluateProfile({ role, configured: latestResolution.configured_profiles?.[role] ?? null, effective: latestResolution.effective?.profiles?.effective?.[role] ?? {},
       installed, anchor, reuseContext })

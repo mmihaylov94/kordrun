@@ -267,7 +267,7 @@ export function bindCentral(files, taskPath, sessionId) {
   registerWorktree(files);
   return { session_id: sessionId, task_path: taskPath, bound: previous ? 'existing' : 'created', store: 'central' };
 }
-function bindingsFor(files, taskPath) {
+export function bindingsFor(files, taskPath) {
   const sessions = [];
   for (const name of listNames(files.store.bindings)) {
     if (!/^[0-9a-f]{24}\.json$/.test(name)) continue;
@@ -660,6 +660,8 @@ function telemetry(files, taskPath, env) {
   return [...rows.values()].sort((a, b) => (a.source_key < b.source_key ? -1 : 1));
 }
 function sessionEvents(files, sessions, env) {
+  // The collector and hook capture directories contain Claude telemetry only.
+  sessions = new Set([...sessions].filter(id => typeof id === 'string' && !id.startsWith('codex.')));
   const events = [];
   if (!sessions.size) return events;
   try {
