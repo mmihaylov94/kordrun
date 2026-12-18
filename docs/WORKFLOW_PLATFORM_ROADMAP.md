@@ -198,7 +198,7 @@ The owner agreed to build the central store and offline synchronization before t
 
     Define stable identities and relationships for projects, machines, tasks, sessions, workers, dispatches, requests, checks and delivery events. Store configured/requested/observed model and effort separately, along with token fields, timing and coverage. Record workflow/package versions so comparisons are meaningful. Include the complete task history and detailed evidence defined in the target above, not merely document references. Store documents as immutable revisions with content, type, provenance, checksum and task/follow-up links; retain original evidence alongside normalized records. Full agent prompts/results are included; unrelated conversations and source trees are not collected by default. Design exact retrieval, literal/full-text search and structured reports without vectors. Define project access, export, backup and retention rules. Revise the repository-path-based task identity/storage contract, including tasks.root, follow-up references, evidence links and fingerprint exclusions, without treating historical paths as new canonical IDs. Specify the optional one-file task summary and the outside-repository offline store.
 
-    *Status (2026-12-10).* The store, roles, append-only enforcement, credentials and exact retrieval are implemented for new records ([AUDIT_BACKEND.md](AUDIT_BACKEND.md)). Search (step 14), and backup and retention rules (step 15) are not delivered.
+    *Status (2026-12-10).* The store, roles, append-only enforcement, credentials and exact retrieval are implemented for new records ([AUDIT_BACKEND.md](AUDIT_BACKEND.md)). Search (step 14), and backup and retention rules (step 15) are not delivered. (Search was delivered later; see the step 14 status of 2026-12-17.)
 
 - **Step 12. Build the central ingestion service and PostgreSQL storage.**
 
@@ -239,6 +239,8 @@ The owner agreed to build the central store and offline synchronization before t
 14. **Build centralized reports and comparisons.**
 
     Start with useful queries and downloadable reports: tokens by project/task/role/model, coordinator share, cache usage, elapsed time, parallel overlap, repair rounds, repeated checks and capture gaps. Link results to the complete plans, decisions and evidence stored in PostgreSQL, alongside commits and PRs. Provide a readable task timeline and document-revision browser with exact filters and literal/full-text search. Generate the optional single repository summary from these records, without duplicating the detailed audit. Add a small dashboard once these reports answer the questions used to improve the workflow. No dollar or credit reporting; semantic search is deferred to step 17.
+
+    *Status (2026-12-17).* Project-scoped full-text and literal search is delivered in the repository ([AUDIT_BACKEND.md](AUDIT_BACKEND.md#search-index), [AUDIT_REVIEW.md](AUDIT_REVIEW.md#search-the-audit)): migration 0003, an in-service indexer and the `search-index` operator commands, `review/search` and the CLI-only `kordrun audit search`. The MCP tool list is unchanged. It is fixture-tested and real-PostgreSQL-tested locally; it is **not deployed**, and there is no live Dayflow or Claude acceptance. Benchmark results are reported in the task audit and the pull request, not here. Hosted CI results are in the pull request. The centralized reports and comparisons, the readable task timeline and the dashboard remain planned.
 
 15. **Deploy and operate the central service.**
 

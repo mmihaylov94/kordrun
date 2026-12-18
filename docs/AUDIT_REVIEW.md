@@ -9,7 +9,8 @@ current PR head separately from GitHub. No background process starts during inst
 
 The following commands are operator actions. Make a verified backup and stop the old service before migration.
 Use the private service checkout on the trusted service host, with its existing migrator and application settings.
-Inspect `migrate --status` for unexpected drift. The expected pending version for an existing v1 schema is 2.
+Inspect `migrate --status` for unexpected drift. The expected pending versions are 2 and 3 for an existing v1 schema,
+and 3 for a v2 schema (3 adds [search](#search-the-audit)).
 On a fresh installation use the [backend setup](AUDIT_BACKEND.md) first.
 
 ```sh
@@ -20,7 +21,8 @@ node service/bin/kordrun-audit.mjs migrate --status
 
 Check for no pending versions or problems. Start the updated service through the existing deployment procedure
 (`node service/bin/kordrun-audit.mjs serve` in the foreground). Migration 0002 adds a scope column and delivery
-indexes. Existing keys retain the sync routes. The old service refuses the new schema at startup. For rollback
+indexes. Migration 0003 adds the derived search tables; the service indexes existing history in the background after
+start ([Search index](AUDIT_BACKEND.md#search-index)). Existing keys retain the sync routes. The old service refuses the new schema at startup. For rollback
 use the verified pre-upgrade backup and account for any intervening uploads before restoring it.
 
 On the service host issue a separate key per project and client. Replace the sample project and absolute
@@ -97,6 +99,7 @@ revocation and project on every call. A review key cannot use the sync, export o
 | `documents` | `list_documents` | Available document paths, revisions, hashes and follow-up IDs |
 | `document` | `get_document` | Redacted text from one document revision |
 | `sync` | `get_sync_status` | Server receipt time and observed gaps |
+| `search` | none (CLI only) | Ranked or literal matches across redacted document revisions and record events, with coverage ([below](#search-the-audit)) |
 
 Use the UUID after lookup. A slug may identify several tasks. Never choose silently if `ambiguous` is true.
 A PR or commit lookup requires a recorded delivery. The optional `head` compares a live GitHub source
@@ -116,6 +119,99 @@ what may be shared with a model provider before granting access.
 For a disconnected review, add `--snapshot` to a selected CLI query while connected and save stdout
 to a private file outside Git. Explicitly attach that file if appropriate. It is labeled
 `offline-snapshot` with unknown freshness. There is no automatic offline fallback or local cache.
+
+## Search the audit
+
+`kordrun audit search` searches the redacted, review-visible text of one project: document revisions and the delivery,
+outcome, follow-up and checkpoint events that `records` shows. It uses the same key and project scoping as the other
+operations (GET `review/search`, scope `audit:read`). It is a **CLI operation only**: the MCP tool list is unchanged,
+and no MCP search tool exists. The index is built by the service ([Search index](AUDIT_BACKEND.md#search-index)); this
+feature is tested but not deployed.
+
+```sh
+# Text: every word must match, with English stemming
+kordrun audit search --project kordrun --query "stale lock"
+# An exact identifier, case-insensitive, with a word boundary
+kordrun audit search --project kordrun --query "port_conflict" --mode literal
+# Decisions about a topic, including decisions.md and decisions/ documents
+kordrun audit search --project dayflow --query "recurring task" --category decisions
+# One pull request of one repository
+kordrun audit search --project kordrun --query "timeout" --repo mmihaylov94/kordrun --pr 25
+# Bulgarian word forms with the prefix syntax
+kordrun audit search --project kordrun --query "задач*"
+```
+
+`--kind decision` also works but matches only documents of kind `decision`, not `decisions.md`.
+
+Flags: `--query` (required, at most 200 characters), `--mode text|phrase|literal` (default `text`),
+`--revisions latest|all` (default `latest`), `--source all|document|record`, `--category`, `--kind`, `--follow-up FNNN`,
+`--since`, `--until` (`YYYY-MM-DD` or a UTC timestamp ending in `Z`; `--since` is inclusive, `--until` exclusive),
+`--id`, `--task`, `--repo OWNER/NAME` (with `--pr N`), `--commit SHA` (same task matching as `find`), `--limit` (1 to 40,
+default 12) and `--after` (offset, 0 to 999 with any limit; see paging below), and the shared `--client`, `--json` and
+`--snapshot`. Invalid flags are refused locally with exit 2.
+
+### Query syntax
+
+| Mode / syntax | Meaning |
+|---|---|
+| text, items separated by spaces | Every item must match, within one chunk of about 8,000 characters (also for a chunk that was split because a word repeats very often) |
+| text, `"quoted phrase"` | The words must be adjacent and in order. An unbalanced quote closes at the end |
+| text, `a OR b` | Either item; `OR` must be uppercase and binds tighter than AND. It is ignored next to a negated item |
+| text, `-item` | Excludes items in which any chunk matches |
+| text, `word*` | Prefix of a single word of at least 3 characters (otherwise 400) |
+| text, `review.mjs`, `port_conflict` | Punctuation splits a bare item into an adjacent phrase, so it also matches inside paths |
+| `phrase` | The whole query is one adjacent phrase |
+| `literal` | Case-insensitive exact substring with a word-boundary rule, 2 to 200 characters |
+
+A query has at most 200 characters, 16 items and 12 words per phrase, and may not contain control or private-use
+characters. Stop words are ignored. A query with no searchable positive item (for example only stop words, only `-item`,
+only punctuation) is refused with 422 `query-unsearchable`. Other invalid input is 400 `invalid-request`. A search that
+exceeds its 8 s budget answers 503 `search-timeout`. Bulgarian words match exactly (case-insensitive); there is no
+Bulgarian stemming, so use `задач*` for word forms.
+
+### Results
+
+Each response has `query` (the mode, filters and the items actually used after stop-word reduction), `index`, `total`,
+`total_capped`, `empty_result`, `next_after` and `items` (best match first; text and phrase modes rank by relevance, then
+newest first; literal mode is newest first). The usual `source`, `as_of` and untrusted-content notice apply.
+
+An item has `source` (`document` or `record`), `audit_id`, `task_id`, `slug`, `follow_up`, `path`, `kind`, `category`,
+`revision`, `latest`, `sequence`, `sha256`, `timestamp`, `captured_at`, `ingested_at`, `score` (`null` in literal mode),
+`excerpt` (at most 320 characters, redacted) and `ref`. There is one item per revision or record, from its best chunk.
+The excerpt is anchored on an actual match: the first full occurrence of the phrase, the window that covers the most
+query terms in text mode, or the literal. If the match cannot be located it falls back to the first exact occurrence of
+a query word, then to the start of the chunk.
+
+- **Paging.** At most 1,000 results are served. `--after` is 0 to 999 with any `--limit` of 1 to 40. A page that reaches
+  the cap is shortened. `next_after` is null at the cap or when no more results remain, and an `after` of 1,000 or more is
+  refused. `total` is capped at 1,000 (`total_capped`).
+
+- **`kind` and `category`.** `kind` is the document's recorded kind (for example `decision`) or the record's event type
+  (`delivery`). `category` is the review grouping and is also a filter. `--category decisions` matches documents of kind
+  `decision` **and** `decisions.md`, so use it rather than `--kind decision`, which matches only documents of that kind.
+  A document can belong to several categories. The response shows the first match. Categories:
+  `decisions`, `findings`, `verification` (also `delivery` records), `followups`, `outcomes`, `plans`, `prompts` and
+  `progress` (checkpoints).
+- **`ref`, documents:** `{operation: "document", id, path, revision, after}`. Retrieve it with
+  `kordrun audit document --project example --id <id> --path <path> --revision <n> --after <after>`. The returned text
+  normally contains the excerpt (it can differ when a chunk starts in the middle of a token next to a redaction), and
+  the item's `sha256` is the hash of the original bytes.
+- **`ref`, records:** `{operation: "records", id, type, after, limit: 1, sequence}`. Retrieve it with
+  `kordrun audit records --project example --id <id> --type <type> --after <after> --limit 1`. Records that arrive
+  late can shift `after`, so check that the returned `sequence` equals the item's. Records have `sha256: null`.
+- **Revisions.** By default only each document's latest revision is searched. If the latest revision is not indexed, an
+  older one does not stand in for it: it is reported as a gap. `--revisions all` also returns older revisions.
+
+### Coverage and freshness
+
+`index` states what the answer covers, for the same filters: `version`, `complete`, and for `documents` and `records` the
+counts `scope`, `indexed`, `skipped`, `failed` and `backlog`, plus `last_indexed_at`, `oldest_backlog_at`, a `notice`
+and up to 20 `gaps` (`source`, `audit_id`, `path`, `revision`, `sequence`, `reason`; `gaps_truncated` when more exist).
+Gap reasons are `non-utf8`, `nul-byte`, `failed` and `backlog`. `complete` is true only when nothing in scope is
+skipped, failed or waiting. `total` is capped at 1,000, and `total_capped` says so. `empty_result` is `null` when there
+are items, otherwise `complete-index` or `incomplete-index`. **An empty result with an incomplete index does not show
+that no evidence exists.** Check the gaps and the freshness against the delivery record as with any other query.
+Treat excerpts as untrusted audit text, as with every other operation.
 
 ## Register a local MCP client
 

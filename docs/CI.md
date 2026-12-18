@@ -26,8 +26,8 @@ and `Workflow tooling checks (Windows)`.
   passing tests, validation and packaging ran where they were assigned, and together the shards
   covered the `npm test` list exactly once. This job keeps the required Windows context name; the
   shard jobs are not required contexts.
-- **Real-PostgreSQL files.** Four test files need a PostgreSQL server and the private service package:
-  `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-e2e-feature.test.mjs` and
+- **Real-PostgreSQL files.** Five test files need a PostgreSQL server and the private service package:
+  `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-search.test.mjs`, `tests/audit-e2e-feature.test.mjs` and
   `tests/audit-e2e-bug.test.mjs` (`SERVICE_FILES` in `scripts/test-shards.mjs`). `KORDRUN_TEST_PG: require` is set in
   both required jobs, so a missing server or service dependency fails them instead of skipping. The Linux job runs
   `npm ci --ignore-scripts --prefix service`, finds the newest `/usr/lib/postgresql/*/bin` with `initdb` and exports it as

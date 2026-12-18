@@ -16,6 +16,13 @@ acceptance. **Reboot resilience is not demonstrated.** See [Service startup and 
 [Scheduled sync and monitoring](#scheduled-sync-and-monitoring), [Safe manual recovery](#safe-manual-recovery) and
 [Reboot acceptance procedure](#reboot-acceptance-procedure).
 
+Project-scoped full-text and literal search (roadmap step 14, search only) adds migration 0003, an in-service indexer,
+the `search-index` operator commands and the `review/search` operation. It is fixture-tested and tested against real
+PostgreSQL locally (C-locale and Windows en-US UTF-8 clusters; the development database was not exercised), and it is
+**not deployed**. No live Dayflow or Claude acceptance
+has been done, and nothing has been run against a real service or the `kordrun` database. Benchmark results are
+reported in the task audit and the pull request, not here. See [Search index](#search-index).
+
 ## What it does
 
 An opted-in project keeps its detailed task audit (prompts, plans, decisions, agent handoffs, evidence, records,
@@ -67,6 +74,9 @@ central settings live in a separate file (below).
   `migration-changed` for it. The pilot database was never migrated.
 - Migration `0002_audit_review.sql` preserves previous credentials with scope `sync`, adds `audit:read`
   and indexes recorded deliveries. Use the same migration procedure before starting the updated service.
+- Migration `0003_audit_search.sql` adds the derived search tables and the `kordrun_search` text-search configuration. It
+  changes no evidence table, trigger or grant. Unlike the evidence tables, the search tables are **not append-only**
+  (see [Search index](#search-index)). The new tables start empty, so the migration is instant on a populated database.
 - The migration lock key is derived from the schema name, so migrations into different schemas do not block each other.
 - `migrate --status` is read-only and prints `role_checks`, each `pass` or `fail` with a label only:
   `server-version`, `connection-encrypted`, `migrator-create-database`, `app-role-exists`, `app-not-superuser`,
@@ -140,14 +150,14 @@ disposable clusters or per-run schemas in the development database; never point 
 
 ## Running the tests
 
-- Without PostgreSQL: `node --test tests/audit-service-unit.test.mjs tests/audit-config.test.mjs tests/audit-invariants.test.mjs tests/audit-sync.test.mjs tests/owner-lock.test.mjs tests/sync-launcher.test.mjs tests/audit-optout.test.mjs`.
-- Real-PostgreSQL files: `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-e2e-feature.test.mjs`,
-  `tests/audit-e2e-bug.test.mjs`. They skip with a reason when no server is available, and **fail** under
+- Without PostgreSQL: `node --test tests/audit-service-unit.test.mjs tests/audit-search-unit.test.mjs tests/audit-config.test.mjs tests/audit-invariants.test.mjs tests/audit-sync.test.mjs tests/owner-lock.test.mjs tests/sync-launcher.test.mjs tests/audit-optout.test.mjs`.
+- Real-PostgreSQL files: `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-search.test.mjs`,
+  `tests/audit-e2e-feature.test.mjs`, `tests/audit-e2e-bug.test.mjs`. They skip with a reason when no server is available, and **fail** under
   `KORDRUN_TEST_PG=require`.
 - **Supplied mode:** `KORDRUN_TEST_PG_CENTRAL_FILE=<absolute dev file>` selects your server. Each test file creates and always
   drops its own `kordrun_test_<hex>` schema; nothing else in the database is touched.
 
-      KORDRUN_TEST_PG=require KORDRUN_TEST_PG_CENTRAL_FILE=<dev file> node --test tests/audit-schema.test.mjs tests/audit-service.test.mjs tests/audit-e2e-feature.test.mjs tests/audit-e2e-bug.test.mjs
+      KORDRUN_TEST_PG=require KORDRUN_TEST_PG_CENTRAL_FILE=<dev file> node --test tests/audit-schema.test.mjs tests/audit-service.test.mjs tests/audit-search.test.mjs tests/audit-e2e-feature.test.mjs tests/audit-e2e-bug.test.mjs
 
 - **Cluster mode** (no supplied file): the harness creates a throwaway cluster from server binaries found through
   `KORDRUN_TEST_PG_BIN`, then `PGBIN`, then (non-Windows) the highest `/usr/lib/postgresql/<version>/bin` (needs
@@ -157,7 +167,12 @@ disposable clusters or per-run schemas in the development database; never point 
   `<root>/usr/lib/x86_64-linux-gnu` and `KORDRUN_TEST_PG_BIN` to `<root>/usr/lib/postgresql/18/bin`. The coordinator's
   record is in the [archived PostgreSQL setup evidence](https://github.com/mmihaylov94/kordrun/blob/f933c9b432d99e179bf6d8d4ea11642145656b6a/docs/tasks/2026-12-10-postgres-audit-backend/evidence/001-local-postgres-setup.md).
   The temporary root is lost when `/tmp` is cleared.
-- Hosted CI runs the four real-PostgreSQL files in cluster mode with `KORDRUN_TEST_PG=require` ([CI.md](CI.md)); its
+- **Cluster locale:** `KORDRUN_TEST_PG_LOCALE` is optional and is read only by `tests/pg-harness.mjs` in cluster mode,
+  where it is passed to `initdb` as `--locale` (the encoding is always UTF8). The default is `C`. The value must be a
+  plain locale name (a letter, then letters, digits, `_`, `.`, `@` or `-`, at most 64 characters); anything else makes the
+  harness throw. Use it to check locale independence, for example `en-US` on Windows or `en_US.UTF-8` on Linux. Supplied
+  mode uses your server's own locale and ignores it.
+- Hosted CI runs the five real-PostgreSQL files in cluster mode with `KORDRUN_TEST_PG=require` ([CI.md](CI.md)); its
   results are reported in the pull request.
 
 ## Service commands (`node service/bin/kordrun-audit.mjs`)
@@ -176,7 +191,9 @@ document; stderr carries JSON-line logs. `--schema <name>` is accepted by every 
   revocation. `credential list --project <key>` shows key IDs, labels and dates.
 - The runtime reads its credential from `<credential_dir>/<project id>.json` (a JSON document of kind
   `kordrun-audit-credential`), under the password-file rules. Put or copy the issued file there with mode 0600.
-- `serve [--listen-host <h>] [--listen-port <n>]` runs in the foreground as the app role and prints one `listening` line.
+- `serve [--listen-host <h>] [--listen-port <n>] [--search-indexer on|off] [--search-prepare-timeout-seconds <1..600>]`
+  runs in the foreground as the app role and prints one `listening` line. The indexer is `on` by default
+  ([Search index](#search-index)).
   Routes: `GET /v1/health` and, under `/v1/projects/{project}/`, `tasks` (GET, POST), `batches` (POST),
   `tasks/{audit_id}` (resume index), `.../records`, `.../documents`, `.../documents/{path}`, `.../report`,
   `.../export` and `.../request-keys` (the task's stored request keys in byte order, paged with
@@ -281,8 +298,8 @@ Behavior to know:
   `sync verify` exit 1.
 - The generated views `status.md` and `agents/execution.md` are captured only as they were at sync time. Records are
   authoritative; intermediate view states are not part of "complete retrieval".
-- Review supports exact lookup by audit ID, task ID, slug, repository, PR or delivery commit.
-  General search and cross-task comparisons are separate work.
+- Review supports exact lookup by audit ID, task ID, slug, repository, PR or delivery commit, and project-scoped
+  [search](#search-index). Cross-task comparisons and reports are separate work.
 - **No cross-machine resume until step 13.** A task that is not in the local store cannot be resumed; the runtime stops
   with `audit-task-not-local` and does not download it.
 
@@ -946,6 +963,224 @@ shows no pending items.
    one incident notification, then after starting the unit one recovery notification. Remove `maintenance.json`.
 
 Until all four are recorded with their evidence, documentation and status lines must say they are pending.
+
+## Search index
+
+Status: implemented and fixture-tested, and tested against real PostgreSQL locally. **Not deployed; no live acceptance.**
+The query side (`review/search`, `kordrun audit search`) is described in [Audit review](AUDIT_REVIEW.md#search-the-audit).
+
+### Design
+
+- **Derived, rebuildable data.** The index is not evidence. It is built from document revisions and record events that
+  already exist, and it can be deleted and rebuilt at any time.
+- **Two sources.**
+  - *Documents:* the **redacted** text of review-visible document revisions. This is exactly the text the `document`
+    operation serves, so offsets match. A revision that is not valid UTF-8 or contains a NUL byte is stored as
+    `skipped` with reason `non-utf8` or `nul-byte`.
+  - *Records:* the allowlisted, redacted, clipped view that `records` shows, for event types `delivery`, `outcome`,
+    `follow-up` and `checkpoint`. Raw record files are not searchable, and the raw event is never stored.
+- **Redaction first.** Only redacted text is stored, so a secret cannot match in any mode. Excerpts are redacted again.
+- **Chunks.** Text is split into chunks of at most 8,000 UTF-16 code units. A chunk starts at a word boundary, and chunks
+  overlap by at least 202 code units. A file over 2 MiB is never uploaded, so the largest indexed document is about
+  270 chunks.
+- **Saturated chunks are split.** PostgreSQL keeps at most 255 positions per lexeme in a `tsvector` and clamps position
+  values at 16,383, so a chunk in which one word repeats that often would silently miss phrase matches. When it stores an
+  item, the indexer checks the vectors it is about to write. If a word has 255 or more positions or a position reaches
+  16,383, nothing of that item is written; the saturated chunks are split deterministically (about half the size plus the
+  minimum overlap, with the same boundary rules; a chunk of 500 code units or fewer is not split further) and the item is
+  written again in its own transaction, for at most 12 rounds. An item that is still saturated at that floor, or after the
+  rounds, fails with `limit-exceeded`: a visible gap, not a silent miss.
+- **Parent and piece rows.** A split chunk is stored twice, in `search_chunks` rows linked by the `role` and `parent`
+  columns. The `parent` row holds the whole original chunk with every word, but at most 255 positions per word. Its
+  exact-position `piece` rows (each carrying the parent's chunk number in `parent`) hold the smaller pieces. Unsplit
+  chunks have role `chunk` and are stored and matched as before. A query part is checked against the rows that can answer
+  it, so a split chunk answers as the original 8,000-character chunk would:
+  - a term or prefix uses the parent's words;
+  - a phrase uses the parent's kept positions (a genuine match; a phrase after the cutoff misses there) or exact
+    positions inside one piece of that parent;
+  - an OR group holds when one of its parts holds, and the query matches when every OR group holds within that
+    original chunk;
+  - negation (`-item`) applies across the whole item: a match in any row, parent or piece, excludes it;
+  - pieces are never results on their own, and literal mode reads the parent row and ignores pieces;
+  - the excerpt of a split result comes from its best-ranked piece that matches a positive query part (the parent row
+    itself when none does), and `ref.after` comes from that piece's offset, so the excerpt stays an exact slice of the
+    served text.
+- **Tokenization does not depend on the database locale.** JavaScript normalizes the text (lower case, NFC) and builds
+  the input that PostgreSQL's parser sees: letters and ASCII digits separated by single spaces. The `kordrun_search`
+  configuration (a copy of `english`) stems ASCII words with English rules and keeps every other word as its exact
+  lower-cased form.
+- **Worker preparer.** Redaction can be slow on adversarial text (a quadratic regex), so preparation runs in one worker
+  thread, one item at a time, with a time limit (default 10 s). On timeout the worker is terminated and replaced, and the
+  item records `transform-timeout`. The service's event loop never runs redaction for the index.
+- **Index version.** Every row carries `index_version`, and the code has one current version. Queries and coverage read
+  only the current version, so after a version bump the old rows are hidden at once and are removed by `prune`. The
+  current version is **2** (version 1 had no saturation splitting).
+
+### Tables and grants
+
+`search_items` (one status row per indexed or skipped item), `search_chunks` (the text, normalized text and two
+`tsvector` columns, each with a GIN index, plus `role`, which is `chunk`, `parent` or `piece`, and `parent`, the parent's
+chunk number for a piece; see "Parent and piece rows") and `search_failures` (one row per failed attempt), plus the text-search
+configuration `<schema>.kordrun_search`. The app role has `SELECT` and `INSERT` only. The tables have no triggers and are
+**deliberately not append-only**: the operator commands delete rows as the migrator. The evidence tables, their triggers
+and their grants are unchanged. All reads join through `tasks.project_id`, so one project's key never sees another's text.
+
+### Indexer lifecycle (no timer)
+
+- `serve` starts an indexer with its own single-connection pool and a preparer (`--search-indexer off` creates neither).
+  At startup it runs a catch-up for everything not yet indexed.
+- After each new (not replayed) ingest batch the service passes the new revision and record IDs to the indexer. Kicks are
+  coalesced, and a kick that arrives during an active pass is processed afterwards. If the pending set overflows
+  (10,000 items), a backlog pass is run instead.
+- After a transient database error (or an error that is not tied to one item, such as a failing metadata query) the
+  indexer retries after 30 s, then 120 s, then 600 s. After that third retry it **stops retrying on its own**: it logs
+  `search-index-retry-exhausted` once and waits for the next ingest kick or a service restart (each starts one new
+  attempt). A successful pass resets the schedule.
+- A catch-up gives each item at most one attempt. An item that fails is not retried until the next catch-up (a service
+  restart, a pending-set overflow) or the next `search-index run`, so a failing item reaches `failed` across three
+  catch-ups or runs, not within one.
+- There is **no periodic timer**. The index can therefore be behind after a crash between commit and kick (fixed by
+  the catch-up at the next start), after a transient error, or after a deliberate operator action (`reset`, `prune`,
+  `--retry-failed`): follow those with `search-index run`. Every search response reports `backlog`, `failed`, `skipped`
+  and `gaps`, so a stale index is visible and never silent.
+- Each item is prepared before its transaction opens. A transaction writes the chunks first and then the status row, so
+  an item is fully indexed or untouched. Conflicting inserts are ignored, so the operator command and the service indexer
+  can run at the same time.
+- `serve` stops the indexer and the preparer before it closes its pools.
+
+### Operator commands
+
+Run as the migrator role (the service itself, `serve`, runs as the app role). `--schema <name>` is accepted as for every
+command. Output is one JSON document. Logs carry counts, item UUIDs and codes only.
+
+| Command | What it does |
+|---|---|
+| `search-index status [--project <key>]` | Read-only. Coverage per project and source (`scope`, `indexed`, `skipped`, `failed`, `backlog`), `failures_by_code`, rows of other versions, sizes of tables, TOAST and indexes, `last_indexed_at`, `index_version` and `fingerprint` |
+| `search-index run [--project <key>] [--source all\|document\|record] [--limit <n>] [--max-minutes <1..10080>] [--retry-failed] [--prepare-timeout-seconds <1..600>]` | Resumable backfill with the same worker preparer, then `ANALYZE` of the search tables. Prints `indexed`, `skipped`, `failed`, `backlog_remaining` and `seconds`. Exits 1 with `search-index-transient` when a transient database error stops the pass; run it again |
+| `search-index prune` | Deletes rows of other index versions |
+| `search-index reset --project <key>` or `--all` | Deletes the current version's rows for one project or for all. Exactly one of the two flags is required (exit 2 otherwise). Follow it with `run` |
+| `search-index uninstall --confirm-schema <name>` | Rollback (below). The name must equal the configured schema |
+
+```sh
+node service/bin/kordrun-audit.mjs search-index status --project example
+node service/bin/kordrun-audit.mjs search-index run --project example --max-minutes 30
+node service/bin/kordrun-audit.mjs search-index run --retry-failed
+node service/bin/kordrun-audit.mjs search-index reset --all
+node service/bin/kordrun-audit.mjs search-index prune
+```
+
+### Install, upgrade and rebuild
+
+- **Fresh installation:** `migrate` applies 0001 to 0003. Start `serve`. New records are indexed as they arrive.
+- **Upgrade from schema version 2:**
+  1. Make a verified backup and stop the service.
+  2. `migrate --status`, then `migrate`, then `migrate --status` (nothing pending).
+  3. Start the updated service. Its startup catch-up indexes the existing history in the background, or run
+     `search-index run` yourself first. Compare `search-index status` with the coverage in a search response.
+
+  Until the backfill finishes, searches work but report `complete: false` and list the missing items as `backlog`.
+- **Version bump, prune and reset:** a release that changes the indexed text, the redaction rules, the record view or the
+  chunking raises the index version. The new service's catch-up rebuilds it. `prune` then removes the old rows.
+  `reset --project` or `--all` followed by `run` rebuilds the current version without a deployment.
+- **Pre-release builds:** a database migrated by an unmerged pre-release build of migration 0003 (tests or local trials
+  only) is reset with `search-index uninstall --confirm-schema <name>` and then `migrate`.
+- **Failures.** Each pass uses one attempt ID, and a failed item writes one `search_failures` row per attempt. After three
+  distinct attempts it is `failed` and is left out of the backlog until `run --retry-failed`. Codes:
+
+  | Code | Cause |
+  |---|---|
+  | `transform-timeout` | preparation exceeded the time limit |
+  | `transform-error` | preparation threw or the worker crashed |
+  | `limit-exceeded` | a PostgreSQL limit (SQLSTATE class 54), or a saturated chunk that cannot be split further (see above) |
+  | `timeout` | a statement timeout (57014) |
+  | `db-error` | any other database error |
+
+  Only connection-level errors (network and TLS failures), SQLSTATE classes 08, 40 and 53, and codes 57P01 to 57P03 are
+  transient: they stop the pass and write **no** failure rows. Any other error tied to one item (another SQLSTATE,
+  an unexpected exception) writes a failure row for that item (`db-error`, or `limit-exceeded` or `timeout` where they
+  apply) and the pass continues.
+- **After a PostgreSQL major upgrade or a change to a text-search dictionary,** the stored `tsvector` values may no longer
+  match what the server produces for queries: run `reset --all`, then `run`. The fingerprint does not cover server
+  or Unicode tables.
+- **Rollback:** stop the service (the indexer must not run), run `search-index uninstall --confirm-schema <name>` **with
+  the new code**, then deploy the old code. Under the migration lock it drops the three search tables and the
+  configuration and removes `schema_migrations` version 3, and it refuses (`search-uninstall-refused`) if a later
+  migration is applied. The old service refuses a schema that still has version 3. Running `migrate` again with the new
+  code re-applies 0003, and a `run` then rebuilds the index.
+
+### Limits
+
+- **Coverage.** Search covers only indexed, redacted, review-visible text. `skipped` (non-UTF-8, NUL), `failed` and
+  backlog items are listed as gaps. An empty or short result is not proof that no evidence exists.
+- **Chunks.** Positive terms are matched within one chunk, not across a whole document. A phrase that spans a chunk
+  boundary and is longer than the roughly 200-character overlap can be missed. A literal of up to 200 characters is
+  always found.
+- **Repeated words and split chunks.** Terms, OR groups, prefixes and excluded words and prefixes are not narrowed by splitting. A chunk
+  that would hit PostgreSQL's position limits is split, or its item fails with `limit-exceeded` and shows as a gap. Four
+  approximations remain for split chunks:
+  1. *Phrase length.* A phrase is found only if one occurrence fits inside a single piece (or inside the parent's kept
+     positions). That is guaranteed when the occurrence spans at most about 202 characters, the same limit as at chunk
+     boundaries, and it now also applies at piece boundaries. Likewise, an excluded phrase (`-"phrase"`) whose only
+     occurrences no piece holds (past the parent's 255 kept positions and spanning more than about 202 characters across
+     a piece cut) does not exclude the item: the result is an extra item, never a hidden one.
+  2. *Long words.* A word of 256 to 2,047 characters that crosses a piece cut can be missing from the pieces. A phrase
+     containing such a word can be missed. Term matching is not affected (it uses the parent), but a `-item` on such a
+     word can exclude on the parent while no piece holds it. Queries are at most 200 characters, so no query word can be
+     that long; a prefix that matches such a word takes its excerpt from the parent.
+  3. *Ranking.* A parent is scored on its own vector with phrases loosened to their words, so split items usually rank
+     below comparable unsplit chunks. The order is still deterministic.
+  4. *Excerpt.* The excerpt shows one actual match. With several AND terms it may not show them together, since they can
+     be up to about 8,000 characters apart.
+- **Excerpts.** An excerpt is at most 320 characters and is anchored on an actual match: the first full occurrence of
+  the phrase, the window of 40 words that covers the most query terms in text mode, or the literal. The match position is
+  taken from PostgreSQL's stored positions and confirmed against the server, with no stemming done in JavaScript. If the
+  location cannot be confirmed, the excerpt falls back to the first exact occurrence of a query word, then to the start
+  of the chunk. Anchoring costs a few milliseconds per page; a page of entirely non-ASCII text is the slowest case.
+- **Language.** There is no Bulgarian stemmer (PostgreSQL ships none), so Bulgarian words match by exact lower-cased form
+  or with the prefix syntax `задач*`. ASCII words use English stemming and stop words.
+- **Unicode.** Word classes come from the JavaScript Unicode tables and do not depend on the database locale. The one
+  residual risk is a very recently assigned letter that the server's libc classifies differently.
+- **Literal mode.** It is a case-insensitive substring match with a word-boundary rule: if the literal starts or ends with a
+  letter or digit, the neighbouring character must not be one. `port` does not match `transport`, `port_conflict`
+  matches `E_PORT_CONFLICT` but not `export_conflict`, and `review.mjs` matches `src/lib/review.mjs:42`. It needs 2 to 200
+  characters with at least one letter or digit, and its `score` is `null`.
+- **Time budget.** One budget of 8 s covers every statement of a request (the client limit is 10 s). When it is spent the
+  answer is 503 `search-timeout`. The GIN indexes and their statistics are shared by all projects, so latency, plan shape
+  and whether a timeout occurs can depend coarsely on another project's data volume. Content, counts, ranks and
+  excerpts cannot.
+- **Cost per request.** Each search also computes coverage and gaps for its scope, which adds a roughly constant cost to
+  every request. Very common terms or prefixes scan most chunks instead of using the GIN index and are the slowest
+  queries; they are bounded by the 8 s budget.
+- **Counts and paging.** `total` is capped at 1,000 (`total_capped`). Paging serves results 0 to 999: `after` is 0 to 999
+  with any `limit` of 1 to 40, a page that reaches the cap is shortened, `next_after` is null at the cap or when no more
+  results remain, and an `after` of 1,000 or more is refused (400).
+- **Not measured yet.** PostgreSQL 13 and 14 (the literal-mode patterns are about 26 KB each; only PostgreSQL 18 has been
+  exercised) and the live service. Benchmark results are not recorded here.
+
+### Benchmark reproduction
+
+    node scripts/audit-search-bench.mjs [--scale small|representative] [--seed N] [--out FILE] [--assert]
+      [--runs N] [--ingest-batches N] [--ingest-interval-ms N] [--prepare-timeout-seconds N]
+
+The script runs against real PostgreSQL through `tests/pg-harness.mjs` (a throwaway cluster from `KORDRUN_TEST_PG_BIN` or
+`PGBIN`, or a supplied development database through `KORDRUN_TEST_PG_CENTRAL_FILE` with a per-run schema, never the
+`kordrun` database). The service handler and indexer run in the same process. It is not a test and is in no test list.
+
+- `--scale` is `small` (default, a smoke run of every phase) or `representative` (the planned dataset size).
+- `--seed N` makes the synthetic dataset deterministic.
+- `--out FILE` is where the JSON goes. It must be **outside the repository** (exit 2 otherwise). The default is a folder
+  in the system temporary directory.
+- `--runs N`, `--ingest-batches N`, `--ingest-interval-ms N` and `--prepare-timeout-seconds N` override the number of runs
+  per query class, the number of ingest batches, the pause between them and the preparation time limit.
+- `--assert` exits 1 and names the failing metrics when the plan's checks are not met: event-loop delay during catch-up,
+  ingest latency with the indexer on (during catch-up and at steady state), index use in the query plans (the GIN
+  full-text index for the ordinary text queries and the literal index for the identifier query), at least one
+  `transform-timeout` for the adversarial document during catch-up, and the secret check (the planted secret is not
+  found in any mode and is in no stored chunk). It is meaningful only at `--scale representative`.
+- Exit codes: 0 completed (or `--help`), 1 a failed `--assert` or a benchmark error, 2 invalid options, 3 PostgreSQL
+  unavailable.
+
+Results are not recorded in this document: they live in the task audit and the pull request.
 
 ## Retention, backup and deployment (not delivered)
 
