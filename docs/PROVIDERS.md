@@ -94,6 +94,18 @@ that session. It uses the role instructions and eligible project specialists fro
 protocol. Check the actual client's permissions and agent defaults before delegation.
 Read-only review is a separate assignment under the parent's sandbox.
 
+The Codex client must supply `CODEX_THREAD_ID` to runtime processes. Without it, use
+read-only inspection and report the limitation. An explicit bind by a fresh thread
+retires the previous coordinator. Bind before resuming changed configuration, then
+cancel or fail old interrupted calls and dispatch replacements with new identities.
+Never set the variable to an ID taken from an earlier session.
+
+Independent review covers the files present at dispatch and completion. Coordinator
+edits after approval require re-review of the changed content before readiness. An
+audit-only commit can retain approval. The runtime checks the local head, clean
+non-audit files and applicable verification evidence at readiness. See the
+[delivery instructions](../plugin/docs/CODEX.md#review-the-delivered-content).
+
 Only for initial bootstrap from a pre-provider runtime, `bind --provider codex --adopt-codex`
 can attach an unassigned task before its first worker dispatch, delivery or follow-up.
 It refuses an existing provider or other session binding. Preserve any earlier manual steps

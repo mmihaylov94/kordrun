@@ -10,7 +10,7 @@ import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir, projec
 import { openStore, pathKey } from './audit-store.mjs';
 import { STORE_ERROR_CODES } from './machine-local.mjs';
 import {
-  main as record, recordTask, readTaskRecords, outstandingReviewAreas, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
+  main as record, bindCodexSession, codexCaller, withEvidenceLock, readTaskRecords, outstandingReviewAreas, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
   workerState, OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
@@ -189,6 +189,7 @@ function prepareCentral(root) {
 
 export function startPortable({ cwd = process.cwd(), ...options }) {
   const provider = checkProvider(options.provider);
+  if (provider === 'codex') codexCaller();
   // S0-S1: read-only checks of the checkout and its configuration.
   const root = rootAt(cwd);
   if (provider === 'claude') requireUnmigratedHooksAbsent(root);
@@ -414,16 +415,19 @@ export function listBranchTasks(root, { branch, tasksRoot = 'docs/tasks', exclud
 // opted-in project. Kept as exports with their previous (root, taskPath, …) signatures.
 /** Bytes of one regular file inside the task directory; links, junctions and paths leaving the task are refused. */
 export const readTaskFile = (root, taskPath, rel, options) => filesFor(root).read(taskPath, rel, options);
+function mutateTaskFile(files, taskPath, operation, ...args) {
+  return withEvidenceLock(files.auditRoot, taskPath, parentOf(taskPath), () => files[operation](taskPath, ...args));
+}
 /** Write one file inside the task directory (temporary sibling, then link or rename into place). */
-export const writeTaskFile = (root, taskPath, rel, data, options) => filesFor(root).write(taskPath, rel, data, options);
+export const writeTaskFile = (root, taskPath, rel, data, options) => mutateTaskFile(filesFor(root), taskPath, 'write', rel, data, options);
 /** Exclusive creation of one file inside the task directory (verify run admission lock). */
-export const createTaskFile = (root, taskPath, rel, data) => filesFor(root).create(taskPath, rel, data);
+export const createTaskFile = (root, taskPath, rel, data) => mutateTaskFile(filesFor(root), taskPath, 'create', rel, data);
 /** Remove one regular file inside the task directory; false when it does not exist. */
-export const removeTaskFile = (root, taskPath, rel) => filesFor(root).remove(taskPath, rel);
+export const removeTaskFile = (root, taskPath, rel) => mutateTaskFile(filesFor(root), taskPath, 'remove', rel);
 /** Rename one regular file inside the task directory. */
-export const moveTaskFile = (root, taskPath, from, to) => filesFor(root).move(taskPath, from, to);
+export const moveTaskFile = (root, taskPath, from, to) => mutateTaskFile(filesFor(root), taskPath, 'move', from, to);
 /** Create one directory inside the task directory (parents created as needed). */
-export const makeTaskDir = (root, taskPath, rel, options) => filesFor(root).mkdir(taskPath, rel, options);
+export const makeTaskDir = (root, taskPath, rel, options) => mutateTaskFile(filesFor(root), taskPath, 'mkdir', rel, options);
 /** Entry names of one directory inside the task directory ([] when it does not exist). */
 export const listTaskDir = (root, taskPath, rel) => filesFor(root).list(taskPath, rel);
 /** True only for an existing regular file inside the task directory. */
@@ -502,31 +506,33 @@ function codexSession(files, taskPath) {
   const task = readTask(files.repoRoot, taskPath, undefined, files);
   checkProvider(task.provider);
   if (!session && task.provider !== 'codex') return null;
-  if (!session || (process.env.CODEX_THREAD_ID && session !== 'codex.' + process.env.CODEX_THREAD_ID)) {
+  if (session !== codexCaller()) {
     throw new Error('Bind the current Codex session before dispatch.');
   }
   return session;
 }
 function bindCodex(root, taskPath, actual, adopt) {
   const files = filesFor(root);
-  const { task, tasksRoot } = taskContext(root, taskPath, undefined, files);
-  if (!actual || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,192}$/.test(actual) ||
-      (process.env.CODEX_THREAD_ID && actual !== process.env.CODEX_THREAD_ID)) throw new Error('Supply the actual Codex thread ID.');
-  const session = 'codex.' + actual;
-  const previous = currentSession(files, taskPath);
+  const task = taskAt(root, taskPath, undefined, files);
+  // A fresh thread must be able to bind before resume can append changed configuration.
+  const tasksRoot = isConfiguredTask(files, taskPath, task)
+    ? verifyConfigured(root, taskPath, task, { files, checkRoot: true }).tasksRoot : ctx.BOOTSTRAP_POLICY.tasksRoot;
+  const session = codexCaller();
+  if (!actual || session !== 'codex.' + actual) throw new Error('Supply the actual Codex thread ID.');
   const storeDir = files.central ? null : projectStoreDir(root).dir;
-  if (adopt && !previous) {
-    const bindings = files.central ? auditSync.bindingsFor(files, taskPath)
-      : readBindings(root, { storeDir }).filter(b => b.task_path === taskPath).map(b => b.session_id);
-    if (task.provider || task.session_id || bindings.some(id => id !== session) ||
-        readTaskRecords(files.auditRoot, taskPath, { tasksRoot }).some(r => ['dispatch', 'delivery', 'follow-up'].includes(r.event.type))) {
-      throw new Error('Cannot adopt a task that already has a provider, binding or worker history.');
-    }
-  } else requireProvider(task, files, taskPath, 'codex');
-  // Do not open or register a session in the Claude collector. Retrying completes an interrupted bind.
-  const binding = files.central ? auditSync.bindCentral(files, taskPath, session) : bindTask(root, taskPath, session, { tasksRoot, storeDir });
-  if (session !== previous) recordTask(files.auditRoot, taskPath, { type: 'provider-session', provider: 'codex', session_id: session },
-    { tasksRoot, workflow: task.workflow, repository: { binding: session, adopt } });
+  const binding = bindCodexSession(files.auditRoot, taskPath, { tasksRoot, workflow: task.workflow, session, adopt,
+    bind(records, previous) {
+      if (adopt && !previous) {
+        const bindings = files.central ? auditSync.bindingsFor(files, taskPath)
+          : readBindings(root, { storeDir }).filter(b => b.task_path === taskPath).map(b => b.session_id);
+        if (task.provider || task.session_id || bindings.some(id => id !== session) ||
+            records.some(r => ['dispatch', 'delivery', 'follow-up'].includes(r.event.type))) {
+          throw new Error('Cannot adopt a task that already has a provider, binding or worker history.');
+        }
+      } else requireProvider(task, files, taskPath, 'codex', records);
+      // Do not open or register a session in the Claude collector. Retrying completes an interrupted bind.
+      return files.central ? auditSync.bindCentral(files, taskPath, session) : bindTask(root, taskPath, session, { tasksRoot, storeDir });
+    } });
   return { ...binding, provider: 'codex', token_capture: 'unknown' };
 }
 function existingStore() {
@@ -537,6 +543,13 @@ export function bindPortable(root, taskPath, session, { store = existingStore(),
   const { tasksRoot, task } = taskContext(root, taskPath, undefined, files);
   requireProvider(task, files, taskPath, 'claude');
   if (session?.startsWith('codex.')) throw new Error('Reserved Codex session namespace.');
+  // An unassigned bootstrap can be adopted between taskContext and local binding.
+  return withEvidenceLock(files.auditRoot, taskPath, tasksRoot, codex => {
+    if (codex) throw new Error('Provider mismatch. This task requires codex.');
+    return bindClaude(root, taskPath, session, tasksRoot, store, files);
+  });
+}
+function bindClaude(root, taskPath, session, tasksRoot, store, files) {
   requireUnmigratedHooksAbsent(root);
   prepare(root);
   const previous = store?.sessionRecord(session);
@@ -666,6 +679,47 @@ function reportTasksRoot(root, taskPath) {
   if (typeof taskPath !== 'string' || parentOf(taskPath) !== result.config.tasks.root) throw new Error(OUTSIDE_ROOT);
   return result.config.tasks.root;
 }
+// Called only inside the recorder's task lock. Use the same non-audit content
+// manifest as verification plus Git executable bits, which can differ from
+// filesystem modes when core.filemode is false.
+function codexReview(root, taskPath, tasksRoot, checkEvidenceSync) {
+  return {
+    reviewFingerprint() {
+      const { fingerprint, files } = manifestOf(root, { exclude: tasksRoot });
+      const modes = new Map();
+      const index = gitBytes(root, 'ls-files', '--stage', '-v', '-z').toString('utf8');
+      for (const row of index.split('\0')) {
+        const path = row.slice(row.indexOf('\t') + 1);
+        if (!row || path.startsWith(tasksRoot + '/')) continue;
+        // Only H is a normal tracked file. An S entry can be absent while HEAD
+        // changes, and lowercase tags hide changes from git status.
+        if (!row.startsWith('H ')) throw new Error('Review requires a full checkout without skip-worktree, assume-unchanged or unmerged entries.');
+        modes.set(path, row.startsWith('H 100755 '));
+      }
+      const executable = files.filter(item => modes.get(item.path) ?? Boolean(item.mode & 0o100)).map(item => item.path);
+      return sha256Raw(Buffer.from(JSON.stringify([fingerprint, executable])));
+    },
+    checkReady(event) {
+      const configuration = taskConfiguration(root, taskPath);
+      if (configuration.state === 'changed-unresolved') throw new Error('Resume before verifying the reviewed delivery.');
+      let verified = null;
+      if (configuration.config?.verification?.rules?.length || configuration.config?.manual_acceptance?.length || event.verification_path) {
+        if (!event.verification_path) throw new Error('Ready requires verification_path for the reviewed content.');
+        const { exitCode, output } = checkEvidenceSync(taskPath, event.verification_path, consumerDeps(root), { configuration });
+        if (exitCode !== 0 || output.status !== 'current' || output.pending.manual.length || output.pending.review_only.length) {
+          throw new Error('Ready requires current successful verification with no pending acceptance. Run verify check.');
+        }
+        verified = output.evidence_sha256;
+      }
+      if (git(root, 'rev-parse', 'HEAD') !== event.head_sha ||
+          git(root, 'status', '--porcelain', '--untracked-files=all', '--', '.', ':(exclude,literal)' + tasksRoot)) {
+        throw new Error('Ready requires a matching local HEAD and clean reviewed content outside the audit directory.');
+      }
+      return verified;
+    },
+  };
+}
+
 /** fingerprint: configured repositories exclude exactly <tasks.root>/; otherwise docs/tasks. */
 function fingerprintExclude(root) {
   if (!ctx.detectConfig(root).present) return ctx.BOOTSTRAP_POLICY.tasksRoot;
@@ -700,12 +754,12 @@ export function consumerDeps(root, cwd = root, command = null) {
     } : {}),
     readTaskFile: (taskPath, rel, options) => files.read(taskPath, rel, options),
     taskFileExists: (taskPath, rel) => files.exists(taskPath, rel),
-    writeTaskFile: (taskPath, rel, data, options) => files.write(taskPath, rel, data, options),
-    // verify run admission lock (F001 F1).
+    writeTaskFile: (taskPath, rel, data, options) => mutateTaskFile(files, taskPath, 'write', rel, data, options),
+    // Admission markers only. The runner must still release its lock after a rebind.
     createTaskFile: (taskPath, rel, data) => files.create(taskPath, rel, data),
     removeTaskFile: (taskPath, rel) => files.remove(taskPath, rel),
     moveTaskFile: (taskPath, from, to) => files.move(taskPath, from, to),
-    makeTaskDir: (taskPath, rel, options) => files.mkdir(taskPath, rel, options),
+    makeTaskDir: (taskPath, rel, options) => mutateTaskFile(files, taskPath, 'mkdir', rel, options),
     listTaskDir: (taskPath, rel) => files.list(taskPath, rel),
     // A bounded regular input file named relative to the working directory (ci wait --gates).
     readInputFile: (file, { maxBytes = 1024 * 1024 } = {}) => {
@@ -799,6 +853,15 @@ function testRecordHold(cwd) {
 async function consumer(command, args, root, cwd) {
   try {
     const deps = consumerDeps(root, cwd, command);
+    if ((command === 'verify' && ['run', 'focused'].includes(args[0])) || (command === 'ci' && args[0] === 'wait')) {
+      // Check before starting a process, then recheck under lock at each evidence write.
+      const configure = deps.taskConfiguration;
+      deps.taskConfiguration = (repo, taskPath, options) => {
+        const result = configure(repo, taskPath, options);
+        codexSession(deps.files, taskPath);
+        return result;
+      };
+    }
     let result;
     // verify run and ci wait are the only commands that start processes, through process-runner.mjs (imported only here).
     if (command === 'verify' && args[0] === 'run') {
@@ -1177,6 +1240,7 @@ async function run(command, args, root, cwd) {
       // Live project agent and skill checks for new and replacement dispatches (routing.mjs, detectConfig git pattern).
       code = await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
         repository: { ...routing.repositoryDeps(root, git), codexSession: () => codexSession(files, taskPath),
+          ...codexReview(root, taskPath, tasksRoot, (await import('./verification.mjs')).checkEvidenceSync),
           explicitProfiles: resolution => ctx.projectProfiles(root, resolution) }, ...(files.central ? { files } : {}),
         ...(typeof taskPath === 'string' ? { verifyLiveness: await verifyLiveness(files, taskPath), writerAdmission: await writerAdmission(files, taskPath) } : {}),
         ...(testRecordHold(cwd) ? { recordHold: testRecordHold(cwd) } : {}) });
@@ -1266,13 +1330,15 @@ async function run(command, args, root, cwd) {
       // C6: only tasks that already have progress records; otherwise the resume output is unchanged.
       const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
       if (provider === 'codex') resumed.provider = provider;
-      const progress = await resumeProgress(root, taskPath);
+      const files = filesFor(root);
+      // Inspection before explicit binding has no progress or sync side effects.
+      const owner = provider !== 'codex' || (process.env.CODEX_THREAD_ID && currentSession(files, taskPath) === codexCaller());
+      const progress = owner ? await resumeProgress(root, taskPath, files) : null;
       if (progress) resumed.progress = progress;
       // Opted-in projects: the audit store location for the coordinator, then a bounded automatic sync.
-      const files = filesFor(root);
       if (files.central) {
         resumed.audit = auditSync.auditView(files, taskPath);
-        const sync = await autoSyncFor(files, taskPath);
+        const sync = owner ? await autoSyncFor(files, taskPath) : null;
         if (sync) resumed.audit_sync = sync;
       }
       console.log(JSON.stringify(resumed, null, 2));

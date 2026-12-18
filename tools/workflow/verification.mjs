@@ -833,7 +833,13 @@ function inspectV2(env, rel, depth, visited, { evidence, entry, manifest, sha })
  * review-only rule reviewed), 1 stale, failed, incomplete or unreviewed review-only, 2 invalid evidence,
  * 3 unresolved configuration change. Other preconditions are thrown by deps.taskConfiguration (ERR_KORDRUN_PRECONDITION).
  */
-export async function checkEvidence(taskPath, file, deps, { configuration } = {}) {
+export async function checkEvidence(taskPath, file, deps, options) {
+  return checkEvidenceSync(taskPath, file, deps, options);
+}
+
+// The recorder holds a synchronous task lock while admitting a ready delivery.
+// Both entry points must evaluate the same evidence, including reuse and device scope.
+export function checkEvidenceSync(taskPath, file, deps, { configuration } = {}) {
   const current = configuration ?? deps.taskConfiguration(deps.root, taskPath);
   if (!current.configured) return { output: { kind: 'kordrun-verification-check', configured: false, configuration: NOT_RECORDED, guidance: GUIDANCE }, exitCode: 0 };
   if (current.state === 'changed-unresolved') return changedUnresolved(current);

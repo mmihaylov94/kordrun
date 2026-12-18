@@ -11,6 +11,8 @@ Codex entry points are `$kordrun-task`, `$kordrun-bug` and `$kordrun-follow-up` 
 [explicit setup](docs/PROVIDERS.md). Use the installed Codex adapter with the shared
 protocol. Keep the provider and actual worker identities across continuations. Never
 infer telemetry or switch providers when a mandatory capability is missing.
+Codex writes require the bound client's CODEX_THREAD_ID. After repairs, review the
+final content and include current verification evidence in ready delivery records.
 
 The portable user-level plugin lives in plugin/; install it explicitly as described in
 [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md), then use `/kordrun:task` or `/kordrun:bug` in a fresh

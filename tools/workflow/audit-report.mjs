@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { projectStoreDir, readEvents, readBindings, userStoreDir } from './agent-audit.mjs';
 import { openStore, pathKey } from './audit-store.mjs';
-import { dispatchRouting, readFollowUp, readTaskRecords } from './task-record.mjs';
+import { dispatchRouting, readFollowUp, readTaskRecords, withEvidenceLock } from './task-record.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'];
 const finiteCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -863,7 +863,8 @@ function scrubRoot(root, message) {
  * taskRoot is the task-file root (task-files.mjs): the repository (default) or a central audit tree. Telemetry sources come from
  * the repository's stores (collectSources) unless the runtime supplies them (`sources`, a central task's bound sessions).
  */
-export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir, taskRoot = root, sources: supplied } = {}) {
+export function exportReport(root, taskPath, options = {}) {
+  const { all = false, followUp, tasksRoot, taskRoot = root } = options;
   if (followUp && all) throw new Error('Follow-up export needs one task, not --all.');
   if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
   if (!all) {
@@ -873,13 +874,16 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     if (!existsSync(taskFile) || !lstatSync(taskFile).isFile() || lstatSync(taskFile).isSymbolicLink()) {
       throw new Error('Task record is missing or is not a regular file.');
     }
-    const metadata = JSON.parse(readFileSync(taskFile, 'utf8'));
-    if (metadata.provider === 'codex' || supplied?.provider === 'codex') {
-      const bindings = readTaskRecords(taskRoot, taskPath, { tasksRoot })
-        .filter(r => r.event.type === 'provider-session')
-        .map(r => ({ task_path: taskPath, session_id: r.event.session_id }));
-      supplied = { provider: 'codex', bindings, events: [], excluded: { foreign_root_sessions: [] } };
-    }
+    return withEvidenceLock(taskRoot, taskPath, tasksRoot, codex => writeReport(root, taskPath, options, codex));
+  }
+  return writeReport(root, taskPath, options);
+}
+function writeReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir, taskRoot = root, sources: supplied }, codex) {
+  if (!all && (codex || supplied?.provider === 'codex')) {
+    const bindings = readTaskRecords(taskRoot, taskPath, { tasksRoot })
+      .filter(r => r.event.type === 'provider-session')
+      .map(r => ({ task_path: taskPath, session_id: r.event.session_id }));
+    supplied = { provider: 'codex', bindings, events: [], excluded: { foreign_root_sessions: [] } };
   }
   const store = storeDir ?? projectStoreDir(root).dir;
   const sources = supplied ?? collectSources(root, { dataDir, storeDir: store });

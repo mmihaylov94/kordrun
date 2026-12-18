@@ -10,6 +10,11 @@ launch agents, approve work, run checks, query GitHub, clear context or change p
 For Codex, [CODEX.md](CODEX.md) specifies how to bind and dispatch. Runtime bind
 appends a `provider-session` event when the actual parent changes. Each Codex
 dispatch uses the returned `codex_profile` in place of Claude profile fields.
+Use a client that supplies CODEX_THREAD_ID. Only the current parent may mutate the audit.
+The recorder adds `review_fingerprint` to Codex review dispatches. For a Codex ready
+delivery with verification rules or manual acceptance requirements, pass `verification_path` relative to the task.
+The recorder adds `verification_sha256` after checking the evidence. Both generated fields
+are reserved for the runtime.
 These additive records require an updated reader. Earlier records keep their format.
 
 Save a UTF-8 JSON input under the ignored scratch directory reported by runtime prepare and invoke

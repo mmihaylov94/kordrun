@@ -24,13 +24,17 @@ bindings replace Claude-specific instructions throughout those files.
   workflow for task or bug). A bare path resumes unfinished work. New instructions
   belong to the next numbered follow-up. Follow-up requires a path and request.
   Never start another task to recover a missing audit or unsupported provider.
-- After start or resume run `bind <task-dir> --provider codex --session <actual-thread-id>`.
-  Read CODEX_THREAD_ID from this process, or use the actual thread ID supplied by the
-  client. If unavailable, stop and checkpoint. The returned session_id, including the
+- Require the client's CODEX_THREAD_ID before starting or writing. If it is unavailable,
+  stop and report the blocker in chat. Never copy a thread ID from history into the environment.
+  Run `bind <task-dir> --provider codex --session <actual-thread-id>` with that ID.
+  On a fresh thread bind before a resume that must record configuration changes. Resume
+  again after binding. A new binding retires the previous coordinator. The returned session_id, including the
   codex. prefix, belongs in follow-up start/continue records. Read status, ledger,
   prompts and evidence before recovering. Record interrupted workers honestly. On a
   new thread use reconstructed context and replacements, retaining logical worker IDs.
   For an interrupted active round record continue with a new prompt before resuming.
+  Cancel or fail unfinished calls from the retired thread with truthful evidence before
+  replacing them. Do not mark an old worker's assignment completed in the new session.
   Never edit old records or silently drop a failed or cancelled call.
 
 ## Native dispatch
@@ -77,3 +81,21 @@ READ ONLY is an assignment constraint. Stop if a mandatory permission boundary i
    for the task and each follow-up. Run sync and report pending items or blocked gates.
    This adapter relies on intentional records. There is no transcript scan or Codex
    token collector. Do not equate missing telemetry with missing audit evidence.
+
+## Review the delivered content
+
+The recorder captures the non-audit content fingerprint when dispatching an independent
+reviewer. Any edit during review requires recording an interrupted result and a new review.
+After a coordinator or worker repair, compare the final content with the reviewed content.
+Cover all areas of this PR on the final content, including previously requested areas.
+Use a new independent dispatch after a writer finishes or follow-up scope changes.
+An older review without a captured fingerprint cannot certify a new ready delivery.
+
+Publish a draft with explicit open items while gates remain. For ready delivery, commit
+the reviewed content, check that the local head matches the observed PR source commit and
+recheck hosted CI. Review requires a full checkout without hidden Git index changes.
+For projects with verification rules or manual acceptance requirements, include `verification_path` on
+the ready delivery event, for example `"verification_path": "evidence/003-verification.json"`.
+The runtime checks that evidence again and stores its SHA-256. A permitted reused result
+can satisfy verification. Changes confined to the configured task directory keep the
+content fingerprint intact. A new head still needs its own publication and hosted checks.

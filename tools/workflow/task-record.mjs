@@ -126,12 +126,16 @@ function taskLocation(taskPath, tasksRoot) {
   return { tasksRoot: base, taskId: taskPath.slice(prefix.length) };
 }
 // taskRoot is the task-file root (task-files.mjs): the repository, or a central audit tree for opted-in projects.
-function taskDirectory(taskRoot, taskPath, tasksRoot) {
+function locateTask(taskRoot, taskPath, tasksRoot) {
   taskLocation(taskPath, tasksRoot);
   const canonicalRoot = realpathSync(taskRoot);
   registerTaskRoot(canonicalRoot);
   const task = directory(canonicalRoot, taskPath);
   const metadata = JSON.parse(readFileSync(file(task, 'task.json'), 'utf8'));
+  return { task, metadata };
+}
+function taskDirectory(taskRoot, taskPath, tasksRoot) {
+  const { task, metadata } = locateTask(taskRoot, taskPath, tasksRoot);
   if (!object(metadata) || metadata.id !== taskPath.split('/').at(-1)) throw new Error('Task identity does not match its directory.');
   return task;
 }
@@ -172,7 +176,7 @@ const WORKFLOWS = Object.keys(LIGHTWEIGHT_ROLES);
 // Batched recording: one input file, one immutable record per event, all validated before anything is written.
 const BATCH_ID = /^B[0-9]{3,6}$/;
 const MAX_BATCH_EVENTS = 50;
-const RUNTIME_ONLY_TYPES = ['config-resolution', 'task-override', 'progress-state'];
+const RUNTIME_ONLY_TYPES = ['config-resolution', 'task-override', 'progress-state', 'provider-session'];
 const batchId = ordinal => 'B' + String(ordinal).padStart(3, '0');
 // Repair rounds and review coverage (issue #22; record-time rules only, replay never rejects on them).
 const REPAIR_BUDGET = 2;
@@ -542,7 +546,7 @@ function normalize(input, mode = 'input') {
     event = { type, provider: input.provider, session_id: input.session_id };
   } else if (type === 'dispatch') {
     keys(input, ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'runtime_id', 'profile', 'profile_evidence', 'phase', 'group', 'dependencies', 'ownership', 'snapshot', 'prompt_path', 'reason',
-      'agent', 'skills', 'repair_round', 'review_areas', 'codex_profile'], ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
+      'agent', 'skills', 'repair_round', 'review_areas', 'codex_profile', ...(mode === 'stored' ? ['review_fingerprint'] : [])], ['type', 'dispatch_id', 'worker_id', 'mode', 'role', 'prompt_path']);
     event = { type, dispatch_id: input.dispatch_id, worker_id: input.worker_id, mode: input.mode, role: input.role,
       runtime_id: optionalText(input.runtime_id), profile: input.profile ?? null, phase: optionalText(input.phase), group: optionalText(input.group),
       dependencies: strings(input.dependencies), ownership: strings(input.ownership), snapshot: optionalText(input.snapshot), prompt_path: input.prompt_path, reason: optionalText(input.reason) };
@@ -556,6 +560,10 @@ function normalize(input, mode = 'input') {
       if (!object(profile) || profile.provider !== 'codex' || !text(profile.session_id, 200) ||
           event.role !== 'kordrun:' + profile.role || input.profile_evidence || event.profile !== null) throw new Error('Invalid Codex profile.');
       event.codex_profile = structuredClone(profile);
+    }
+    if (Object.hasOwn(input, 'review_fingerprint')) {
+      if (event.role !== 'kordrun:code-reviewer' || !event.codex_profile || !HEX64.test(input.review_fingerprint)) throw new Error('Invalid Codex review fingerprint.');
+      event.review_fingerprint = input.review_fingerprint;
     }
     if (event.profile !== null) {
       keys(event.profile, ['model', 'effort'], ['model', 'effort']);
@@ -613,8 +621,17 @@ function normalize(input, mode = 'input') {
     event = { type, stage: input.stage, next_action: input.next_action, open_items: strings(input.open_items), summary: optionalText(input.summary) };
     if (!text(event.stage, 200) || !text(event.next_action) || !validStrings(event.open_items) || (event.summary !== null && !text(event.summary))) throw new Error('Invalid checkpoint.');
   } else if (type === 'delivery') {
-    keys(input, ['type', 'state', 'evidence_path', 'head_sha', 'pr_url', 'open_items'], ['type', 'state', 'evidence_path']);
+    keys(input, ['type', 'state', 'evidence_path', 'head_sha', 'pr_url', 'open_items', 'verification_path',
+      ...(mode === 'stored' ? ['verification_sha256'] : [])], ['type', 'state', 'evidence_path']);
     event = { type, state: input.state, evidence_path: input.evidence_path, head_sha: input.head_sha ?? null, pr_url: input.pr_url ?? null };
+    if (Object.hasOwn(input, 'verification_path')) {
+      if (event.state !== 'ready' || !pathOK(input.verification_path)) throw new Error('Invalid ready verification path.');
+      event.verification_path = input.verification_path;
+    }
+    if (Object.hasOwn(input, 'verification_sha256')) {
+      if (!event.verification_path || !HEX64.test(input.verification_sha256)) throw new Error('Invalid ready verification digest.');
+      event.verification_sha256 = input.verification_sha256;
+    }
     // Old immutable records omitted this field; retain that distinction when reading history.
     if (Object.hasOwn(input, 'open_items')) {
       if (!validStrings(input.open_items)) throw new Error('Delivery open_items must be an explicit list.');
@@ -1397,13 +1414,39 @@ function enforceCodexIdentity(records, dispatch, runtimeId) {
   }
 }
 
+// Only the installed runtime can attest the live checkout. In particular a caller's
+// descriptive snapshot (also present in older histories) is never an approval.
+function reviewFingerprint(repository) {
+  const value = repository?.reviewFingerprint?.();
+  if (!HEX64.test(value)) throw new Error('Use the plugin runtime to capture independent Codex review content.');
+  return value;
+}
+
 // A binding is an explicit opt-in. Provider and session come from the task history under
 // the same lock as the dispatch, never from an untrusted event's choice of profile.
+const bindingPermit = Symbol('provider-session');
+export function codexCaller() {
+  const thread = process.env.CODEX_THREAD_ID;
+  if (!thread || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,192}$/.test(thread)) {
+    throw new Error('Codex requires the actual thread ID in CODEX_THREAD_ID.');
+  }
+  return 'codex.' + thread;
+}
+
+// Check the durable binding, including explicit adoption of a pre-provider task.
+// Call under the task lock or the evidence lock, both of which exclude a rebind.
+function requireOwner(task, records) {
+  const session = records.findLast(r => r.event.type === 'provider-session')?.event.session_id;
+  if (!session && JSON.parse(readFileSync(file(task, 'task.json'), 'utf8')).provider !== 'codex') return;
+  if (codexCaller() !== session) throw new Error('Bind the current Codex session before modifying this task.');
+  return session;
+}
+
 function enforceProvider(task, records, event, installedProfiles, repository) {
   const session = records.findLast(r => r.event.type === 'provider-session')?.event.session_id;
   const metadata = JSON.parse(readFileSync(file(task, 'task.json'), 'utf8'));
   if (event.type === 'provider-session') {
-    if (repository?.binding !== event.session_id) throw new Error('Use runtime bind to record a provider session.');
+    if (repository?.[bindingPermit] !== event.session_id) throw new Error('Use runtime bind to record a provider session.');
     if (!session && metadata.provider !== 'codex' && (!repository.adopt || metadata.provider || metadata.session_id ||
         records.some(r => ['dispatch', 'delivery', 'follow-up'].includes(r.event.type)))) {
       throw new Error('Cannot adopt a task with a previous provider or worker history.');
@@ -1411,6 +1454,7 @@ function enforceProvider(task, records, event, installedProfiles, repository) {
     return;
   }
   if (!session && metadata.provider !== 'codex') {
+    if (event.verification_path) throw new Error('A ready verification path requires a Codex task.');
     if (event.codex_profile) throw new Error('Codex dispatch requires a Codex task.');
     if (event.type === 'dispatch') enforceProfile(task, records, event, installedProfiles, repository);
     return;
@@ -1429,13 +1473,31 @@ function enforceProvider(task, records, event, installedProfiles, repository) {
         r.event.dispatch_id === review.event.dispatch_id && r.event.outcome === 'completed' && r.event.review_coverage?.every(c => c.status === 'covered'))) {
       throw new Error('Ready requires completed independent Codex review of the latest scope after all writers finish.');
     }
+    const fingerprint = reviewFingerprint(repository);
+    const { review: areas, dispatches } = stateFor(records);
+    // Re-requesting just one area cannot carry forward coverage from a different tree.
+    const current = new Map([...(areas.bound.get(event.pr_url) ?? []), ...areas.unbound]);
+    if (review.event.review_fingerprint !== fingerprint || [...current.values()].some(area => {
+      const request = dispatches.get(area.dispatch_id);
+      return request.event.review_fingerprint !== fingerprint || request.result?.outcome !== 'completed';
+    })) throw new Error('Ready requires independent Codex review of the final content for all requested areas.');
+    if (!repository.checkReady) throw new Error('Use the plugin runtime to verify the reviewed delivery head.');
+    const verified = repository.checkReady(event);
+    if (verified) event.verification_sha256 = verified;
   }
   if (!['dispatch', 'result'].includes(event.type)) return;
   const dispatch = event.type === 'dispatch' ? event : records.find(r => r.event.type === 'dispatch' && r.event.dispatch_id === event.dispatch_id)?.event;
   if (!dispatch) throw new Error('Unknown Codex dispatch.');
+  if (event.type === 'result' && dispatch.codex_profile?.session_id !== session && !['failed', 'cancelled'].includes(event.outcome)) {
+    throw new Error('Dispatch belongs to an earlier Codex session. Cancel or fail it and dispatch a replacement.');
+  }
   if (event.runtime_id !== null) enforceCodexIdentity(records, dispatch, event.runtime_id);
   if (event.type === 'result') {
     if (event.outcome === 'completed' && !event.runtime_id && !dispatch.runtime_id) throw new Error('Completed Codex result requires an actual worker ID.');
+    if (event.outcome === 'completed' && dispatch.role === 'kordrun:code-reviewer' &&
+        dispatch.review_fingerprint !== reviewFingerprint(repository)) {
+      throw new Error('Review content changed or was never captured. Record an interrupted result and request independent review again.');
+    }
     return;
   }
   const role = PROFILE_ROLE.exec(event.role)?.[1];
@@ -1448,6 +1510,7 @@ function enforceProvider(task, records, event, installedProfiles, repository) {
     throw new Error('Join active writers before dispatching an independent Codex review.');
   }
   if (role !== 'code-reviewer' && event.review_areas) throw new Error('Only the independent reviewer can cover review areas.');
+  if (role === 'code-reviewer') event.review_fingerprint = reviewFingerprint(repository);
   if (['implementer', 'test-writer'].includes(role) && (!event.ownership.length || readOnly(event))) throw new Error('Codex writers need explicit file ownership.');
   const state = workerState(records);
   const { anchor, reuseContext } = evaluationInput(state, event.worker_id);
@@ -1808,8 +1871,11 @@ function writeViews(task, records, targets) {
   return output;
 }
 export function renderTask(root, taskPath, { adoptLegacy = false, tasksRoot } = {}) {
-  const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
-  return { records, ...writeViews(task, records, viewTargets(task, adoptLegacy)) };
+  return withRecorderLock(root, taskPath, tasksRoot, task => {
+    const records = readRecords(task);
+    requireOwner(task, records);
+    return { records, ...writeViews(task, records, viewTargets(task, adoptLegacy)) };
+  });
 }
 /** The recording time; `now` (a Date, epoch milliseconds or an ISO time) is for tests with fixed clocks only. */
 function recordingTime(now) {
@@ -1829,16 +1895,19 @@ export function recordTask(root, taskPath, input, options = {}) {
   if (options.workflow !== undefined && options.workflow !== null && !WORKFLOWS.includes(options.workflow)) {
     throw new Error('Unknown task workflow; use feature or bug (or omit it for a legacy task).');
   }
-  taskDirectory(root, taskPath, options.tasksRoot);
-  const write = () => (object(input) && input.type === 'batch'
+  return withRecorderLock(root, taskPath, options.tasksRoot, () => object(input) && input.type === 'batch'
     ? recordBatchLocked(root, taskPath, input, options) : recordTaskLocked(root, taskPath, input, options));
+}
+function withRecorderLock(root, taskPath, tasksRoot, write) {
+  const task = taskDirectory(root, taskPath, tasksRoot);
   let started = false;
   try {
-    return withTaskLock(root, taskPath, () => { started = true; return write(); });
+    return withTaskLock(root, taskPath, () => { started = true; return write(task); });
   } catch (error) {
     // The lock lives in git's worktree directory. The runtime and CLI always pass a git top level; only a direct API caller
-    // with a root outside any git repository (which no other checkout can share) writes without it, as before.
-    if (!started && error?.code !== TASK_LOCKED && /not a git repository/i.test(String(error?.stderr ?? '') + ' ' + String(error?.message ?? ''))) return write();
+    // with a legacy task outside any git repository writes without it. Codex requires a lock for every mutation.
+    if (!started && error?.code !== TASK_LOCKED && /not a git repository/i.test(String(error?.stderr ?? '') + ' ' + String(error?.message ?? '')) &&
+        !requireOwner(task, readRecords(task))) return write(task);
     throw error;
   }
 }
@@ -1863,6 +1932,7 @@ function newRecord(task, records, input, { installedProfiles, workflow, fixedTim
 function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness, writerAdmission, recordHold } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
+  if (!repository?.[bindingPermit]) requireOwner(task, records);
   const record = newRecord(task, records, input, { installedProfiles, workflow, fixedTime, repository, verifyLiveness });
   const targets = viewTargets(task, adoptLegacy);
   const admission = admitWriters([record.event], { writerAdmission, verifyLiveness });
@@ -1887,6 +1957,7 @@ function recordTaskLocked(root, taskPath, input, { adoptLegacy = false, tasksRoo
 function recordBatchLocked(root, taskPath, input, { adoptLegacy = false, tasksRoot, installedProfiles, now, workflow, repository, verifyLiveness, writerAdmission, recordHold } = {}) {
   const fixedTime = now === undefined || now === null ? null : recordingTime(now);
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
+  requireOwner(task, records);
   const fail = message => { throw new Error('Invalid batch: ' + message + '.'); };
   if (!object(input) || Object.keys(input).some(key => !['type', 'batch_id', 'events'].includes(key)) || !Object.hasOwn(input, 'batch_id') || !Object.hasOwn(input, 'events')) {
     fail('supply exactly {type: "batch", batch_id, events}');
@@ -2008,6 +2079,7 @@ export function initializeTask(root, taskPath, { taskBytes, prompt, resolution, 
   let metadata;
   try { metadata = JSON.parse(utf8.decode(Buffer.from(taskBytes))); } catch { throw new Error('Proposed task.json must be UTF-8 JSON.'); }
   if (!object(metadata) || metadata.id !== taskId) throw new Error('Task identity does not match its directory.');
+  if (metadata.provider === 'codex') codexCaller();
   const content = resolutionText(root, taskId, resolution, warnings);
   const event = configEvent('start', resolution.project_id, taskId, [], null, 1);
   const canonical = realpathSync(root);
@@ -2063,6 +2135,7 @@ export function appendConfigResolution(root, taskPath, options = {}) {
 }
 function appendConfigResolutionLocked(root, taskPath, { phase = 'resume', resolution, warnings = [], changedSources = [], note = null, adoptLegacy = false, tasksRoot } = {}) {
   const task = taskDirectory(root, taskPath, tasksRoot), taskId = taskLocation(taskPath, tasksRoot).taskId, records = readRecords(task);
+  requireOwner(task, records);
   const content = resolutionText(root, taskId, resolution, warnings);
   const ordinal = records.filter(record => record.event.type === 'config-resolution').length + 1;
   const event = configEvent(phase, resolution.project_id, taskId, changedSources, note, ordinal);
@@ -2335,6 +2408,54 @@ export function withTaskLock(root, taskPath, write) {
   }
 }
 
+// Verification can hold its admission lock while publishing evidence. Never ask
+// for the recorder lock there (writer admission takes them in the other order).
+// Bind takes both locks, while a synchronous evidence write takes only this one.
+function withSessionLock(root, taskPath, write) {
+  // Independent evidence writers (including verify joiners) may overlap. Wait
+  // briefly for publication, never retry a callback that has already started.
+  const until = Date.now() + 2000;
+  let started = false;
+  for (;;) {
+    try {
+      return withTaskLock(root, taskPath + ':provider', () => {
+        started = true;
+        return { value: write() };
+      }).value;
+    } catch (error) {
+      if (started || error?.code !== TASK_LOCKED || Date.now() >= until) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+}
+
+export function withEvidenceLock(root, taskPath, tasksRoot, write) {
+  const { task, metadata } = locateTask(root, taskPath, tasksRoot);
+  // Legacy reports can predate task IDs. An unassigned bootstrap, however,
+  // can be adopted by Codex without rewriting task.json.
+  if (metadata.provider !== 'codex' && (metadata.provider || metadata.session_id || metadata.runtime !== 'kordrun-bootstrap-v1')) return write();
+  if (metadata.id !== basename(task)) throw new Error('Task identity does not match its directory.');
+  return withSessionLock(root, taskPath, () => {
+    const records = recordNames(task).map((name, i) => parseRecord(task, name, i + 1));
+    return write(Boolean(requireOwner(task, records)));
+  });
+}
+
+export function bindCodexSession(root, taskPath, { tasksRoot, workflow, session, adopt, bind }) {
+  const task = taskDirectory(root, taskPath, tasksRoot);
+  return withTaskLock(root, taskPath, () => withSessionLock(root, taskPath, () => {
+    if (session !== codexCaller()) throw new Error('Supply the actual Codex thread ID.');
+    const records = readRecords(task);
+    const sessions = records.filter(r => r.event.type === 'provider-session').map(r => r.event.session_id);
+    const previous = sessions.at(-1);
+    if (session !== previous && sessions.includes(session)) throw new Error('Cannot rebind a superseded Codex session.');
+    const binding = bind(records, previous);
+    if (session !== previous) recordTaskLocked(root, taskPath, { type: 'provider-session', provider: 'codex', session_id: session },
+      { tasksRoot, workflow, repository: { [bindingPermit]: session, adopt } });
+    return { binding };
+  })).binding;
+}
+
 /**
  * Write the next resolution evidence exclusively, under the task write lock. `relative` is config/NNN-resolution.json for the next ordinal, which no
  * verified record references (record N's resolution_path is checked against its ordinal). A file already there was left by
@@ -2371,6 +2492,7 @@ export function appendTaskOverride(root, taskPath, options = {}) {
 }
 function appendTaskOverrideLocked(root, taskPath, { override, resolution, warnings = [], tasksRoot, note = null } = {}) {
   const task = taskDirectory(root, taskPath, tasksRoot), taskId = taskLocation(taskPath, tasksRoot).taskId, records = readRecords(task);
+  requireOwner(task, records);
   if (!object(override) || typeof override.quote !== 'string') throw new Error('Supply the override and its quote.');
   const previous = taskOverrideRecords(records);
   if (previous.length >= MAX_OVERRIDES) throw new Error('Task override limit exceeded.');
@@ -2422,6 +2544,7 @@ export function appendProgressStates(root, taskPath, events, options = {}) {
 }
 function appendProgressStatesLocked(root, taskPath, events, { tasksRoot, now } = {}) {
   const task = taskDirectory(root, taskPath, tasksRoot), records = readRecords(task);
+  requireOwner(task, records);
   const planned = typeof events === 'function' ? events(records.map(record => structuredClone(record))) : events;
   if (!Array.isArray(planned)) throw new Error('Supply a list of progress-state events.');
   if (!planned.length) return { appended: [], records };

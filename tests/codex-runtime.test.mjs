@@ -6,9 +6,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { openStore } from '../tools/workflow/audit-store.mjs';
-import { recordTask } from '../tools/workflow/task-record.mjs';
+import { withTaskLock } from '../tools/workflow/task-record.mjs';
 import { centralTaskFiles, syncTask, verifyTask } from '../tools/workflow/audit-sync.mjs';
-import { createProject, defaultConfig } from './runtime-fixtures.mjs';
+import { createProject, defaultConfig, readTree } from './runtime-fixtures.mjs';
 
 const codex = ['--provider', 'codex'];
 const route = (scope = null) => ({
@@ -155,8 +155,7 @@ test('Codex preserves multiline scope, guards provider and route, and keeps revi
   record(result('D002', 'writer', coverage), /runtime|identity|independent|worker/i);
   const bad = result('D002', 'writer', coverage);
   for (const alias of ['writer', '/root', '/root/writer/', '/root//writer', '/root/./writer', '/root/x/../writer', '/root/Writer']) {
-    assert.throws(() => recordTask(p.root, task, { ...bad, runtime_id: session + ':' + alias },
-      { tasksRoot: p.config.tasks.root, workflow: 'feature' }), /canonical/i);
+    record({ ...bad, runtime_id: session + ':' + alias }, /canonical/i);
   }
   record(result('D002', 'reviewer', coverage));
 
@@ -214,6 +213,286 @@ test('Codex bug recovery replaces a worker when its parent changes, even outside
   record(dispatch('D004', 'bug-investigator', 'replacement', { ownership: ['READ ONLY'] }));
   record(result('D004', 'investigator', { runtime_id: 'codex.parent-c:' + uuid }), /reused/i);
   record(result('D004', 'investigator/next'));
+});
+
+const sessionError = /session|CODEX_THREAD_ID|thread ID/i;
+const reviewError = /review|latest scope/i;
+const coverage = { review_coverage: [{ area: 'docs', status: 'covered', note: null }] };
+
+function changeReadme(p, text) {
+  p.write('README.md', text + '\n');
+  p.git('commit', '-qm', text, '--', 'README.md');
+  return p.git('rev-parse', 'HEAD');
+}
+
+function reviewing(t, config = null) {
+  const p = project(t, config);
+  const task = p.start('review', codex).taskPath;
+  const session = bind(p, task);
+  const w = workflow(p, task);
+  const review = (id, mode = 'resume') => w.record(w.dispatch(id, 'code-reviewer', mode, {
+    ownership: ['READ ONLY'], review_areas: [{ id: 'docs', description: 'Check the README.' }],
+  }));
+  const approve = (id, refusal) => w.record(w.result(id, 'reviewer', coverage), refusal);
+  const publication = () => {
+    const head_sha = p.git('rev-parse', 'HEAD');
+    return { type: 'delivery', state: 'published', open_items: [], head_sha,
+      evidence_path: w.put('evidence/' + head_sha + '.md', 'Draft at ' + head_sha),
+      pr_url: 'https://github.com/owner/rt-demo/pull/42' };
+  };
+  const publish = () => {
+    const event = publication();
+    w.record(event);
+    return { ...event, state: 'ready' };
+  };
+  const repair = (round, owner = 'coordinator', scope = null) => ({
+    type: 'repair-round', scope, round, finding_ids: ['F1'], findings_by_owner: { [owner]: ['F1'] },
+    reviewer: 'W-code-reviewer', findings_path: w.put('reviews/' + round + '.md', 'Finding for round ' + round),
+  });
+  w.record(route());
+  w.record(w.dispatch('D001', 'implementer', 'new'));
+  changeReadme(p, 'Implemented');
+  w.record(w.result('D001', 'writer'));
+  review('D002', 'new');
+  return { p, task, session, ...w, review, approve, repair, publication, publish };
+}
+
+test('F002 superseded parent cannot complete an outstanding review, publish or certify, current parent can recover', t => {
+  const { p, task, profile, review, record, result, approve, publication, publish, repair, put } = reviewing(t);
+  const completed = result('D002', 'reviewer', coverage);
+  const parent = name => { p.env.CODEX_THREAD_ID = p.env.CODEX_SESSION_ID = name; };
+  parent('parent-b');
+  p.ok(['resume', task, ...codex]);
+  const current = bind(p, task);
+  parent('parent-a');
+  p.fail(profile('implementer'), sessionError);
+  record(completed, sessionError);
+  record({ type: 'batch', batch_id: 'B001', events: [completed, publication()] }, sessionError);
+  parent('parent-b');
+  record(completed, /earlier Codex session|cancel|replacement/i);
+  record({ type: 'result', dispatch_id: 'D002', outcome: 'cancelled', runtime_id: null,
+    result_path: put('agents/D002-cancelled.md', 'Previous parent unavailable.') });
+  review('D003', 'replacement');
+  approve('D003');
+  assert.deepEqual(p.records(task).filter(r => r.event.type === 'result').map(({ event }) => [event.outcome, event.runtime_id]), [
+    ['completed', 'codex.parent-a:/root/writer'], ['cancelled', null], ['completed', 'codex.parent-b:/root/reviewer'],
+  ]);
+  parent('parent-a');
+  record(publication(), sessionError);
+  record(repair(1), sessionError);
+  record({ type: 'outcome', follow_up_id: null, outcome: 'completed', evidence_path: put('outcomes/001.md', 'Done.') }, sessionError);
+  const start = { type: 'follow-up', action: 'start', follow_up_id: 'F001', session_id: current,
+    context_mode: 'continued', prompt_path: put('follow-ups/F001/prompt.md', 'Edit the heading.') };
+  record(start, sessionError);
+  parent('parent-b');
+  const ready = publish();
+  parent('parent-a');
+  record(ready, sessionError);
+  parent('parent-b');
+  record(ready);
+  record(start);
+  parent('parent-a');
+  record({ type: 'follow-up', action: 'finish', follow_up_id: 'F001', outcome: 'completed',
+    evidence_path: put('follow-ups/F001/outcomes/001.md', 'Done.') }, sessionError);
+});
+
+test('F002 missing thread identity fails closed even when CODEX_SESSION_ID still matches', t => {
+  const p = project(t, null);
+  const task = p.start('missing-thread', codex).taskPath;
+  bind(p, task);
+  delete p.env.CODEX_THREAD_ID;
+  const { record, profile } = workflow(p, task);
+  const before = p.taskFiles(task);
+  record(route(), sessionError);
+  p.fail(profile('implementer'), sessionError);
+  p.fail(['bind', task, ...codex, '--session', 'parent-a'], sessionError);
+  p.ok(['progress', task]);
+  assert.deepEqual(p.taskFiles(task), before);
+});
+
+test('F002 bind and record serialize, retired sessions cannot reclaim the task or regenerate views', t => {
+  const p = project(t, null);
+  const task = p.start('ownership', codex).taskPath;
+  bind(p, task);
+  const { record } = workflow(p, task);
+  const batch = { type: 'batch', batch_id: 'B001', events: [route()] };
+  record(batch);
+  const b = { env: { CODEX_THREAD_ID: 'parent-b' } };
+  const rebind = ['bind', task, ...codex, '--session', 'parent-b'];
+  const initial = p.taskFiles(task);
+  withTaskLock(p.root, task, () => {
+    p.fail(rebind, /lock/i, b);
+    record(batch, /lock/i);
+    return {};
+  });
+  assert.deepEqual(p.taskFiles(task), initial);
+  p.ok(rebind, b);
+  const before = p.taskFiles(task);
+  record(batch, sessionError);
+  for (const command of [['bind', task, ...codex, '--session', 'parent-a'], ['record', task, '--render'],
+    ['progress', task, '--record'], ['report', task]]) p.fail(command, sessionError);
+  p.ok(['progress', task]);
+  p.ok(['resume', task, ...codex]);
+  assert.deepEqual(p.taskFiles(task), before);
+});
+
+test('F002 current coordinator can bind then resolve changed configuration, former one cannot append on resume', t => {
+  const p = project(t);
+  const task = p.start('adopt-config', codex).taskPath;
+  bind(p, task);
+  p.commitConfig({ ...defaultConfig(), concurrency: { max_active_agents: 2 } });
+  const b = { env: { CODEX_THREAD_ID: 'parent-b' } };
+  p.ok(['bind', task, ...codex, '--session', 'parent-b'], b);
+  const before = p.taskFiles(task);
+  p.fail(['resume', task, ...codex], sessionError);
+  assert.deepEqual(p.taskFiles(task), before);
+  assert.equal(p.json(['resume', task, ...codex], b).configuration.status, 'appended');
+});
+
+test('F002 central audit refuses a superseded batch and override without changing private task bytes', t => {
+  const p = project(t, { ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: false } });
+  const quote = 'Use at most two agents at a time.';
+  writeFileSync(p.prompt, quote);
+  const { taskPath: task, audit } = p.start('central-session', codex);
+  bind(p, task);
+  p.env.CODEX_THREAD_ID = p.env.CODEX_SESSION_ID = 'parent-b';
+  bind(p, task);
+  const batch = { type: 'batch', batch_id: 'B001', events: [route(),
+    { type: 'checkpoint', stage: 'prepared', next_action: 'Dispatch the first worker' }] };
+  const override = { pointer: '/concurrency/max_active_agents', value: 2, evidence_path: 'prompts/001.md', quote };
+  for (const [command, event] of [['record', batch], ['override', override]]) {
+    const input = join(audit.scratch_dir, command + '.json');
+    writeFileSync(input, JSON.stringify(event));
+    const args = [command, task, '--input', input];
+    const before = readTree(audit.audit_dir);
+    p.fail(args, sessionError, { env: { CODEX_THREAD_ID: 'parent-a', CODEX_SESSION_ID: 'parent-a' } });
+    assert.deepEqual(readTree(audit.audit_dir), before);
+    p.ok(args);
+    assert.notDeepEqual(readTree(audit.audit_dir), before);
+  }
+  assert.equal(existsSync(join(p.root, task)), false);
+});
+
+test('F002 each coordinator repair needs review of its changed content, even after draft publication', t => {
+  const { p, record, approve, review, publish, repair } = reviewing(t);
+  approve('D002');
+  for (const [round, id] of [[1, 'D003'], [2, 'D004']]) {
+    record(repair(round));
+    changeReadme(p, 'Coordinator repair ' + round);
+    record(publish(), reviewError);
+    review(id);
+    approve(id);
+    record(publish());
+  }
+  record(repair(3), /repair-budget-exhausted/);
+});
+
+test('F002 worker repair in a numbered follow-up needs a subsequent independent review', t => {
+  const { p, session, record, put, dispatch, result, review, approve, repair, publish } = reviewing(t);
+  approve('D002');
+  record({ type: 'follow-up', action: 'start', follow_up_id: 'F001', session_id: session, context_mode: 'continued',
+    prompt_path: put('follow-ups/F001/prompt.md', 'Correct README.') });
+  record(route('F001'));
+  review('D003');
+  approve('D003');
+  record(repair(1, 'W-implementer', 'F001'));
+  record(dispatch('D004', 'implementer', 'resume', { repair_round: 1 }));
+  changeReadme(p, 'Worker repair');
+  record(result('D004', 'writer'));
+  record(publish(), reviewError);
+  review('D005');
+  approve('D005');
+  record(publish());
+});
+
+test('F002 audit-only commits retain review but republishing changed content cannot inherit readiness', t => {
+  const { p, record, approve, review, publish, publication, put } = reviewing(t);
+  approve('D002');
+  const first = publish();
+  record(first);
+  put('evidence/audit.md', 'Audit only');
+  const auditHead = p.commitAll('Record audit files');
+  assert.notEqual(auditHead, first.head_sha);
+  record(publish());
+  changeReadme(p, 'Changed outside any repair round');
+  const next = publication();
+  const ready = { ...next, state: 'ready' };
+  record({ type: 'batch', batch_id: 'B001', events: [next, ready] }, reviewError);
+  record(next);
+  record(ready, reviewError);
+  review('D003');
+  approve('D003');
+  record(publish());
+});
+
+test('F002 review pins the actual content at dispatch, completion and the ready head', t => {
+  const { p, task, record, approve, publish, publication, put } = reviewing(t);
+  const dispatch = p.records(task).at(-1).event;
+  assert.match(dispatch.review_fingerprint, /^[0-9a-f]{64}$/);
+  p.write('README.md', 'Changed during review\n');
+  approve('D002', /review content/i);
+  p.git('restore', 'README.md');
+  approve('D002');
+  const wrong = { ...publication(), head_sha: p.git('rev-parse', 'HEAD~1') };
+  record(wrong);
+  record({ ...wrong, state: 'ready' }, /matching.*HEAD/i);
+  const ready = publish();
+  p.write('README.md', 'Not committed yet\n');
+  record(ready, reviewError);
+  p.git('restore', 'README.md');
+  put('evidence/unchanged.md', 'No change to the review scope');
+  record(ready);
+});
+
+test('F002 incomplete checkout cannot certify a review or hide later edits', t => {
+  const { p, record, approve, publish } = reviewing(t);
+  approve('D002');
+  const ready = publish();
+  for (const flag of ['skip-worktree', 'assume-unchanged']) {
+    p.git('update-index', '--' + flag, 'README.md');
+    record(ready, reviewError);
+    p.git('update-index', '--no-' + flag, 'README.md');
+  }
+  record(ready);
+});
+
+test('F002 index-only executable change requires review even with core.filemode disabled', t => {
+  const { p, record, approve, publish } = reviewing(t);
+  approve('D002');
+  p.git('config', 'core.filemode', 'false');
+  p.git('update-index', '--chmod=+x', 'README.md');
+  p.git('commit', '-qm', 'Executable bit only');
+  record(publish(), reviewError);
+});
+
+test('F002 standalone manual acceptance cannot be dropped by omitting evidence', t => {
+  const { record, approve, publish } = reviewing(t, { ...defaultConfig(), schema_version: 2,
+    manual_acceptance: [{ id: 'check', applies_when: 'Any change', requirement: 'Owner checks', procedure: 'README.md' }] });
+  approve('D002');
+  record(publish(), /verification_path/);
+});
+
+test('F002 configured readiness checks and records the exact verification evidence, reusable after audit-only changes', t => {
+  const config = { ...defaultConfig(), schema_version: 2, commands: { unit: { argv: ['node', '--version'] } },
+    verification: { rules: [{ id: 'check', applies_when: 'Any change', commands: ['unit'] }] } };
+  const { p, task, record, approve, publish, review } = reviewing(t, config);
+  approve('D002');
+  const ready = publish();
+  record(ready, /verification_path/);
+  const decisions = p.write('.scratch/decisions.json', JSON.stringify({ schema_version: 2,
+    rules: [{ id: 'check', applies: true, reason: 'Implementation changed' }], docs: [], manual_acceptance: [],
+    additional_commands: [], extra_args: {}, reuse_reviews: [] }));
+  const run = p.json(['verify', 'run', task, '--decisions', decisions, '--shell', process.platform === 'win32' ? 'powershell' : 'posix']);
+  assert.equal(run.check.verdict, 'passed');
+  const verification_path = run.evidence_path;
+  record({ ...ready, verification_path });
+  assert.equal(p.records(task).at(-1).event.verification_sha256, run.evidence_sha256);
+  p.commitAll('Audit only');
+  record({ ...publish(), verification_path });
+  changeReadme(p, 'New code after verification');
+  review('D003');
+  approve('D003');
+  record({ ...publish(), verification_path }, /current successful verification/i);
 });
 
 test('Codex offline capture uploads to the original audit, replays a lost acknowledgement and verifies every hash', async t => {

@@ -55,7 +55,8 @@ From the checkout run `node bin/kordrun.mjs codex setup`, then
 `node bin/kordrun.mjs codex doctor --json`. In a fresh Codex thread use
 `$kordrun-task` or `$kordrun-bug` with the full request. Use `$kordrun-follow-up`
 with the returned task path for corrections. These opt-in skills share the workflow
-and audit runtime with Claude. They require native Codex subagents. Installation
+and audit runtime with Claude. They require native Codex subagents and a client
+that supplies `CODEX_THREAD_ID`. Installation
 checks do not establish client discovery or telemetry coverage.
 See [provider setup, examples and rollback](docs/PROVIDERS.md).
 
