@@ -92,12 +92,12 @@ export function classifyDelta(beforeManifest, afterManifest, spec = {}) {
     else if (before.type !== after.type) change = 'type';
     else if (before.type === 'link') change = before.target !== after.target ? 'link-target' : null;
     else if (before.mode !== after.mode) change = 'mode';
-    else if (before.sha256 !== after.sha256) change = 'content';
+    else if (before.sha256 !== after.sha256) change = before.type === 'link-file' ? 'link-target' : 'content';
     if (change === null) continue;
     let reason;
     if (change === 'type') reason = 'type-change';
-    else if (change === 'link-target') reason = 'link-change';
     else if (change === 'mode') reason = 'mode-change';
+    else if (change === 'link-target' || (before ?? after).type === 'link-file') reason = 'link-change';
     else if (isNeverNeutral(path, { procedures })) reason = 'never-neutral';
     else reason = neutralMatch(path, spec.neutralPaths);
     entries.push({ path, change, neutral: reason === 'neutral-path', reason_code: reason });

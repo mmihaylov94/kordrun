@@ -94,6 +94,14 @@ An older review without a captured fingerprint cannot certify a new ready delive
 Publish a draft with explicit open items while gates remain. For ready delivery, commit
 the reviewed content, check that the local head matches the observed PR source commit and
 recheck hosted CI. Review requires a full checkout without hidden Git index changes.
+Review and verification distinguish a tracked symbolic link checked out as a plain
+file (`core.symlinks=false`) from a regular file with identical bytes. A type change
+requires fresh review and verification. Older evidence recorded such links as regular
+files. When an earlier ready delivery identifies such a link, repeat review and run
+verification without `--prior`. Without a recorded delivery head, old fingerprints
+alone cannot distinguish the two. Check the original Git tree before trusting that
+evidence. Stage a regular file's conversion to a native symlink before review.
+
 For projects with verification rules or manual acceptance requirements, include `verification_path` on
 the ready delivery event, for example `"verification_path": "evidence/003-verification.json"`.
 The runtime checks that evidence again and stores its SHA-256. A permitted reused result

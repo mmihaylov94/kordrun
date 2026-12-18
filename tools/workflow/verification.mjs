@@ -848,23 +848,8 @@ export function checkEvidenceSync(taskPath, file, deps, { configuration } = {}) 
   const inspected = inspect(env, rel, 0, new Set());
   if (inspected.diagnostics.length) return diagnosticsResult(inspected.diagnostics);
   if (isV2Family(inspected.evidence)) return checkedV2(env, rel, inspected);
-  const { evidence, entry, manifest } = inspected;
-  const staleReasons = [];
-  let configDelta = null, contentDelta = null;
-  const latest = current.history.at(-1);
-  if (entry.sequence !== latest.sequence) {
-    configDelta = { from: entry.sequence, to: latest.sequence, changed_sources: deps.changedSources(entry.resolution, latest.resolution) };
-    staleReasons.push({ code: 'config-newer-record', details: configDelta });
-  }
-  if (evidence.configuration.platform !== current.platform) {
-    staleReasons.push({ code: 'platform-differs', details: { evidence: evidence.configuration.platform, current: current.platform, argv_verified: inspected.argvVerified } });
-  }
-  const now = deps.manifest({ exclude: current.tasksRoot });
-  const compared = deps.compareManifests(manifest, now, { exclude: current.tasksRoot });
-  if (!compared.unchanged) {
-    contentDelta = { from_fingerprint: compared.before_fingerprint, to_fingerprint: compared.after_fingerprint, added: compared.added, removed: compared.removed, changed: compared.changed };
-    staleReasons.push({ code: 'content-delta', details: contentDelta });
-  }
+  const { evidence } = inspected;
+  const { staleReasons, configDelta, contentDelta } = staleness(env, inspected);
   const outcomes = [...evidence.results.map(item => item.outcome), ...evidence.additional_checks.map(item => item.outcome)];
   // review-only: no command and no additional check was recorded; this is never "verification passed".
   const verdict = outcomes.length === 0 ? 'review-only' : outcomes.includes('failed') ? 'failed' : outcomes.includes('not-run') ? 'incomplete' : 'passed';
@@ -881,6 +866,36 @@ export function checkEvidenceSync(taskPath, file, deps, { configuration } = {}) 
     },
     exitCode: status === 'current' && (verdict === 'passed' || (verdict === 'review-only' && pendingReview.length === 0)) ? 0 : 1,
   };
+}
+
+// Bind only by verified evidence digest. A prior used for comparison alone
+// cannot stale a fresh run. Follow each reused command back to its execution.
+function historicalIssue(env, inspected) {
+  if (!env.configuration.readyEvidence?.length) return null;
+  const sources = new Map();
+  for (const item of inspected.evidence.device?.reused_cases ?? []) {
+    const source = env.cache.get(item.from);
+    if (source) sources.set(source.sha, source);
+  }
+  let commands = null;
+  for (let source = inspected; source;) {
+    sources.set(source.sha, source);
+    if (source.evidence.reuse) {
+      source = env.cache.get(source.evidence.reuse.from);
+      continue;
+    }
+    commands = new Set(source.route?.filter(item => item.action === 'reused' && (!commands || commands.has(item.command_id)))
+      .map(item => item.command_id));
+    if (!commands.size) break;
+    source = env.cache.get(source.evidence.prior.path);
+  }
+  for (const { sha, head } of env.configuration.readyEvidence) {
+    const source = sources.get(sha);
+    if (!source) continue;
+    const message = env.deps.historicalLinkIssue(head, source.manifest);
+    if (message) return { evidence_path: source.rel, head_sha: head, message };
+  }
+  return null;
 }
 
 /** Staleness against the latest record, the current platform and the live content (shared by both evidence versions). */
@@ -903,6 +918,8 @@ function staleness(env, inspected) {
     contentDelta = { from_fingerprint: compared.before_fingerprint, to_fingerprint: compared.after_fingerprint, added: compared.added, removed: compared.removed, changed: compared.changed };
     staleReasons.push({ code: 'content-delta', details: contentDelta });
   }
+  const historical = historicalIssue(env, inspected);
+  if (historical) staleReasons.push({ code: 'historical-link-type', details: historical });
   return { staleReasons, configDelta, contentDelta };
 }
 
@@ -1151,6 +1168,9 @@ function planV2(configuration, deps, { decisions, selection, effective, shell, p
       return { result: diagnosticsResult([{ code: 'prior.invalid', pointer: '', message: 'the prior evidence ' + (taskRelative(rel) ? rel : '(invalid path)') + ' does not pass verify check inspection' },
         ...wrapped(inspected.diagnostics, 'prior evidence')]) };
     }
+    const issue = historicalIssue(env, inspected);
+    if (issue) return { result: diagnosticsResult([{ code: 'prior.historical-link-type', pointer: '/prior',
+      message: issue.message + ' Omit --prior and run fresh verification.' }]) };
     prior = priorStructure(inspected);
   }
   const manifest = deps.manifest({ exclude: configuration.tasksRoot });

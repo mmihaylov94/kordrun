@@ -1416,8 +1416,8 @@ function enforceCodexIdentity(records, dispatch, runtimeId) {
 
 // Only the installed runtime can attest the live checkout. In particular a caller's
 // descriptive snapshot (also present in older histories) is never an approval.
-function reviewFingerprint(repository) {
-  const value = repository?.reviewFingerprint?.();
+function reviewFingerprint(repository, readyHeads) {
+  const value = repository?.reviewFingerprint?.(readyHeads);
   if (!HEX64.test(value)) throw new Error('Use the plugin runtime to capture independent Codex review content.');
   return value;
 }
@@ -1473,10 +1473,15 @@ function enforceProvider(task, records, event, installedProfiles, repository) {
         r.event.dispatch_id === review.event.dispatch_id && r.event.outcome === 'completed' && r.event.review_coverage?.every(c => c.status === 'covered'))) {
       throw new Error('Ready requires completed independent Codex review of the latest scope after all writers finish.');
     }
-    const fingerprint = reviewFingerprint(repository);
     const { review: areas, dispatches } = stateFor(records);
     // Re-requesting just one area cannot carry forward coverage from a different tree.
     const current = new Map([...(areas.bound.get(event.pr_url) ?? []), ...areas.unbound]);
+    // Include carried-forward areas until each has been independently reviewed again.
+    const reliedOn = new Set([review.event.dispatch_id, ...[...current.values()].map(area => area.dispatch_id)]);
+    const first = records.find(r => r.event.type === 'dispatch' && reliedOn.has(r.event.dispatch_id));
+    const readyHeads = new Set(records.filter(r => r.sequence > first.sequence && r.event.type === 'delivery' &&
+      r.event.state === 'ready').map(r => r.event.head_sha));
+    const fingerprint = reviewFingerprint(repository, readyHeads);
     if (review.event.review_fingerprint !== fingerprint || [...current.values()].some(area => {
       const request = dispatches.get(area.dispatch_id);
       return request.event.review_fingerprint !== fingerprint || request.result?.outcome !== 'completed';

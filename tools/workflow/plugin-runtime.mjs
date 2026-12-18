@@ -14,7 +14,7 @@ import {
   workerState, OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
-import { main as fingerprint, manifest as manifestOf, compareManifests, validateManifest } from './fingerprint.mjs';
+import { main as fingerprint, manifest as manifestOf, checkoutSnapshot, historicalLinkIssue, compareManifests, validateManifest } from './fingerprint.mjs';
 import { repositoryTaskFiles, safe, genericTaskPath, validTaskPath, taskRelativePath } from './task-files.mjs';
 import { sha256Raw } from './audit-hash.mjs';
 import * as auditSync from './audit-sync.mjs';
@@ -369,7 +369,10 @@ export function taskConfiguration(root, taskPath, { allowBranchMismatch = false,
     evidence_sha256: records[entry.sequence - 1].evidence.sha256, resolution: entry.resolution }));
   const latest = history.at(-1);
   const changed = ctx.changedSources(latest.resolution, current.resolution);
+  const readyEvidence = records.filter(({ event }) => event.type === 'delivery' && event.state === 'ready' && event.verification_sha256)
+    .map(({ event }) => ({ sha: event.verification_sha256, head: event.head_sha }));
   return { configured: true, state: changed.length ? 'changed-unresolved' : 'current', changed_sources: changed, ...base, tasksRoot,
+    ...(readyEvidence.length ? { readyEvidence } : {}),
     platform: ctx.platform(), config: current.config, resolution: current.resolution, warnings: current.warnings, policy: ctx.policyFrom(current), latest, history };
 }
 
@@ -684,20 +687,13 @@ function reportTasksRoot(root, taskPath) {
 // filesystem modes when core.filemode is false.
 function codexReview(root, taskPath, tasksRoot, checkEvidenceSync) {
   return {
-    reviewFingerprint() {
-      const { fingerprint, files } = manifestOf(root, { exclude: tasksRoot });
-      const modes = new Map();
-      const index = gitBytes(root, 'ls-files', '--stage', '-v', '-z').toString('utf8');
-      for (const row of index.split('\0')) {
-        const path = row.slice(row.indexOf('\t') + 1);
-        if (!row || path.startsWith(tasksRoot + '/')) continue;
-        // Only H is a normal tracked file. An S entry can be absent while HEAD
-        // changes, and lowercase tags hide changes from git status.
-        if (!row.startsWith('H ')) throw new Error('Review requires a full checkout without skip-worktree, assume-unchanged or unmerged entries.');
-        modes.set(path, row.startsWith('H 100755 '));
+    reviewFingerprint(readyHeads = []) {
+      const { manifest, executable } = checkoutSnapshot(root, { exclude: tasksRoot });
+      for (const head of readyHeads) {
+        const issue = historicalLinkIssue(root, head, manifest);
+        if (issue) throw new Error('Ready requires independent Codex review of the final content. ' + issue);
       }
-      const executable = files.filter(item => modes.get(item.path) ?? Boolean(item.mode & 0o100)).map(item => item.path);
-      return sha256Raw(Buffer.from(JSON.stringify([fingerprint, executable])));
+      return sha256Raw(Buffer.from(JSON.stringify([manifest.fingerprint, executable])));
     },
     checkReady(event) {
       const configuration = taskConfiguration(root, taskPath);
@@ -769,6 +765,7 @@ export function consumerDeps(root, cwd = root, command = null) {
       return readFileSync(path);
     },
     manifest: ({ exclude } = {}) => manifestOf(root, { exclude: exclude ?? fingerprintExclude(root) }),
+    historicalLinkIssue: (head, manifest) => historicalLinkIssue(root, head, manifest),
     compareManifests, validateManifest, changedSources: (previous, next) => ctx.changedSources(previous, next),
     checkVerification: async (taskPath, rel, options) => (await import('./verification.mjs')).checkEvidence(taskPath, rel, deps, options),
   };

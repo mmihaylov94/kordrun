@@ -2,9 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { openStore } from '../tools/workflow/audit-store.mjs';
 import { withTaskLock } from '../tools/workflow/task-record.mjs';
 import { centralTaskFiles, syncTask, verifyTask } from '../tools/workflow/audit-sync.mjs';
@@ -28,15 +28,26 @@ function project(t, config = defaultConfig()) {
   return p;
 }
 
-function workflow(p, task) {
-  const put = (path, text) => { p.write(task + '/' + path, text); return path; };
+function workflow(p, task, audit) {
+  const dir = audit?.audit_dir ?? join(p.root, task);
+  const put = (path, text) => {
+    const file = join(dir, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return path;
+  };
+  const recordArgs = event => {
+    const input = join(audit?.scratch_dir ?? join(p.root, '.scratch'), 'event.json');
+    mkdirSync(dirname(input), { recursive: true });
+    writeFileSync(input, JSON.stringify(event));
+    return ['record', task, '--input', input];
+  };
   function record(event, refusal) {
-    const input = p.write('.scratch/event.json', JSON.stringify(event));
-    const args = ['record', task, '--input', input];
+    const args = recordArgs(event);
     if (!refusal) return p.ok(args);
-    const before = p.taskFiles(task);
+    const before = readTree(dir);
     p.fail(args, refusal);
-    assert.deepEqual(p.taskFiles(task), before, 'a refusal must leave the audit untouched');
+    assert.deepEqual(readTree(dir), before, 'a refusal must leave the audit untouched');
   }
   const profile = role => ['dispatch-profile', task, '--role', role, '--worker', 'W-' + role];
   const dispatch = (id, role, mode, extra = {}) => {
@@ -54,7 +65,7 @@ function workflow(p, task) {
     type: 'result', dispatch_id: id, outcome: 'completed', runtime_id: `codex.${p.env.CODEX_THREAD_ID}:/root/${agent}`,
     result_path: put('agents/' + id + '-result.md', 'Fixture result for ' + id), ...extra,
   });
-  return { put, record, profile, dispatch, result };
+  return { put, record, recordArgs, profile, dispatch, result };
 }
 
 function bind(p, task) {
@@ -493,6 +504,153 @@ test('F002 configured readiness checks and records the exact verification eviden
   review('D003');
   approve('D003');
   record({ ...publish(), verification_path }, /current successful verification/i);
+});
+
+// core.symlinks=false leaves the same ordinary file on disk for both Git types.
+function referenceReview(t, mode, configured, { legacy = false } = {}) {
+  const config = { ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: false } };
+  if (configured) {
+    config.commands = { unit: { argv: ['node', '--version'] } };
+    config.verification = { rules: [{ id: 'check', applies_when: 'Any change', commands: ['unit'] }] };
+  }
+  const p = project(t, config);
+  p.git('config', '--local', 'core.symlinks', 'false');
+  const { taskPath: task, audit } = p.start('reference', codex);
+  bind(p, task);
+  const { record, dispatch, result, put, recordArgs } = workflow(p, task, audit);
+  record(route());
+  record(dispatch('D001', 'implementer', 'new', { ownership: ['reference.txt'] }));
+  const file = p.write('reference.txt', 'README.md');
+  p.git('add', 'reference.txt');
+  p.git('commit', '-qm', 'Add regular reference');
+  const blob = p.git('rev-parse', 'HEAD:reference.txt');
+  const confirm = expected => {
+    const tree = p.git('ls-tree', 'HEAD', '--', 'reference.txt');
+    assert.equal(tree, expected + ' blob ' + blob + '\treference.txt');
+    assert.ok(lstatSync(file).isFile());
+    assert.deepEqual(readFileSync(file), Buffer.from('README.md'));
+    assert.equal(p.git('status', '--porcelain'), '');
+    t.diagnostic(tree + ' (ordinary file, exact bytes "README.md", clean checkout)');
+  };
+  const changeType = next => {
+    p.git('update-index', '--cacheinfo', next + ',' + blob + ',reference.txt');
+    p.git('commit', '-qm', 'Change only Git mode to ' + next);
+    confirm(next);
+  };
+  confirm('100644');
+  if (mode === '120000') changeType(mode);
+  record(result('D001', 'writer'));
+  if (legacy) {
+    // Emulate pre-F003 capture, which saw only the executable bit and plain
+    // checkout bytes. Leave HEAD, status, the real index and all audit files intact.
+    const shim = p.write('.scratch/legacy.cjs', `
+      const cp = require('node:child_process'), exec = cp.execFileSync;
+      cp.execFileSync = function (file, args, opts) {
+        const out = exec(file, args, opts);
+        if (file !== 'git' || args[0] !== 'ls-files' || !args.includes('--stage')) return out;
+        return Buffer.from(out.toString().replace('H 120000 ', 'H 100644 '));
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    p.env.NODE_OPTIONS = '--require "' + shim.replaceAll('\\', '/') + '"';
+  }
+  const review = (id, method) => record(dispatch(id, 'code-reviewer', method, {
+    ownership: ['READ ONLY'], review_areas: [{ id: 'docs', description: 'Check the reference type and contents.' }],
+  }));
+  const approve = (id, refusal) => record(result(id, 'reviewer', coverage), refusal);
+  review('D002', 'new');
+  const publish = verification => {
+    const head_sha = p.git('rev-parse', 'HEAD');
+    const event = { type: 'delivery', state: 'published', open_items: [], head_sha,
+      evidence_path: put('evidence/' + head_sha + '.md', 'Draft at ' + head_sha),
+      pr_url: 'https://github.com/owner/rt-demo/pull/42' };
+    record(event);
+    return { ...event, state: 'ready', ...verification };
+  };
+  const verify = (prior, refusal) => {
+    if (!configured) return {};
+    const decisions = join(audit.scratch_dir, 'decisions.json');
+    writeFileSync(decisions, JSON.stringify({ schema_version: 2,
+      rules: [{ id: 'check', applies: true, reason: 'Reference changed' }], docs: [], manual_acceptance: [],
+      additional_commands: [], extra_args: {}, reuse_reviews: [] }));
+    const args = ['verify', 'run', task, '--decisions', decisions, '--shell',
+      process.platform === 'win32' ? 'powershell' : 'posix', ...(prior ? ['--prior', prior] : [])];
+    if (refusal) return p.fail(args, refusal);
+    const run = p.json(args);
+    assert.equal(run.check.verdict, 'passed');
+    assert.equal(run.check.status, 'current');
+    assert.equal(run.check.route_summary.run, 1, 'a type change must require a fresh execution');
+    return { verification_path: run.evidence_path };
+  };
+  return { p, task, audit, record, recordArgs, put, review, approve, changeType, publish, verify };
+}
+
+for (const [from, to, configured] of [['100644', '120000', true], ['120000', '100644', true], ['100644', '120000', false]]) {
+  test('F003 central ' + from + ' to ' + to + ' invalidates approval ' + (configured ? 'and verification' : 'without a rule'), t => {
+    const { p, task, audit, record, recordArgs, put, review, approve, changeType, publish, verify } = referenceReview(t, from, configured);
+    approve('D002');
+    const verification = verify();
+    const initial = publish(verification);
+    record(initial);
+    put('evidence/note.md', 'Audit-only addition');
+    record(initial);
+    const check = ['verify', 'check', task, '--evidence', verification.verification_path];
+    if (configured) assert.equal(p.json(check).status, 'current');
+    t.diagnostic('Ready accepted twice at ' + initial.head_sha + ' with ' + (verification.verification_path ?? 'no rule'));
+
+    changeType(to);
+    const checked = configured ? p.run(check) : null;
+    const ready = publish(verification);
+    const before = readTree(audit.audit_dir);
+    const attempt = p.run(recordArgs(ready));
+    const after = readTree(audit.audit_dir);
+    const added = Object.keys(after).filter(path => /^records\//.test(path) && !before[path]);
+    const evidence = checked && JSON.parse(checked.stdout);
+    t.diagnostic(JSON.stringify({ head: ready.head_sha, check: checked?.status, status: evidence?.status,
+      verdict: evidence?.verdict, ready: attempt.status, added }));
+    assert.notEqual(ready.head_sha, initial.head_sha);
+    assert.notEqual(attempt.status, 0, 'a different Git type retained readiness');
+    assert.match(attempt.out, /review.*final content/i);
+    assert.deepEqual(after, before, 'a refusal must not append a ready record or change the audit');
+    if (configured) {
+      assert.equal(checked.status, 1, checked.out);
+      assert.equal(evidence.status, 'stale');
+      assert.deepEqual(evidence.content_delta.changed, ['reference.txt']);
+    }
+
+    review('D003', 'resume');
+    approve('D003');
+    if (configured) record(publish(verification), /current successful verification/i);
+    record(publish(verify(verification.verification_path)));
+  });
+}
+
+test('F003 upgrade checks the original ready head for legacy link placeholders', t => {
+  const { p, task, approve, review, record, changeType, publish, verify } = referenceReview(t, '120000', true, { legacy: true });
+  approve('D002');
+  const old = verify();
+  record(publish(old));
+  delete p.env.NODE_OPTIONS;
+  changeType('100644');
+  const checked = p.run(['verify', 'check', task, '--evidence', old.verification_path]);
+  assert.equal(checked.status, 1, checked.out);
+  const evidence = JSON.parse(checked.stdout);
+  assert.equal(evidence.status, 'stale');
+  assert.ok(evidence.stale_reasons.some(item => item.code === 'historical-link-type'));
+  record(publish(old), /review.*final content/i);
+  review('D003', 'resume');
+  approve('D003');
+  record(publish(old), /verification/i);
+  verify(old.verification_path, /prior\.historical-link-type/);
+  const fresh = verify();
+  assert.notEqual(fresh.verification_path, old.verification_path);
+  record(publish(fresh));
+});
+
+test('F003 a type change during review blocks approval with no audit writes', t => {
+  const { changeType, approve } = referenceReview(t, '100644', false);
+  changeType('120000');
+  approve('D002', /review content changed/i);
 });
 
 test('Codex offline capture uploads to the original audit, replays a lost acknowledgement and verifies every hash', async t => {
