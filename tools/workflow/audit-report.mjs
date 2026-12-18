@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { projectStoreDir, readEvents, readBindings, userStoreDir } from './agent-audit.mjs';
 import { openStore, pathKey } from './audit-store.mjs';
-import { dispatchRouting, readFollowUp, readTaskRecords } from './task-record.mjs';
+import { dispatchRouting, readFollowUp, readTaskRecords, withEvidenceLock } from './task-record.mjs';
 
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'];
 const finiteCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -170,7 +170,7 @@ function rowFor(taskPath, sessionId, agentId, scope, querySource, events) {
 const isCoordinatorSource = source => source === 'sdk' || source === 'repl_main_thread' || source?.startsWith('repl_main_thread:') === true;
 
 /** Pure aggregation. Binding is explicit; never infer task or agent ownership by time. */
-export function aggregate(events, bindings, { taskPath, now = new Date(), tasksRoot } = {}) {
+export function aggregate(events, bindings, { taskPath, now = new Date(), tasksRoot, provider } = {}) {
   if (taskPath !== undefined) requireTask(taskPath, tasksRoot);
   const generatedAt = new Date(now).toISOString();
   const bySession = new Map();
@@ -230,7 +230,8 @@ export function aggregate(events, bindings, { taskPath, now = new Date(), tasksR
     'Stopped means a lifecycle/result event was observed, not that review or task acceptance passed.',
   ];
   if (!selectedBindings.length) notes.push('No sessions are explicitly bound to this task; no historical usage was invented.');
-  if (!totalRequests) notes.push('No API-request telemetry captured. Enable the local receiver and export environment before starting Claude.');
+  if (provider === 'codex') notes.push('Codex usage and model telemetry are unknown. See the task ledger for recorded assignments and results.');
+  else if (!totalRequests) notes.push('No API-request telemetry captured. Enable the local receiver and export environment before starting Claude.');
   if (unboundEvents) notes.push(unboundEvents + ' unbound event records are excluded; bind their actual sessions before exporting.');
   const report = {
     schema_version: 1, generated_at: generatedAt, is_provisional: true,
@@ -862,7 +863,8 @@ function scrubRoot(root, message) {
  * taskRoot is the task-file root (task-files.mjs): the repository (default) or a central audit tree. Telemetry sources come from
  * the repository's stores (collectSources) unless the runtime supplies them (`sources`, a central task's bound sessions).
  */
-export function exportReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir, taskRoot = root, sources: supplied } = {}) {
+export function exportReport(root, taskPath, options = {}) {
+  const { all = false, followUp, tasksRoot, taskRoot = root } = options;
   if (followUp && all) throw new Error('Follow-up export needs one task, not --all.');
   if (all && taskPath) throw new Error('Choose a task path or --all, not both.');
   if (!all) {
@@ -872,7 +874,16 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     if (!existsSync(taskFile) || !lstatSync(taskFile).isFile() || lstatSync(taskFile).isSymbolicLink()) {
       throw new Error('Task record is missing or is not a regular file.');
     }
-    JSON.parse(readFileSync(taskFile, 'utf8'));
+    return withEvidenceLock(taskRoot, taskPath, tasksRoot, codex => writeReport(root, taskPath, options, codex));
+  }
+  return writeReport(root, taskPath, options);
+}
+function writeReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir, taskRoot = root, sources: supplied }, codex) {
+  if (!all && (codex || supplied?.provider === 'codex')) {
+    const bindings = readTaskRecords(taskRoot, taskPath, { tasksRoot })
+      .filter(r => r.event.type === 'provider-session')
+      .map(r => ({ task_path: taskPath, session_id: r.event.session_id }));
+    supplied = { provider: 'codex', bindings, events: [], excluded: { foreign_root_sessions: [] } };
   }
   const store = storeDir ?? projectStoreDir(root).dir;
   const sources = supplied ?? collectSources(root, { dataDir, storeDir: store });
@@ -884,7 +895,7 @@ export function exportReport(root, taskPath, { all = false, now, dataDir, follow
     events = window.events;
     bindings = bindings.filter(binding => binding.task_path === taskPath && window.sessions.has(binding.session_id));
   }
-  let report = aggregate(events, bindings, { taskPath: all ? undefined : taskPath, now, tasksRoot });
+  let report = aggregate(events, bindings, { taskPath: all ? undefined : taskPath, now, tasksRoot, provider: sources.provider });
   const foreign = excluded.foreign_root_sessions.filter(sessionId =>
     all || bindings.some(binding => binding.session_id === sessionId && binding.task_path === taskPath));
   if (foreign.length) {
@@ -1094,7 +1105,7 @@ export function main(argv = process.argv.slice(2), root = resolve(dirname(fileUR
   }
   // User store through machine-local resolution (agent-audit userStoreDir): coded conflicts, a split store and
   // invalid machine-local input stop the export; under the test guard only an explicit override counts.
-  const dataDir = values.saved ? undefined : userStoreDir(process.env) ?? undefined;
+  const dataDir = values.saved || sources?.provider === 'codex' ? undefined : userStoreDir(process.env) ?? undefined;
   const { report, output, preserved } = values.saved ? exportSaved(root, { tasksRoot, taskRoot })
     : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'], tasksRoot, taskRoot, ...(sources ? { sources } : {}) });
   if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');

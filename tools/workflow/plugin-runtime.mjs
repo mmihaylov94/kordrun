@@ -10,11 +10,11 @@ import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir, projec
 import { openStore, pathKey } from './audit-store.mjs';
 import { STORE_ERROR_CODES } from './machine-local.mjs';
 import {
-  main as record, readTaskRecords, outstandingReviewAreas, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
+  main as record, bindCodexSession, codexCaller, withEvidenceLock, readTaskRecords, outstandingReviewAreas, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
   workerState, OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
-import { main as fingerprint, manifest as manifestOf, compareManifests, validateManifest } from './fingerprint.mjs';
+import { main as fingerprint, manifest as manifestOf, checkoutSnapshot, historicalLinkIssue, compareManifests, validateManifest } from './fingerprint.mjs';
 import { repositoryTaskFiles, safe, genericTaskPath, validTaskPath, taskRelativePath } from './task-files.mjs';
 import { sha256Raw } from './audit-hash.mjs';
 import * as auditSync from './audit-sync.mjs';
@@ -188,9 +188,11 @@ function prepareCentral(root) {
 }
 
 export function startPortable({ cwd = process.cwd(), ...options }) {
+  const provider = checkProvider(options.provider);
+  if (provider === 'codex') codexCaller();
   // S0-S1: read-only checks of the checkout and its configuration.
   const root = rootAt(cwd);
-  requireUnmigratedHooksAbsent(root);
+  if (provider === 'claude') requireUnmigratedHooksAbsent(root);
   const context = projectContext(root);
   const { policy } = context;
   // Opted-in projects: task files go to the central tree; the sync store must be resolvable before anything is written.
@@ -213,6 +215,7 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
     },
   });
   // S6: the target tree decides the mode; a presence difference stops before any worktree or switch.
+  if (options.provider) plan.provider = provider;
   const entry = git(root, 'ls-tree', plan.baseCommit, '--', ctx.CONFIG_FILE);
   const targetPresent = entry !== '';
   if (targetPresent !== context.detected.present) {
@@ -272,7 +275,7 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
     status: 'recorded', resolution: target.resolution, warnings: target.warnings, taskPath: plan.taskPath,
     record: initialized.recordPath ?? 'records/' + String(initialized.record.sequence).padStart(6, '0') + '.json',
     evidence: initialized.evidencePath ?? initialized.record.event.resolution_path,
-    installedProfiles: ctx.installedProfiles(agentsDirectory()),
+    installedProfiles: providerProfiles(provider),
   }), ...(files ? { audit: auditSync.auditView(files, plan.taskPath) } : {}) };
 }
 function enforcedDifferences(checkout, target) {
@@ -366,7 +369,10 @@ export function taskConfiguration(root, taskPath, { allowBranchMismatch = false,
     evidence_sha256: records[entry.sequence - 1].evidence.sha256, resolution: entry.resolution }));
   const latest = history.at(-1);
   const changed = ctx.changedSources(latest.resolution, current.resolution);
+  const readyEvidence = records.filter(({ event }) => event.type === 'delivery' && event.state === 'ready' && event.verification_sha256)
+    .map(({ event }) => ({ sha: event.verification_sha256, head: event.head_sha }));
   return { configured: true, state: changed.length ? 'changed-unresolved' : 'current', changed_sources: changed, ...base, tasksRoot,
+    ...(readyEvidence.length ? { readyEvidence } : {}),
     platform: ctx.platform(), config: current.config, resolution: current.resolution, warnings: current.warnings, policy: ctx.policyFrom(current), latest, history };
 }
 
@@ -412,16 +418,19 @@ export function listBranchTasks(root, { branch, tasksRoot = 'docs/tasks', exclud
 // opted-in project. Kept as exports with their previous (root, taskPath, …) signatures.
 /** Bytes of one regular file inside the task directory; links, junctions and paths leaving the task are refused. */
 export const readTaskFile = (root, taskPath, rel, options) => filesFor(root).read(taskPath, rel, options);
+function mutateTaskFile(files, taskPath, operation, ...args) {
+  return withEvidenceLock(files.auditRoot, taskPath, parentOf(taskPath), () => files[operation](taskPath, ...args));
+}
 /** Write one file inside the task directory (temporary sibling, then link or rename into place). */
-export const writeTaskFile = (root, taskPath, rel, data, options) => filesFor(root).write(taskPath, rel, data, options);
+export const writeTaskFile = (root, taskPath, rel, data, options) => mutateTaskFile(filesFor(root), taskPath, 'write', rel, data, options);
 /** Exclusive creation of one file inside the task directory (verify run admission lock). */
-export const createTaskFile = (root, taskPath, rel, data) => filesFor(root).create(taskPath, rel, data);
+export const createTaskFile = (root, taskPath, rel, data) => mutateTaskFile(filesFor(root), taskPath, 'create', rel, data);
 /** Remove one regular file inside the task directory; false when it does not exist. */
-export const removeTaskFile = (root, taskPath, rel) => filesFor(root).remove(taskPath, rel);
+export const removeTaskFile = (root, taskPath, rel) => mutateTaskFile(filesFor(root), taskPath, 'remove', rel);
 /** Rename one regular file inside the task directory. */
-export const moveTaskFile = (root, taskPath, from, to) => filesFor(root).move(taskPath, from, to);
+export const moveTaskFile = (root, taskPath, from, to) => mutateTaskFile(filesFor(root), taskPath, 'move', from, to);
 /** Create one directory inside the task directory (parents created as needed). */
-export const makeTaskDir = (root, taskPath, rel, options) => filesFor(root).mkdir(taskPath, rel, options);
+export const makeTaskDir = (root, taskPath, rel, options) => mutateTaskFile(filesFor(root), taskPath, 'mkdir', rel, options);
 /** Entry names of one directory inside the task directory ([] when it does not exist). */
 export const listTaskDir = (root, taskPath, rel) => filesFor(root).list(taskPath, rel);
 /** True only for an existing regular file inside the task directory. */
@@ -435,24 +444,29 @@ function taskContext(root, taskPath, workflow, files = filesFor(root)) {
   return { task, tasksRoot };
 }
 
-export function resumePortable(root, taskPath, workflow, files = filesFor(root)) {
+export function resumePortable(root, taskPath, workflow, files = filesFor(root), provider = 'claude') {
   const task = taskAt(root, taskPath, workflow, files);
   const notes = task.launch_arguments ? [] : [NO_LAUNCH_ARGUMENTS];
-  const profiles = () => ctx.installedProfiles(agentsDirectory());
+  const profiles = () => providerProfiles(provider);
   if (isConfiguredTask(files, taskPath, task)) {
     // R4: re-resolve; append only when the project file or the shared label changed.
-    const { current, tasksRoot, latest } = verifyConfigured(root, taskPath, task, { files });
+    const { current, tasksRoot, latest, records } = verifyConfigured(root, taskPath, task, { files });
+    requireProvider(task, files, taskPath, provider, records);
+    // A pre-provider task keeps its original task.json even after explicit adoption.
+    const resolution = provider === 'codex' && !current.resolution.explicit_profiles
+      ? { ...current.resolution, explicit_profiles: ctx.projectProfiles(root, current.resolution) } : current.resolution;
     const changed = ctx.changedSources(latest.resolution, current.resolution);
     if (!changed.length) {
-      return { ...task, configuration: ctx.summary({ status: 'unchanged', resolution: current.resolution, warnings: current.warnings, latest, notes, taskPath,
+      return { ...task, configuration: ctx.summary({ status: 'unchanged', resolution, warnings: current.warnings, latest, notes, taskPath,
         record: 'records/' + String(latest.sequence).padStart(6, '0') + '.json', evidence: latest.event.resolution_path, installedProfiles: profiles() }) };
     }
-    const appended = appendConfigResolution(files.auditRoot, taskPath, { phase: 'resume', resolution: current.resolution, warnings: current.warnings,
+    const appended = appendConfigResolution(files.auditRoot, taskPath, { phase: 'resume', resolution, warnings: current.warnings,
       changedSources: changed, note: CHANGED_NOTE, adoptLegacy: false, tasksRoot });
-    return { ...task, configuration: ctx.summary({ status: 'appended', resolution: current.resolution, warnings: current.warnings, latest, notes: [CHANGED_NOTE, ...setAsideNote(appended), ...notes],
+    return { ...task, configuration: ctx.summary({ status: 'appended', resolution, warnings: current.warnings, latest, notes: [CHANGED_NOTE, ...setAsideNote(appended), ...notes],
       taskPath, record: 'records/' + String(appended.record.sequence).padStart(6, '0') + '.json', evidence: appended.evidencePath ?? appended.record.event.resolution_path,
       changedSources: changed, installedProfiles: profiles() }) };
   }
+  requireProvider(task, files, taskPath, provider);
   const detected = ctx.detectConfig(root);
   if (!detected.present) {
     // R5: unconfigured history stays as it is.
@@ -478,12 +492,67 @@ const setAsideNote = appended => [
   ...(appended.setAside ? ['unreferenced configuration evidence from an interrupted run was set aside as ' + appended.setAside + ' (kept, not referenced)'] : [])
 ];
 
+function checkProvider(name = 'claude') {
+  if (name !== 'codex' && name !== 'claude') throw new Error('Unsupported provider. Choose codex or claude explicitly.');
+  return name;
+}
+const providerProfiles = provider => provider === 'codex' ? { provider } : ctx.installedProfiles(agentsDirectory());
+function currentSession(files, taskPath, records = readTaskRecords(files.auditRoot, taskPath, { tasksRoot: parentOf(taskPath) })) {
+  return records.findLast(r => r.event.type === 'provider-session')?.event.session_id ?? null;
+}
+function requireProvider(task, files, taskPath, provider, records) {
+  const recorded = task.provider ?? (currentSession(files, taskPath, records) ? 'codex' : 'claude');
+  if (checkProvider(provider) !== recorded) throw new Error('Provider mismatch. This task requires ' + recorded + '.');
+}
+function codexSession(files, taskPath) {
+  const session = currentSession(files, taskPath);
+  const task = readTask(files.repoRoot, taskPath, undefined, files);
+  checkProvider(task.provider);
+  if (!session && task.provider !== 'codex') return null;
+  if (session !== codexCaller()) {
+    throw new Error('Bind the current Codex session before dispatch.');
+  }
+  return session;
+}
+function bindCodex(root, taskPath, actual, adopt) {
+  const files = filesFor(root);
+  const task = taskAt(root, taskPath, undefined, files);
+  // A fresh thread must be able to bind before resume can append changed configuration.
+  const tasksRoot = isConfiguredTask(files, taskPath, task)
+    ? verifyConfigured(root, taskPath, task, { files, checkRoot: true }).tasksRoot : ctx.BOOTSTRAP_POLICY.tasksRoot;
+  const session = codexCaller();
+  if (!actual || session !== 'codex.' + actual) throw new Error('Supply the actual Codex thread ID.');
+  const storeDir = files.central ? null : projectStoreDir(root).dir;
+  const binding = bindCodexSession(files.auditRoot, taskPath, { tasksRoot, workflow: task.workflow, session, adopt,
+    bind(records, previous) {
+      if (adopt && !previous) {
+        const bindings = files.central ? auditSync.bindingsFor(files, taskPath)
+          : readBindings(root, { storeDir }).filter(b => b.task_path === taskPath).map(b => b.session_id);
+        if (task.provider || task.session_id || bindings.some(id => id !== session) ||
+            records.some(r => ['dispatch', 'delivery', 'follow-up'].includes(r.event.type))) {
+          throw new Error('Cannot adopt a task that already has a provider, binding or worker history.');
+        }
+      } else requireProvider(task, files, taskPath, 'codex', records);
+      // Do not open or register a session in the Claude collector. Retrying completes an interrupted bind.
+      return files.central ? auditSync.bindCentral(files, taskPath, session) : bindTask(root, taskPath, session, { tasksRoot, storeDir });
+    } });
+  return { ...binding, provider: 'codex', token_capture: 'unknown' };
+}
 function existingStore() {
   const dir = userStoreDir();
   return dir && existsSync(dir) ? openStore(dir, { create: false }) : null;
 }
 export function bindPortable(root, taskPath, session, { store = existingStore(), files = filesFor(root) } = {}) {
-  const { tasksRoot } = taskContext(root, taskPath, undefined, files);
+  const { tasksRoot, task } = taskContext(root, taskPath, undefined, files);
+  requireProvider(task, files, taskPath, 'claude');
+  if (session?.startsWith('codex.')) throw new Error('Reserved Codex session namespace.');
+  // An unassigned bootstrap can be adopted between taskContext and local binding.
+  return withEvidenceLock(files.auditRoot, taskPath, tasksRoot, codex => {
+    if (codex) throw new Error('Provider mismatch. This task requires codex.');
+    return bindClaude(root, taskPath, session, tasksRoot, store, files);
+  });
+}
+function bindClaude(root, taskPath, session, tasksRoot, store, files) {
   requireUnmigratedHooksAbsent(root);
   prepare(root);
   const previous = store?.sessionRecord(session);
@@ -527,6 +596,7 @@ export function captureHook(payload, { cwd = process.cwd(), store, installedRoot
   // One project store rule shared with bind; two stores (ERR_KORDRUN_STORE_CONFLICT) propagate and nothing is written.
   const { dir: storeDir } = projectStoreDir(root);
   // No global recording: a genuine task/session binding is the opt-in. Never infer attribution by time.
+  if (typeof payload?.session_id === 'string' && payload.session_id.startsWith('codex.')) return false;
   let binding = readBindings(root, { storeDir }).find(item => item.session_id === payload?.session_id);
   let files = repositoryTaskFiles(root);
   if (!binding) {
@@ -612,6 +682,40 @@ function reportTasksRoot(root, taskPath) {
   if (typeof taskPath !== 'string' || parentOf(taskPath) !== result.config.tasks.root) throw new Error(OUTSIDE_ROOT);
   return result.config.tasks.root;
 }
+// Called only inside the recorder's task lock. Use the same non-audit content
+// manifest as verification plus Git executable bits, which can differ from
+// filesystem modes when core.filemode is false.
+function codexReview(root, taskPath, tasksRoot, checkEvidenceSync) {
+  return {
+    reviewFingerprint(readyHeads = []) {
+      const { manifest, executable } = checkoutSnapshot(root, { exclude: tasksRoot });
+      for (const head of readyHeads) {
+        const issue = historicalLinkIssue(root, head, manifest);
+        if (issue) throw new Error('Ready requires independent Codex review of the final content. ' + issue);
+      }
+      return sha256Raw(Buffer.from(JSON.stringify([manifest.fingerprint, executable])));
+    },
+    checkReady(event) {
+      const configuration = taskConfiguration(root, taskPath);
+      if (configuration.state === 'changed-unresolved') throw new Error('Resume before verifying the reviewed delivery.');
+      let verified = null;
+      if (configuration.config?.verification?.rules?.length || configuration.config?.manual_acceptance?.length || event.verification_path) {
+        if (!event.verification_path) throw new Error('Ready requires verification_path for the reviewed content.');
+        const { exitCode, output } = checkEvidenceSync(taskPath, event.verification_path, consumerDeps(root), { configuration });
+        if (exitCode !== 0 || output.status !== 'current' || output.pending.manual.length || output.pending.review_only.length) {
+          throw new Error('Ready requires current successful verification with no pending acceptance. Run verify check.');
+        }
+        verified = output.evidence_sha256;
+      }
+      if (git(root, 'rev-parse', 'HEAD') !== event.head_sha ||
+          git(root, 'status', '--porcelain', '--untracked-files=all', '--', '.', ':(exclude,literal)' + tasksRoot)) {
+        throw new Error('Ready requires a matching local HEAD and clean reviewed content outside the audit directory.');
+      }
+      return verified;
+    },
+  };
+}
+
 /** fingerprint: configured repositories exclude exactly <tasks.root>/; otherwise docs/tasks. */
 function fingerprintExclude(root) {
   if (!ctx.detectConfig(root).present) return ctx.BOOTSTRAP_POLICY.tasksRoot;
@@ -639,18 +743,19 @@ export function consumerDeps(root, cwd = root, command = null) {
     ...(command === 'dispatch-profile' ? { installedProfiles: ctx.installedProfiles(agentsDirectory()), env: process.env } : {}),
     // Live project agent and skill checks (routing.mjs, detectConfig git pattern) for dispatch-profile --agent and runtime routing.
     ...(command === 'dispatch-profile' || command === 'routing' ? {
+      codexSession: taskPath => codexSession(files, taskPath), explicitProfiles: resolution => ctx.projectProfiles(root, resolution),
       inspectAgent: name => routing.inspectAgentDefinition(root, name, git),
       inspectSkill: name => routing.inspectSkill(root, name, git),
       scanSkills: () => routing.scanSkills(root, git),
     } : {}),
     readTaskFile: (taskPath, rel, options) => files.read(taskPath, rel, options),
     taskFileExists: (taskPath, rel) => files.exists(taskPath, rel),
-    writeTaskFile: (taskPath, rel, data, options) => files.write(taskPath, rel, data, options),
-    // verify run admission lock (F001 F1).
+    writeTaskFile: (taskPath, rel, data, options) => mutateTaskFile(files, taskPath, 'write', rel, data, options),
+    // Admission markers only. The runner must still release its lock after a rebind.
     createTaskFile: (taskPath, rel, data) => files.create(taskPath, rel, data),
     removeTaskFile: (taskPath, rel) => files.remove(taskPath, rel),
     moveTaskFile: (taskPath, from, to) => files.move(taskPath, from, to),
-    makeTaskDir: (taskPath, rel, options) => files.mkdir(taskPath, rel, options),
+    makeTaskDir: (taskPath, rel, options) => mutateTaskFile(files, taskPath, 'mkdir', rel, options),
     listTaskDir: (taskPath, rel) => files.list(taskPath, rel),
     // A bounded regular input file named relative to the working directory (ci wait --gates).
     readInputFile: (file, { maxBytes = 1024 * 1024 } = {}) => {
@@ -660,6 +765,7 @@ export function consumerDeps(root, cwd = root, command = null) {
       return readFileSync(path);
     },
     manifest: ({ exclude } = {}) => manifestOf(root, { exclude: exclude ?? fingerprintExclude(root) }),
+    historicalLinkIssue: (head, manifest) => historicalLinkIssue(root, head, manifest),
     compareManifests, validateManifest, changedSources: (previous, next) => ctx.changedSources(previous, next),
     checkVerification: async (taskPath, rel, options) => (await import('./verification.mjs')).checkEvidence(taskPath, rel, deps, options),
   };
@@ -744,6 +850,15 @@ function testRecordHold(cwd) {
 async function consumer(command, args, root, cwd) {
   try {
     const deps = consumerDeps(root, cwd, command);
+    if ((command === 'verify' && ['run', 'focused'].includes(args[0])) || (command === 'ci' && args[0] === 'wait')) {
+      // Check before starting a process, then recheck under lock at each evidence write.
+      const configure = deps.taskConfiguration;
+      deps.taskConfiguration = (repo, taskPath, options) => {
+        const result = configure(repo, taskPath, options);
+        codexSession(deps.files, taskPath);
+        return result;
+      };
+    }
     let result;
     // verify run and ci wait are the only commands that start processes, through process-runner.mjs (imported only here).
     if (command === 'verify' && args[0] === 'run') {
@@ -837,10 +952,12 @@ async function overrideCommand(args, root, cwd) {
     if (!result.ok) return print({ diagnostics: result.diagnostics.map(item => ({ code: item.code, pointer: item.pointer ?? '', message: scrubRoot(root, item.message) })) }, 1);
     // The newest entry is always the last applied task-layer entry (the loader normalizes its pointer).
     const pointer = result.resolution.applied_overrides.filter(item => item.layer === 'task').at(-1)?.pointer ?? input.pointer;
+    const installed = providerProfiles(configuration.task.provider ?? (currentSession(files, taskPath) ? 'codex' : 'claude'));
+    const resolution = installed.provider === 'codex' && !result.resolution.explicit_profiles
+      ? { ...result.resolution, explicit_profiles: ctx.projectProfiles(root, result.resolution) } : result.resolution;
     const appended = appendTaskOverride(files.auditRoot, taskPath, { override: { pointer, value: input.value, evidence_path: rel, quote: input.quote },
-      resolution: result.resolution, warnings: result.warnings, tasksRoot: configuration.tasksRoot });
-    const installed = ctx.installedProfiles(agentsDirectory());
-    const view = ctx.summary({ resolution: result.resolution, warnings: result.warnings, installedProfiles: installed, status: 'override', taskPath });
+      resolution, warnings: result.warnings, tasksRoot: configuration.tasksRoot });
+    const view = ctx.summary({ resolution, warnings: result.warnings, installedProfiles: installed, status: 'override', taskPath });
     // Minor 5 / C3: a cap below the installed definition's maxTurns blocks that role (PR #9 rule, unchanged).
     const blocked = ctx.ROLES.filter(role => view.profiles[role].diagnostics.some(item => item.severity === 'error' && item.field === 'max_turns'))
       .map(role => ({ role, cap: result.resolution.effective.profiles?.effective?.[role]?.max_turns ?? null, installed_max_turns: installed[role]?.max_turns ?? null }));
@@ -871,6 +988,9 @@ const ISO_NOW = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-
  */
 async function collectorObservations(root, taskPath, files = repositoryTaskFiles(root)) {
   try {
+    if (readTask(root, taskPath, undefined, files).provider === 'codex' || currentSession(files, taskPath)) {
+      return { status: 'unavailable', observations: [], warnings: ['Codex telemetry is unknown. Progress uses task records only.'] };
+    }
     if (files.central) return centralObservations(files, taskPath);
     const checkoutStore = projectStoreDir(root).dir;
     const userDir = userStoreDir(process.env);
@@ -1061,6 +1181,8 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   }
   if (!command || ['help', '--help'].includes(command)) {
     console.log('Kordrun runtime: prepare | start <slug> --prompt-file <file> [--workflow feature|bug] [--branch <name>] [--base <ref>]');
+    console.log('start, resume and bind accept --provider claude|codex (legacy default claude). Codex requires explicit selection and a real thread ID at bind.');
+    console.log('bind --provider codex --adopt-codex is only for an unassigned bootstrap task with no prior binding or dispatch.');
     console.log('resume <task-dir> [--workflow feature|bug] | bind <task-dir> --session <actual-id> | record <task-dir> --input <event.json> | report <task-dir> | fingerprint [--manifest]');
     console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] | verify check <task-dir> --evidence <file>');
     console.log('verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--wait-minutes <n>] [--rerun --reason <text>]');
@@ -1114,7 +1236,9 @@ async function run(command, args, root, cwd) {
     try {
       // Live project agent and skill checks for new and replacement dispatches (routing.mjs, detectConfig git pattern).
       code = await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
-        repository: routing.repositoryDeps(root, git), ...(files.central ? { files } : {}),
+        repository: { ...routing.repositoryDeps(root, git), codexSession: () => codexSession(files, taskPath),
+          ...codexReview(root, taskPath, tasksRoot, (await import('./verification.mjs')).checkEvidenceSync),
+          explicitProfiles: resolution => ctx.projectProfiles(root, resolution) }, ...(files.central ? { files } : {}),
         ...(typeof taskPath === 'string' ? { verifyLiveness: await verifyLiveness(files, taskPath), writerAdmission: await writerAdmission(files, taskPath) } : {}),
         ...(testRecordHold(cwd) ? { recordHold: testRecordHold(cwd) } : {}) });
     } catch (error) {
@@ -1128,7 +1252,10 @@ async function run(command, args, root, cwd) {
     if (!taskPattern.test(args[0] ?? '') && !genericTaskPath(args[0])) throw new Error('Supply one task directory: docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
     const tasksRoot = reportTasksRoot(root, args[0]);
     const files = filesFor(root);
-    taskAt(root, args[0], undefined, files);
+    const task = taskAt(root, args[0], undefined, files);
+    if (task.provider === 'codex' || currentSession(files, args[0])) {
+      return report(args, root, { tasksRoot, taskRoot: files.auditRoot, sources: { provider: 'codex' } });
+    }
     // An opted-in task's report goes into the store (metrics/ under its tree folder) with its central telemetry sources.
     return report(args, root, { tasksRoot, ...(files.central ? { taskRoot: files.auditRoot, sources: auditSync.centralSources(files, args[0]) } : {}) }); }
   if (command === 'fingerprint') return fingerprint(args, root, { exclude: fingerprintExclude(root) });
@@ -1160,10 +1287,11 @@ async function run(command, args, root, cwd) {
   }
   if (command === 'start') {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-      'prompt-file': { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });
+      'prompt-file': { type: 'string' }, provider: { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });
     if (positionals.length !== 1 || !values['prompt-file']) throw new Error('start needs one slug and --prompt-file.');
     const prompt = readFileSync(resolve(cwd, values['prompt-file']), 'utf8').replace(/^\uFEFF/, '');
-    const started = startPortable({ cwd: root, slug: positionals[0], prompt, workflow: values.workflow, branch: values.branch, base: values.base });
+    const started = startPortable({ cwd: root, slug: positionals[0], prompt, provider: values.provider, workflow: values.workflow, branch: values.branch, base: values.base });
+    if (values.provider) started.provider = values.provider;
     if (started.audit) {
       const sync = await autoSyncFor(filesFor(root), started.taskPath);
       if (sync) started.audit_sync = sync;
@@ -1173,12 +1301,22 @@ async function run(command, args, root, cwd) {
   }
   if (['resume', 'bind'].includes(command)) {
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: command === 'bind'
-      ? { session: { type: 'string' } } : { workflow: { type: 'string' } } });
+      ? { session: { type: 'string' }, provider: { type: 'string' }, 'adopt-codex': { type: 'boolean' } }
+      : { workflow: { type: 'string' }, provider: { type: 'string' } } });
     if (positionals.length !== 1) throw new Error('Supply one task directory.');
-    if (command === 'bind') console.log(JSON.stringify(bindPortable(root, positionals[0], values.session)));
+    const provider = checkProvider(values.provider);
+    if (command === 'bind' && provider === 'codex') {
+      const binding = bindCodex(root, positionals[0], values.session, values['adopt-codex']);
+      const files = filesFor(root);
+      if (files.central) binding.audit_sync = await autoSyncFor(files, positionals[0]);
+      console.log(JSON.stringify(binding));
+    } else if (command === 'bind') {
+      if (values['adopt-codex']) throw new Error('Use --provider codex for adoption.');
+      console.log(JSON.stringify(bindPortable(root, positionals[0], values.session)));
+    }
     else {
       let resumed;
-      try { resumed = resumePortable(root, positionals[0], values.workflow); } catch (error) {
+      try { resumed = resumePortable(root, positionals[0], values.workflow, filesFor(root), provider); } catch (error) {
         // A changed instruction file of a recorded override is the override-evidence-changed precondition (JSON, exit 3);
         // a held task write lock is the task-locked precondition; every other resume failure keeps its stderr message and exit 1.
         if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
@@ -1188,13 +1326,16 @@ async function run(command, args, root, cwd) {
       }
       // C6: only tasks that already have progress records; otherwise the resume output is unchanged.
       const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
-      const progress = await resumeProgress(root, taskPath);
+      if (provider === 'codex') resumed.provider = provider;
+      const files = filesFor(root);
+      // Inspection before explicit binding has no progress or sync side effects.
+      const owner = provider !== 'codex' || (process.env.CODEX_THREAD_ID && currentSession(files, taskPath) === codexCaller());
+      const progress = owner ? await resumeProgress(root, taskPath, files) : null;
       if (progress) resumed.progress = progress;
       // Opted-in projects: the audit store location for the coordinator, then a bounded automatic sync.
-      const files = filesFor(root);
       if (files.central) {
         resumed.audit = auditSync.auditView(files, taskPath);
-        const sync = await autoSyncFor(files, taskPath);
+        const sync = owner ? await autoSyncFor(files, taskPath) : null;
         if (sync) resumed.audit_sync = sync;
       }
       console.log(JSON.stringify(resumed, null, 2));

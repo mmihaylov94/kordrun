@@ -16,7 +16,7 @@ import { parseArgs } from 'node:util';
 import { resolveAuditCentral, readSecretFile, centralFilePresent, AUDIT_CENTRAL_INVALID } from './audit-central-config.mjs';
 import { isTransientAuditFile, pathOK, requestSourceKey, sha256Raw, sha256Utf8Lf } from './audit-hash.mjs';
 import { safe, taskFiles } from './task-files.mjs';
-import { AUDIT_TREE_MARKER, readTaskRecords, openItems, setTaskWriteObserver } from './task-record.mjs';
+import { AUDIT_TREE_MARKER, readTaskRecords, openItems, setTaskWriteObserver, withEvidenceLock } from './task-record.mjs';
 import { pathKey, openStore } from './audit-store.mjs';
 import { userStoreDir } from './agent-audit.mjs';
 import { acquireOwnerLock, inspectOwnerLock, ownerLockDeps, removeJudgedLock, SHARING_CODES } from './owner-lock.mjs';
@@ -267,7 +267,7 @@ export function bindCentral(files, taskPath, sessionId) {
   registerWorktree(files);
   return { session_id: sessionId, task_path: taskPath, bound: previous ? 'existing' : 'created', store: 'central' };
 }
-function bindingsFor(files, taskPath) {
+export function bindingsFor(files, taskPath) {
   const sessions = [];
   for (const name of listNames(files.store.bindings)) {
     if (!/^[0-9a-f]{24}\.json$/.test(name)) continue;
@@ -660,6 +660,8 @@ function telemetry(files, taskPath, env) {
   return [...rows.values()].sort((a, b) => (a.source_key < b.source_key ? -1 : 1));
 }
 function sessionEvents(files, sessions, env) {
+  // The collector and hook capture directories contain Claude telemetry only.
+  sessions = new Set([...sessions].filter(id => typeof id === 'string' && !id.startsWith('codex.')));
   const events = [];
   if (!sessions.size) return events;
   try {
@@ -1298,6 +1300,10 @@ export function renderSummary(files, taskPath) {
 }
 /** Write the summary into the checkout at <tasks.root>/<task-id>.md (atomic). Returns the repository-relative path. */
 export function writeSummary(files, taskPath) {
+  const tasksRoot = taskPath.split('/').slice(0, -1).join('/');
+  return withEvidenceLock(files.auditRoot, taskPath, tasksRoot, () => writeSummaryFile(files, taskPath));
+}
+function writeSummaryFile(files, taskPath) {
   const { path, content } = renderSummary(files, taskPath);
   const parts = path.split('/');
   let current = files.repoRoot;

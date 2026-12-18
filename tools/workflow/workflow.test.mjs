@@ -9,6 +9,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startTask, launchSpec, main } from './start-task.mjs';
 import { fingerprint, manifest, compareManifests, validateManifest } from './fingerprint.mjs';
+import { classifyDelta } from './verification-route.mjs';
 import { recordTask, renderTask, readTaskRecords } from './task-record.mjs';
 import { validate, templateProfiles } from './validate.mjs';
 
@@ -767,6 +768,64 @@ test('[efficiency] manifest validation rejects tampering, duplicate paths and un
   assert.throws(() => validateManifest(escaped), /path|manifest|fingerprint/i);
 });
 
+test('F003 tracked link placeholders invalidate reuse even on a declared neutral path', t => {
+  const { root } = fixture(t, { workflow: false });
+  runGit(root, 'config', 'core.symlinks', 'false');
+  const ordinary = manifest(root);
+  // Original v1 encoding of .gitignore and source.txt, before adding placeholder support.
+  assert.equal(ordinary.fingerprint, '2ae22fbc3b1e96ea36926bd9d805997a5d2c27f6d4adf454e7bc8a6449d74f2f');
+  const path = 'source.txt';
+  const spec = { neutralPaths: [{ path, kind: 'file' }] };
+  const blob = runGit(root, 'rev-parse', 'HEAD:' + path);
+  runGit(root, 'update-index', '--cacheinfo', '120000,' + blob + ',' + path);
+  const link = validateManifest(manifest(root));
+  assert.deepEqual(compareManifests(ordinary, link).changed, [path]);
+  for (const [before, after] of [[ordinary, link], [link, ordinary]]) {
+    const delta = classifyDelta(before, after, spec);
+    assert.deepEqual(delta.affecting, [path]);
+    assert.equal(delta.entries[0].reason_code, 'type-change');
+  }
+  put(root, path, 'original\r\n');
+  const edited = manifest(root);
+  assert.deepEqual(compareManifests(link, edited).changed, [path]);
+  assert.equal(classifyDelta(link, edited, spec).entries[0].reason_code, 'link-change');
+  rmSync(join(root, path));
+  const missing = manifest(root);
+  assert.deepEqual(classifyDelta(link, missing, spec).affecting, [path]);
+  assert.deepEqual(classifyDelta(missing, link, spec).affecting, [path]);
+  put(root, path, 'original\r\n');
+  runGit(root, 'update-index', '--cacheinfo', '100644,' + blob + ',' + path);
+  assert.deepEqual(classifyDelta(ordinary, manifest(root), spec).neutral, [path]);
+});
+
+test('F003 manifests reject hidden and unsupported Git entries even when ordinary bytes are present', t => {
+  const { root } = fixture(t, { workflow: false });
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    runGit(root, 'update-index', '--' + flag, 'source.txt');
+    assert.throws(() => manifest(root), /full checkout/);
+    runGit(root, 'update-index', '--no-' + flag, 'source.txt');
+  }
+  const commit = runGit(root, 'rev-parse', 'HEAD');
+  runGit(root, 'update-index', '--cacheinfo', '160000,' + commit + ',source.txt');
+  assert.throws(() => manifest(root), /Unsupported tracked path.*160000.*source\.txt/);
+});
+
+test('F003 an untracked directory link fingerprints the link without reading through it', t => {
+  const { root, container } = fixture(t, { workflow: false });
+  const target = join(container, 'outside');
+  put(target, 'one.txt', 'one');
+  put(target, 'nested/two.txt', 'two');
+  symlinkSync(target, join(root, 'linked'), 'junction');
+  const before = validateManifest(manifest(root));
+  assert.deepEqual(before.files.filter(file => file.path.startsWith('linked')).map(file => [file.path, file.type]),
+    [['linked', 'link']]);
+  put(target, 'one.txt', 'changed');
+  assert.deepEqual(manifest(root), before);
+  const blob = runGit(root, 'rev-parse', 'HEAD:source.txt');
+  runGit(root, 'update-index', '--add', '--cacheinfo', '100644,' + blob + ',linked/one.txt');
+  assert.throws(() => manifest(root), /linked|parent/);
+});
+
 test('[efficiency] manifests detect executable-mode changes where the filesystem supports them', t => {
   if (process.platform === 'win32') { t.skip('Windows filesystem executable bits do not model Unix modes'); return; }
   const { root } = fixture(t);
@@ -794,6 +853,13 @@ test('[efficiency] manifests retain symlink target/type and detect target change
   const after = manifest(root);
   assert.deepEqual(compareManifests(before, after).changed, ['reference-link']);
   assert.notEqual(after.fingerprint, before.fingerprint);
+  // A native link over a tracked regular file is an unstaged type change.
+  runGit(root, 'config', 'core.symlinks', 'true');
+  const blob = runGit(root, 'rev-parse', 'HEAD:source.txt');
+  runGit(root, 'update-index', '--add', '--cacheinfo', '100644,' + blob + ',reference-link');
+  assert.throws(() => manifest(root), /stage.*type change/i);
+  runGit(root, 'add', '--', 'reference-link');
+  assert.deepEqual(manifest(root), after);
 });
 
 

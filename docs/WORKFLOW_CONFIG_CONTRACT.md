@@ -353,7 +353,12 @@ Choices made when verification, delivery and CI readiness consumed the configura
 - **Model provenance.** `configured_*` for a configured task comes from the latest verified record's `configured_profiles`, or null. `requested_*` is set only for values a dispatch actually sent. Configured model, effort and `max_turns` that differ from the installed agent definition are listed as "not applied; installed value used". (Superseded for dispatch by the agent-profile choices below.)
 - **A-03 is deferred.** No machine-local input (flag, environment, file or default) is passed, so `effective.machine` is null. Passing `DAYFLOW_AUDIT_HOME` would turn a relative value from "store unavailable" into a startup error. *Superseded: machine-local inputs are passed to the loader; `effective.machine` holds `<redacted>` values and the sources carry labels only. A relative `DAYFLOW_AUDIT_HOME` is now a startup error naming the variable.*
 
-Choices made when dispatch consumed agent profiles (task `2026-12-06-configuration-aware-agent-profiles`):
+Provider selection is explicit at entry. New Codex task resolutions also preserve the redacted
+`explicit_profiles` project layer before merging defaults. [Codex](PROVIDERS.md)
+checks this layer and task overrides. Earlier resolutions remain readable. The
+runtime derives missing provenance only after checking the committed configuration.
+
+Claude choices made when dispatch consumed agent profiles (task `2026-12-06-configuration-aware-agent-profiles`):
 
 - **Model (D-02).** A sendable alias (`sonnet`, `opus`, `haiku`, `fable`) is sent as the Agent `model` parameter. A full model ID or `inherit` is used only when the installed definition declares exactly that value; nothing is sent for it. Otherwise the role is blocked and the diagnostic lists the sendable aliases. That the parameter overrides the definition for kordrun agents is documented by Claude Code, not live-observed.
 - **Effort (D-04).** Configured tasks always send the configured effort on fresh and replacement dispatches.

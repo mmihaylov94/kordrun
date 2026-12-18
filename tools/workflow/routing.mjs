@@ -8,7 +8,7 @@ import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseFrontmatter, scalarText, maxTurnsOf, modelInvocation, descriptionOf } from './frontmatter.mjs';
-import { evaluateProfile, PROFILE_ROLES } from './dispatch-profile.mjs';
+import { evaluateProfile, evaluateCodex, PROFILE_ROLES } from './dispatch-profile.mjs';
 
 export const SKILLS_DIRECTORY = '.claude/skills';
 export const AGENTS_DIRECTORY = '.claude/agents';
@@ -167,7 +167,7 @@ const invalid = (code, message) => ({ output: { kind: 'kordrun-diagnostics', dia
 const precondition = (code, message, details = {}) => ({ output: { kind: 'kordrun-precondition', code, message, details }, exitCode: 3 });
 const own = (object, key) => object !== null && typeof object === 'object' && Object.hasOwn(object, key);
 
-function agentsFor({ role, tags, configuration, inspect }) {
+function agentsFor({ role, tags, configuration, inspect, session, explicitProfiles }) {
   const builtin = { source: 'builtin', name: 'kordrun:' + role };
   const base = { role, tags, vocabulary: [], candidates: [], excluded: [], selected: builtin, fallback_reason: null };
   if (!configuration.configured) return { ...base, fallback_reason: 'unconfigured' };
@@ -175,7 +175,9 @@ function agentsFor({ role, tags, configuration, inspect }) {
   const specialists = latest.effective?.agents?.specialists ?? [];
   if (!specialists.length) return { ...base, fallback_reason: 'no-specialists-declared' };
   const vocabulary = [...new Set(specialists.filter(item => item.roles.includes(role)).flatMap(item => item.tags))].sort(byCodePoint);
-  const evaluate = definition => evaluateProfile({ role, configured: latest.configured_profiles?.[role] ?? null, effective: latest.effective?.profiles?.effective?.[role] ?? {},
+  const evaluate = definition => session ? evaluateCodex({ role, session, installed: definition, anchor: null, reuseContext: {},
+    resolution: { ...latest, explicit_profiles: latest.explicit_profiles ?? explicitProfiles(latest) } })
+    : evaluateProfile({ role, configured: latest.configured_profiles?.[role] ?? null, effective: latest.effective?.profiles?.effective?.[role] ?? {},
     installed: installedFromDefinition(definition), anchor: null, reuseContext: {} });
   const { candidates, excluded } = rankSpecialists({ specialists, role, tags, inspect, evaluate });
   const chosen = candidates.find(item => item.decision === 'dispatch') ?? null;
@@ -259,7 +261,8 @@ export async function routingMain(args, deps) {
   const output = {
     kind: 'kordrun-routing', schema: 1, configured: Boolean(configuration.configured), task: taskPath,
     skills: deps.scanSkills(),
-    agents: role === null ? null : agentsFor({ role, tags, configuration, inspect: deps.inspectAgent }),
+    agents: role === null ? null : agentsFor({ role, tags, configuration, inspect: deps.inspectAgent,
+      session: deps.codexSession?.(taskPath), explicitProfiles: deps.explicitProfiles }),
     recorded: recordedSelections(state, deps),
   };
   return { output, exitCode: 0 };

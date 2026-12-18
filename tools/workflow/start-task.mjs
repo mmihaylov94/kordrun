@@ -219,6 +219,7 @@ export function taskMetadata(plan, extra = {}) {
     id, created_at: now.toISOString(), workflow, branch, branch_mode: branchMode,
     base_ref: baseRef, base_commit: baseCommit,
     session_id: sessionId, delivery: 'pull-request', initial_state: 'initialized',
+    ...(plan.provider ? { provider: plan.provider } : {}),
     ...(runtime ? { runtime, runtime_artifact: runtimeArtifact ?? null, default_branch: defaultBranch, ...(launchArguments ? { launch_arguments: launchArguments } : {}) } : {}),
     ...extra,
   };
@@ -234,7 +235,9 @@ export function writeTask(plan) {
   const { root, taskPath, prompt, workflow } = plan;
   const taskDir = join(root, taskPath);
   const taskBytes = JSON.stringify(taskMetadata(plan), null, 2) + '\n';
-  const status = '# Task status\n\nInitialized. Next: ' + (workflow === 'bug' ? STATUS_NEXT.bug : STATUS_NEXT.feature) + '\n';
+  // The unconfigured Codex starter hands this view directly to the shared recorder at bind.
+  const marker = plan.provider === 'codex' ? '<!-- dayflow-generated-task-record:1 -->\n' : '';
+  const status = marker + '# Task status\n\nInitialized. Next: ' + (workflow === 'bug' ? STATUS_NEXT.bug : STATUS_NEXT.feature) + '\n';
   if (plan.writeOrder !== 'task-json-last') {
     mkdirSync(join(taskDir, 'prompts'), { recursive: true });
     writeFileSync(join(taskDir, 'task.json'), taskBytes, { flag: 'wx' });

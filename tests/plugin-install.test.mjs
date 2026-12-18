@@ -23,7 +23,7 @@ for (const name of Object.keys(process.env)) if (/^(?:KORDRUN|DAYFLOW)_/i.test(n
 
 const PLUGIN_FILES = ['.claude-plugin/plugin.json', 'README.md',
   ...['bug-investigator', 'code-reviewer', 'docs-updater', 'implementer', 'plan-critic', 'planner', 'test-writer'].map(name => `agents/${name}.md`),
-  ...['AUDIT', 'FOLLOW_UP', 'OUTCOMES', 'WORKFLOW'].map(name => `docs/${name}.md`), 'hooks/hooks.json',
+  ...['AUDIT', 'CODEX', 'FOLLOW_UP', 'OUTCOMES', 'WORKFLOW'].map(name => `docs/${name}.md`), 'hooks/hooks.json',
   ...['bug', 'ci', 'commit', 'follow-up', 'task', 'test'].map(name => `skills/${name}/SKILL.md`)];
 const RUNTIME_FILES = ['start-task', 'task-record', 'fingerprint', 'agent-audit', 'audit-report', 'audit-store', 'plugin-runtime', 'config-loader', 'config-schema',
   'config-json', 'project-context', 'command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile', 'machine-local', 'ci-inventory',
@@ -277,7 +277,7 @@ function checkModule(file, text, shipped, justified = []) {
 test('AC-01 artifact holds exactly the closed file set with canonical metadata and manifest', () => {
   const art = sharedArtifact(), dir = art.destination;
   // Plan 005 added three runtime modules (verification-route, device-scope, progress) and the version 2 schema asset: 41 + 4; the lightweight-default task added three more (process-runner, verify-run, ci-wait): 48; the project skills and agents task added two (frontmatter, routing): 50; the central audit task added four modules (audit-central-config, audit-hash, audit-sync, task-files) and the version 3 schema asset: 55; the verification coordination task (issue #22) added one module (verify-coordination): 56; its repair round 4 added the verify run output digest (output-diagnostics): 57; the sync resilience task (bug 2026-12-16) added one module (owner-lock): 58.
-  assert.equal(EXPECTED_FILES.length, 58, 'the closed list has 6 skills, 7 agents, hooks, 4 docs, README, manifest, 33 modules, 4 assets and package.json');
+  assert.equal(EXPECTED_FILES.length, 59, 'the closed list has 6 skills, 7 agents, hooks, 5 docs, README, manifest, 33 modules, 4 assets and package.json');
   assert.deepEqual(fileNames(join(source, 'plugin')).sort(codePoint), PLUGIN_FILES.slice().sort(codePoint), 'the source plugin/ tree matches the closed list');
   assert.deepEqual(fileNames(dir).sort(codePoint), [...EXPECTED_FILES, RECORD].sort(codePoint));
   assert.equal(listTree(dir).some(entry => entry.kind === 'link'), false);

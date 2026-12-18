@@ -1,5 +1,9 @@
 # Shared execution protocol
 
+Both providers use the routes, roles, evidence and gates here. Claude uses the native
+bindings described below. For Codex use [CODEX.md](CODEX.md) for entry points, session
+handling, dispatch settings, permissions and telemetry throughout the shared protocol.
+
 Without a kordrun.config.json this bootstrap uses origin, its advertised default branch, docs/tasks/,
 feat/ and bug/ prefixes, and reports "configuration not recorded". A valid kordrun.config.json at the
 repository root is resolved by the runtime for prepare, start, resume, bind, record, report and

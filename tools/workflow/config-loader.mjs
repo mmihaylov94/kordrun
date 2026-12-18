@@ -1175,6 +1175,7 @@ function taskPhase(state) {
         }
         result.recordBytes = bytes;
         if (valid) result.record = fields;
+        if (valid && record.provider === 'codex') result.codex = true;
       }
     }
   }
@@ -1629,6 +1630,8 @@ function buildResult(state, projectBytes, defaultsHash, machine, task, cross) {
     sources,
     effective: safe,
     configured_profiles: toPlain(configured),
+    // Keep explicit requirements even when equal to a Claude default.
+    ...(task.codex ? { explicit_profiles: toPlain(project.agents?.profiles ?? {}) } : {}),
     applied_overrides: [...machine.applied, ...task.applied].map(entry => ({ ...entry })),
     superseded_overrides: task.superseded.map(entry => ({ ...entry })),
     evidence_verification: 'presence-and-consistency',
