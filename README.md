@@ -59,6 +59,9 @@ and audit runtime with Claude. They require native Codex subagents and a client
 that supplies `CODEX_THREAD_ID`. Installation
 checks do not establish client discovery or telemetry coverage.
 See [provider setup, examples and rollback](docs/PROVIDERS.md).
+For a central audit, you can explicitly [measure selected Codex turns](docs/PROVIDERS.md#measure-codex-usage)
+in a compatible Windows VS Code client. Capture is off by default. Reports separate observed
+turn totals from Claude request counts and flag gaps, including the active turn's pending final update.
 
 ## Claude workflows
 

@@ -1638,7 +1638,7 @@ function link(path, fromLedger = false) { return '[' + md(path) + '](' + (fromLe
 const settingText = (field, setting) => (field === 'max_turns' ? 'maxTurns ' : field + ' ') + setting.value;
 /** Ledger detail for a configured task's dispatch: runtime-computed values to send, installed definition file values, anchor, reason. */
 function profileDetail(e) {
-  if (e.codex_profile) return ['Codex ' + e.codex_profile.session_id + ' requested ' + JSON.stringify(e.codex_profile.requested) + ' / observed model and usage unknown'];
+  if (e.codex_profile) return ['Codex ' + e.codex_profile.session_id + ' requested ' + JSON.stringify(e.codex_profile.requested) + ' / see the task report for observed usage coverage'];
   const evidence = e.profile_evidence;
   if (!evidence) return e.profile ? ['profile (coordinator-reported, legacy): model ' + (e.profile.model ?? 'unavailable') + ', effort ' + (e.profile.effort ?? 'unavailable')] : [];
   const parts = ['config r' + evidence.config_record];

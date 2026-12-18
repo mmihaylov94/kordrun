@@ -55,6 +55,12 @@ infer telemetry or switch providers when a mandatory capability is missing.
 Codex writes require the bound client's CODEX_THREAD_ID. After repairs, review the
 final content and include current verification evidence in ready delivery records.
 
+Only with explicit opt-in on a central Codex task, use the installed runtime's
+[`usage` command](docs/PROVIDERS.md#measure-codex-usage). Capture each requested active
+turn in its own scope. Reconcile pinned turns in the same bound thread before rebinding.
+Keep snapshots private and report missing coverage. Never infer whole-feature usage
+from partial observations or send Codex data to Claude's collector.
+
 For new explicitly invoked Claude workflows use `/kordrun:task` or `/kordrun:bug` from a fresh
 conversation. They run the lightweight route by default; `--full` or an explicit request selects the full
 workflow, and the coordinator records escalations with a trigger code and reason. Accept the command and full multiline request as one message, including an explicit
