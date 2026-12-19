@@ -189,6 +189,20 @@ document; stderr carries JSON-line logs. `--schema <name>` is accepted by every 
   If the file cannot be written after the credential was committed, the command revokes the credential (reason
   `out-write-failed`), exits 1 and reports only the key ID. `credential revoke --key-id <id> --reason <text>` appends a
   revocation. `credential list --project <key>` shows key IDs, labels and dates.
+- `credential enable-review --project <key> --service-url <url> --out <absolute file>` is an explicit,
+  one-time operator action for an existing project. It checks v3 migration history and installs the optional
+  `service/lib/review-access-v1.sql` objects in the same transaction as the manager verifier. These optional
+  objects are outside the numbered migration history. Include them in backups. Deploy the SQL file with the service.
+  The app has no direct rights on the two management tables and retains read-only access to the credential tables.
+  Only the app gets the explicit EXECUTE grant on the schema owner's function. Its search path is fixed and its
+  table references are schema-qualified. Keep database connections private and disable bind-parameter logging
+  because the proof passed to the function is sensitive. Never supply migrator settings to the running server.
+- `POST /v1/projects/{project}/review-access` requires a project manager bearer. It accepts a JSON action
+  (`list`, `grant` with client, key_id and secret_sha256, or `revoke` with client and key_id), at most 2 KiB.
+  The function verifies the proof, serializes changes on the project manager row and writes only managed
+  `audit:read` grants or their revocations. It has no project creation, upload or export operation.
+  `credential disable-review --project <key>` removes the manager verifier. Review keys continue working until
+  revoked. See [operator setup and recovery](AUDIT_REVIEW.md#manage-review-access-from-windows).
 - The runtime reads its credential from `<credential_dir>/<project id>.json` (a JSON document of kind
   `kordrun-audit-credential`), under the password-file rules. Put or copy the issued file there with mode 0600.
 - `serve [--listen-host <h>] [--listen-port <n>] [--search-indexer on|off] [--search-prepare-timeout-seconds <1..600>]`

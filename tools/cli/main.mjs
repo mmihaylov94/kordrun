@@ -68,6 +68,7 @@ const USAGE = [
   '  project register [path] | unregister [path] | list [--data-dir D]',
   '  report <task-dir>                         audit report of a task in the current repository',
   '  audit <operation> --project ID            read central evidence as JSON (audit --help)',
+  '  audit access <grant|list|revoke>          manage project review keys (audit access --help)',
   '  mcp serve --project ID                     read-only local audit tools on stdio',
   '  sync-launcher run|status|task-xml|notify-test | unlock --token T',
   '       [--config F] [--json]   scheduled central audit sync and its monitoring',
@@ -185,6 +186,10 @@ function printPermissions(p, out) {
 
 /** Runs one kordrun command and returns its exit code (deps as described above). */
 export async function main(argv = process.argv.slice(2), deps = {}) {
+  if (argv[0] === 'audit' && argv[1] === 'access') {
+    const { accessCommand } = await import('./review-access.mjs');
+    return accessCommand(argv.slice(2), deps);
+  }
   if (argv[0] === 'audit' || argv[0] === 'mcp') {
     const { reviewCommand } = await import('./audit-review.mjs');
     return reviewCommand(argv, deps);
