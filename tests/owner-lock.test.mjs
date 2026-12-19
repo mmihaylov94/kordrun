@@ -570,6 +570,7 @@ function runChild(spec) {
   return new Promise(resolvePromise => {
     const child = spawn(process.execPath, [CHILD, specFile], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
+    child.once('error', () => resolvePromise({ code: null, result: null, out: 'child failed' }));
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { out += chunk; });
     child.on('close', code => resolvePromise({ code, out, pid: child.pid, result: (() => { try { return JSON.parse(readFileSync(join(spec.ctl, spec.name + '.result.json'), 'utf8')); } catch { return null; } })() }));
@@ -588,7 +589,154 @@ const earlierBoot = () => {
   return space.platform === 'linux' ? { ...space, boot_id: '00000000-0000-4000-8000-000000000000' } : { ...space, booted_at: space.booted_at - 400000 };
 };
 
-for (const [label, withDeadLock] of [['fresh contenders', false], ['recoverers of one dead lock from an earlier boot', true]]) {
+// Only report the verdict fields, never owner tokens or local paths.
+const diagnostics = runs => JSON.stringify(runs.map(({ result, code: exit }, index) => {
+  const { held = null, verdict = null, reason = null, code = null } = result ?? {};
+  return { index, exit, held, verdict, reason, code };
+}));
+
+function checkHolds(runs, ctl, file, noLinks = false) {
+  const details = diagnostics(runs);
+  for (const { code, result } of runs) {
+    assert.ok(code === 0 && result, 'missing result or failed child ' + details);
+    assert.ok(result.held === true, 'each contender must hold the lock ' + details);
+    assert.ok(Array.isArray(result.errors) && !result.errors.length, 'overlap or token mismatch ' + details);
+    assert.ok(typeof result.token === 'string' && result.token.length > 0, 'missing token ' + details);
+    if (noLinks) assert.ok(result.links > 0 && result.opens > 0, 'fallback not exercised ' + details);
+  }
+  assert.equal(new Set(runs.map(run => run.result.token)).size, runs.length, 'distinct tokens ' + details);
+  assert.ok(!existsSync(join(ctl, 'inside')), 'sentinel left behind ' + details);
+  assert.ok(!existsSync(file), 'lock left behind ' + details);
+}
+
+for (const sweep of [false, true]) {
+  test('issue #29: unpublished guard survives ' + (sweep ? 'leftover sweep' : 'guard chain cleanup'), { timeout: 120000 }, async t => {
+    const dir = tempDir(t, 'kordrun-owner-lock-');
+    const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+    mkdirSync(ctl);
+    writeFileSync(file, JSON.stringify(schema1(earlierBoot(), { pid: await deadPid(), created_at: new Date(Date.now() - DAY_MS).toISOString() })) + '\n');
+    const shared = { ctl, file, waitMs: 90000, pollMs: 10, sentinel: true };
+    const stopped = name => waitFile(join(ctl, name), name);
+    const resume = name => writeFileSync(join(ctl, name + '.resume'), '');
+    const children = [runChild({ ...shared, name: 'a', pauseGuard: sweep ? 'both' : 'written' })];
+    let runs;
+    try {
+      // For the sweep case A has judged the stale lock, but its file must
+      // appear only after B has already removed the old guard chain.
+      await stopped(sweep ? 'a.before' : 'a.written');
+      children.push(runChild({ ...shared, name: 'b', pauseReplacement: sweep }));
+      if (sweep) {
+        await stopped('b.replacement');
+        resume('a.before');
+        await stopped('a.written');
+        resume('b.replacement');
+      }
+      await children[1];
+    } finally {
+      for (const point of ['a.before', 'b.replacement', 'a.written']) resume(point);
+      runs = await Promise.all(children);
+    }
+    checkHolds(runs, ctl, file);
+    assert.deepEqual(readdirSync(dir), ['ctl']);
+  });
+}
+
+test('issue #29: sweep abandoned guard publications only with evidence the writer is gone', t => {
+  const { dir, file, token } = plant(t, record());
+  const guard = guardPath(file, token);
+  const put = (pid, content) => {
+    const path = guard + '.tmp-' + pid + '-1234abcd';
+    writeFileSync(path, content);
+    return path;
+  };
+  const bytes = (pid, over = {}) => JSON.stringify(record({ kind: ownerLock.GUARD_KIND, pid, ...over }));
+  const dead = put(111, bytes(111));
+  const partial = put(112, 'half');
+  const live = put(113, bytes(113));
+  const writing = put(114, 'half');
+  const foreign = put(115, bytes(115, { machine: { host_hash: 'another-host' } }));
+  const mismatch = put(116, bytes(117));
+  const unknown = put(118, bytes(118, { machine: { host_hash: null } }));
+  const { deps, calls } = makeDeps({ alive: pid => pid === 113 || pid === 114 });
+  const got = acquireOwnerLock({ file, label: LABEL, kind: KIND, deps });
+  assert.equal(got.held, true);
+  got.release();
+  assert.ok(!existsSync(dead) && !existsSync(partial));
+  assert.ok([live, writing, foreign, mismatch, unknown].every(existsSync));
+  assert.equal(readdirSync(dir).length, 5);
+  assert.deepEqual(calls.processStart, []);
+});
+
+test('issue #29: a stale lock is still recoverable without hard links', { timeout: 120000 }, async t => {
+  const { dir, file } = plant(t, schema1(earlierBoot(), { pid: await deadPid() }));
+  const ctl = join(dir, 'ctl');
+  mkdirSync(ctl);
+  const run = await runChild({ name: 'fallback', file, ctl, forcedLinkCode: 'ENOTSUP', sentinel: true });
+  checkHolds([run], ctl, file, true);
+  assert.deepEqual(readdirSync(dir), ['ctl']);
+});
+
+test('issue #29: persistent confirmation guard denial reports the error and permits recovery after exit', async t => {
+  const dir = tempDir(t, 'kordrun-owner-lock-');
+  const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+  mkdirSync(ctl);
+  const denial = { confirmation: true, persistent: true, open: 'EPERM' };
+  const run = await runChild({ name: 'unconfirmed', file, ctl, forcedLinkCode: 'EPERM', denial });
+  const details = diagnostics([run]);
+  assert.ok(run.code === 0 && run.result, details);
+  const { held, verdict, reason, code, links, opens } = run.result;
+  assert.deepEqual([held, verdict, reason, code], [false, 'error', 'fs-error', 'EPERM'], details);
+  assert.equal(links, 2, details);
+  assert.equal(opens, process.platform === 'win32' ? 2 : 1, details);
+  const left = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(left.pid === run.pid && left.token, 'the unconfirmed file still names the child');
+  const next = acquireOwnerLock({ file, label: LABEL, kind: KIND, deps: realDeps() });
+  assert.ok(next.held && next.token !== left.token && tokenOnDisk(file) === next.token);
+  next.release();
+  assert.deepEqual(readdirSync(dir), ['ctl']);
+});
+
+// Inject only at this lock or its stale token's guard. A fallback confirmation
+// guard belongs to a different chain and must not consume the injected error.
+for (const [label, guard, persistent, link = 'EPERM', open = 'EPERM'] of [
+  ['transient lock denial', false, false],
+  ['persistent lock denial', false, true],
+  ['transient stale guard denial', true, false],
+  ['persistent stale guard denial', true, true],
+  ['other link error', false, false, 'ENOTSUP'],
+  ['other open error', false, false, 'EPERM', 'EACCES'],
+]) {
+  test('Windows exclusive-create fallback: ' + label, async t => {
+    const dir = tempDir(t, 'kordrun-owner-lock-');
+    const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+    mkdirSync(ctl);
+    const stale = guard && schema1(earlierBoot(), { pid: await deadPid(), created_at: new Date(Date.now() - DAY_MS).toISOString() });
+    if (guard) writeFileSync(file, JSON.stringify(stale));
+    const denial = { path: guard ? guardPath(file, stale.token) : file, persistent, link, open };
+    const run = await runChild({ name: 'denied', file, ctl, denial, sentinel: true });
+    const retry = process.platform === 'win32' && link === 'EPERM' && open === 'EPERM';
+    const details = diagnostics([run]);
+    assert.ok(run.code === 0 && run.result, details);
+    assert.equal(run.result.links, 1, details);
+    assert.equal(run.result.opens, retry ? 2 : 1, details);
+    if (retry && !persistent) checkHolds([run], ctl, file);
+    else {
+      assert.equal(run.result.held, false, details);
+      assert.equal(run.result.verdict, 'error', details);
+      assert.equal(run.result.reason, 'fs-error', details);
+      assert.equal(run.result.code, open, details);
+      if (guard) assert.ok(readFileSync(file, 'utf8') === JSON.stringify(stale), 'original lock unchanged');
+    }
+    assert.deepEqual(readdirSync(dir), guard && !run.result.held ? ['ctl', 'sync.lock'] : ['ctl']);
+  });
+}
+
+for (const [label, withDeadLock, noLinks = false] of [
+  ['fresh contenders', false],
+  ['recoverers of one dead lock from an earlier boot', true],
+  ['fresh contenders without hard links', false, true],
+  ['recoverers without hard links', true, true],
+]) {
   test('AC6: ' + label + ' (real processes on a barrier) never produce two owners: tokens match at both ends of every hold and the sentinel is never found', { timeout: 180000 }, async t => {
     const dir = tempDir(t, 'kordrun-owner-lock-');
     const ctl = join(dir, 'ctl');
@@ -596,17 +744,11 @@ for (const [label, withDeadLock] of [['fresh contenders', false], ['recoverers o
     const file = join(dir, 'sync.lock');
     if (withDeadLock) writeFileSync(file, JSON.stringify(schema1(earlierBoot(), { pid: await deadPid(), created_at: new Date(Date.now() - DAY_MS).toISOString() })) + '\n');
     const contenders = 6;
-    const running = Array.from({ length: contenders }, (_, index) => runChild({ name: 'c' + index, ctl, file, barrier: 'go', waitMs: 90000, pollMs: 10, sentinel: true, holdMs: 15 }));
+    const forcedLinkCode = noLinks ? (process.platform === 'win32' ? 'EPERM' : 'ENOTSUP') : undefined;
+    const running = Array.from({ length: contenders }, (_, index) => runChild({ name: 'c' + index, ctl, file, forcedLinkCode, barrier: 'go', waitMs: 90000, pollMs: 10, sentinel: true, holdMs: 15 }));
     writeFileSync(join(ctl, 'go'), '');
     const done = await Promise.all(running);
-    for (const run of done) {
-      assert.equal(run.code, 0, 'a contender exited ' + run.code + ': ' + run.out.slice(0, 800));
-      assert.deepEqual(run.result.errors, [], 'a contender saw an overlap or a foreign token: ' + JSON.stringify(run.result));
-    }
-    assert.equal(done.filter(run => run.result.held).length, contenders, 'every contender held the lock once, one after the other');
-    assert.equal(new Set(done.map(run => run.result.token)).size, contenders, 'each hold had its own token');
-    assert.ok(!existsSync(join(ctl, 'inside')), 'no sentinel is left');
-    assert.ok(!existsSync(file), 'the last holder released the lock');
+    checkHolds(done, ctl, file, noLinks);
   });
 }
 

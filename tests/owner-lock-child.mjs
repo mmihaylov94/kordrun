@@ -12,7 +12,13 @@
 //   holdMs      time the sentinel is held (default 15)
 //   hold        true: after winning, write <ctl>/<name>.acquired and keep the lock until the marker `stop` exists, then release
 //   crashAt     deps.testExit point at which this process exits with code 75 (a simulated kill inside the lock code)
+//   pauseGuard  'written' pauses after writing the first guard temp, 'both' also pauses just before the write
+//   pauseReplacement  pause before publishing the replacement lock after stale recovery
+//   forcedLinkCode  fail every link with this code, leaving real exclusive opens intact
+//   denial      inject link/open failures for one exact destination, counting each publication attempt
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -64,6 +70,46 @@ async function main(specFile) {
   const mark = (name, text = '') => { const temporary = marker(name) + '.tmp-' + process.pid; writeFileSync(temporary, text); renameSync(temporary, marker(name)); };
   const waitFor = (names, ms) => { const end = Date.now() + ms; while (!names.every(item => existsSync(marker(item)))) { if (Date.now() > end) return false; waitSync(10); } return true; };
   const module = await import(pathToFileURL(spec.module).href);
+  const { denial, forcedLinkCode } = spec;
+  let links = 0, opens = 0;
+  if (forcedLinkCode || denial) {
+    const { linkSync, openSync } = fs;
+    let target = denial?.confirmation ? null : denial?.path ?? spec.file;
+    fs.linkSync = (src, dest) => {
+      // A fresh fallback publication derives its confirmation guard from the new file's identity.
+      if (denial?.confirmation && dest.startsWith(spec.file + '.break-')) target = dest;
+      if (!forcedLinkCode && dest !== denial.path) return linkSync(src, dest);
+      links++;
+      throw Object.assign(new Error('Hard links unavailable'), { code: denial?.link ?? forcedLinkCode });
+    };
+    fs.openSync = (path, flags, ...args) => {
+      if (flags === 'wx' && path === target) {
+        opens++;
+        if (denial && (opens === 1 || denial.persistent)) throw Object.assign(new Error('Exclusive open denied'), { code: denial.open });
+      }
+      return openSync(path, flags, ...args);
+    };
+    syncBuiltinESMExports();
+  }
+  // Issue #29. Stop one child immediately before or after a real publication
+  // write. Keep link, rename, cleanup and all lock decisions in the real module.
+  if (spec.pauseGuard || spec.pauseReplacement) {
+    const stopAt = point => {
+      mark(spec.name + '.' + point);
+      if (!waitFor([spec.name + '.' + point + '.resume'], 60000)) throw new Error('Barrier timeout: ' + point);
+    };
+    const write = fs.writeFileSync;
+    let guards = 0, publications = 0;
+    fs.writeFileSync = (path, ...args) => {
+      const guard = spec.pauseGuard && path.startsWith(spec.file + '.break-') && path.includes('.tmp-') && ++guards === 1;
+      if (guard && spec.pauseGuard === 'both') stopAt('before');
+      const result = write(path, ...args);
+      if (guard) stopAt('written');
+      if (spec.pauseReplacement && path.startsWith(spec.file + '.tmp-') && ++publications === 2) stopAt('replacement');
+      return result;
+    };
+    syncBuiltinESMExports();
+  }
   const deps = realDeps({ testExit: point => { if (spec.crashAt && point === spec.crashAt) { mark(spec.name + '.crashing'); process.exit(75); } } });
   if (spec.barrier && !waitFor([spec.barrier], 60000)) { mark(spec.name + '.result.json', JSON.stringify({ error: 'barrier timeout' })); process.exit(3); }
   const result = module.acquireOwnerLock({ file: spec.file, label: spec.label, kind: spec.kind, waitMs: spec.waitMs ?? 0, guardWaitMs: spec.guardWaitMs ?? 5000, pollMs: spec.pollMs ?? 25, deps });
@@ -81,7 +127,7 @@ async function main(specFile) {
     if (spec.hold) { mark(spec.name + '.acquired'); waitFor(['stop'], 120000); }
     result.release();
   }
-  mark(spec.name + '.result.json', JSON.stringify({ held: result.held, token: result.token ?? null, verdict: result.report?.verdict ?? null, reason: result.report?.reason ?? null, pid: process.pid, errors }));
+  mark(spec.name + '.result.json', JSON.stringify({ held: result.held, token: result.token ?? null, verdict: result.report?.verdict ?? null, reason: result.report?.reason ?? null, code: result.report?.code ?? null, pid: process.pid, links, opens, errors }));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

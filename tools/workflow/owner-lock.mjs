@@ -348,7 +348,16 @@ function createExclusive(path, content, ctx, point = null) {
     if (error?.code === 'EEXIST') return { status: 'exists' };
     if (!NO_HARD_LINKS.has(error?.code)) return { status: 'error', code: error?.code ?? 'error' };
     let fd;
-    try { fd = openSync(path, 'wx'); } catch (second) { return second?.code === 'EEXIST' ? { status: 'exists' } : { status: 'error', code: second?.code ?? 'error' }; }
+    // On Windows contention can coincide with EPERM on both the
+    // link and the exclusive open. Recheck that exact pair once, still
+    // exclusively. No sleep, no new deadline, and a real denial propagates.
+    for (let attempt = 0; ; attempt++) {
+      try { fd = openSync(path, 'wx'); break; } catch (second) {
+        if (second?.code === 'EEXIST') return { status: 'exists' };
+        if (attempt === 0 && ctx.platform === 'win32' && error.code === 'EPERM' && second?.code === 'EPERM') continue;
+        return { status: 'error', code: second?.code ?? 'error' };
+      }
+    }
     try {
       const identity = identityOfStat(fstatSync(fd, { bigint: true }));
       const data = Buffer.from(content);
@@ -362,7 +371,14 @@ const chainPrefix = (file, key) => file + '.break-' + sha256(key).slice(0, 16) +
 function siblingsWith(file, prefix) {
   try { return readdirSync(dirname(file)).filter(name => name.startsWith(prefix) && !name.endsWith('.lock')).map(name => join(dirname(file), name)); } catch { return []; }
 }
-function deleteChain(file, key) { for (const path of siblingsWith(file, basename(chainPrefix(file, key)))) unlinkQuietly(path); }
+// A contender writes <guard>.tmp-<pid>-<random> before linking it. Finishing
+// the chain only makes its published, numbered guards disposable.
+function deleteChain(file, key) {
+  const prefix = basename(chainPrefix(file, key));
+  for (const path of siblingsWith(file, prefix)) {
+    if (/^[1-9]\d*$/.test(basename(path).slice(prefix.length))) unlinkQuietly(path);
+  }
+}
 /**
  * Whether a guard has ended: true, or 'live' / 'unverifiable' / 'deferred' (row 8 not looked up). The guard's identity is
  * judged first by the verdict function: it has ended only when its owner is dead, or when it is this very process (`live`
@@ -471,10 +487,11 @@ function breakLock(file, judged, kind, guardText, ctx, { guardWaitMs, pollMs, al
   }
   return { progressed: gone, retry, failure: gone ? null : failure };
 }
-/** Fallback publication (no hard links): confirm our file under the guard chain of its identity. -> 'held' | 'lost' | 'unconfirmed' */
+/** Fallback publication (no hard links): confirm our file under the guard chain of its identity. -> 'held' | 'lost' | 'unconfirmed' | { error: code } */
 function confirmLock(file, identity, token, kind, guardText, ctx, deadline, pollMs) {
   for (;;) {
     const taken = takeGuard(file, identity, guardText, ctx, false);
+    if (taken.error) return taken;
     if (taken.guard) {
       if (readLock(file, kind).holder?.token === token) { deleteChain(file, identity); return 'held'; }
       if (instanceFinished(file, { identity }, kind)) { deleteChain(file, identity); return 'lost'; }
@@ -486,22 +503,29 @@ function confirmLock(file, identity, token, kind, guardText, ctx, deadline, poll
   }
 }
 /**
- * After a lock is held: guard chains and moved-aside files of other instances are leftovers, and so are publication temporary
- * files `<lock>.tmp-<pid>-*` whose owner is proven dead by the cheap rules (a complete record), or, with incomplete content,
+ * After a lock is held: published guards and moved-aside files of other instances are leftovers, and so are lock or guard
+ * publication files whose owner is proven dead by the cheap rules (a complete record), or, with incomplete content,
  * whose PID from the name is dead (ESRCH). Others stay.
  */
 function sweepLeftovers(file, token, kind, ctx) {
   const name = basename(file);
   const keep = basename(chainPrefix(file, 't-' + token));
-  for (const path of [...siblingsWith(file, name + '.break-'), ...siblingsWith(file, name + '.stale-')]) if (!basename(path).startsWith(keep)) unlinkQuietly(path);
-  for (const path of siblingsWith(file, name + '.tmp-')) {
-    const match = /\.tmp-(\d+)-[0-9a-z]+$/.exec(basename(path));
+  for (const path of siblingsWith(file, name + '.stale-')) unlinkQuietly(path);
+  for (const path of [...siblingsWith(file, name + '.break-'), ...siblingsWith(file, name + '.tmp-')]) {
+    const leaf = basename(path);
+    if (leaf.startsWith(keep)) continue;
+    const suffix = leaf.slice(name.length);
+    if (/^\.break-[0-9a-f]{16}-[1-9]\d*$/.test(suffix)) {
+      unlinkQuietly(path);
+      continue;
+    }
+    const match = /^(?:\.break-[0-9a-f]{16}-[1-9]\d*)?\.tmp-(\d+)-[0-9a-z]+$/.exec(suffix);
     if (!match) continue;
     const pid = Number(match[1]);
     if (!Number.isSafeInteger(pid) || pid <= 0 || pid === ctx.self.pid) continue;
     let content;
     try { content = readFileSync(path, 'utf8'); } catch { continue; }
-    const record = parseRecord(content, kind);
+    const record = parseRecord(content, suffix.startsWith('.break-') ? GUARD_KIND : kind);
     if (record) {
       if (record.pid === pid && judgeCheap(record, ctx).verdict === 'dead') unlinkQuietly(path);
       continue;
@@ -576,6 +600,7 @@ export function acquireOwnerLock({ file, label, kind, waitMs = 0, guardWaitMs = 
         if (created.status === 'created-unlinked') {
           const confirmed = confirmLock(file, created.identity, token, kind, guardText, ctx, started + Math.max(waitMs, guardWaitMs), pollMs);
           if (confirmed === 'lost') continue;
+          if (confirmed.error) return { held: false, report: makeReport(label, errorFields(confirmed.error, { retry })) };
           // Unconfirmed: our file names this process and is recoverable once it has ended; it is never removed unguarded.
           if (confirmed === 'unconfirmed') return { held: false, report: makeReport(label, { verdict: 'recovering', reason: 'unconfirmed', retry }) };
         }

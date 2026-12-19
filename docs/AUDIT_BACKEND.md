@@ -384,8 +384,12 @@ restart or WSL shutdown was performed, and the [reboot acceptance procedure](#re
 
 `sync.lock`, `journal.lock` and the launcher's `launcher.lock` are **owner locks** (`tools/workflow/owner-lock.mjs`). A
 lock is a JSON record naming its owner (PID, start time, platform, hashed host name, and on Linux the boot ID and PID
-namespace). It is published whole through a hard link, so no new runtime ever leaves an empty or partial lock. A lock is
-**never recovered because it is old**. It is recovered only when its owner is proven dead (below) or when it is invalid
+namespace). The writer normally publishes the complete record by hard-linking a temporary file into place. When hard
+links are unavailable, it creates the lock exclusively (`wx`), writes the record, then confirms its token under a guard
+for that file identity before claiming ownership. A crash during this fallback can leave an incomplete lock.
+
+A lock is **never recovered because it is old**.
+It is recovered only when its owner is proven dead (below) or when it is invalid
 and its file identity stayed unchanged for 5 s. The first matching row wins; only `dead` is recovered:
 
 | # | Condition | Verdict (reason) |
@@ -420,10 +424,15 @@ and its file identity stayed unchanged for 5 s. The first matching row wins; onl
   machine and exact start). A guard that carries this PID but another platform, host, namespace or start time is judged
   like any other. **A guard whose owner cannot be verified blocks recovery, and `runtime sync unlock` too**, with
   `recovering` / `guard-unverifiable`; see [Safe manual recovery](#safe-manual-recovery).
-- **Leftover files.** After a lock is acquired, guard chains and `.stale-*` files of other instances are removed. A
-  publication temporary file `<lock>.tmp-<pid>-<random>` is removed when its owner is proven dead: a complete record by
-  the cheap rules above, an incomplete one when the PID in its name no longer exists (ESRCH). There is no age rule and
-  no wait for it. A temporary file whose writer is alive, or cannot be proven gone, stays.
+- **Leftover files.** Finishing a guard chain removes only its published, numbered guards.
+  The next holder keeps its own chain and sweeps old numbered guards and files moved aside during recovery.
+  It removes temporary lock and guard files ending in `.tmp-<pid>-<random>` only when it can prove the writer
+  has exited. For a complete lock or guard record, the PID must match the filename and rows 2–7 must give
+  `dead`. For an incomplete record, the PID in the filename must no longer exist (`ESRCH`). Cleanup leaves
+  live and unverifiable writers’ files alone, with no age threshold or extra wait.
+- **Exclusive creation on Windows.** When publishing a lock or guard, the writer retries the exclusive open
+  (`wx`) only if both the hard link and the first open return `EPERM`. It tries once more immediately.
+  An existing file still blocks creation, and a persistent denial remains an error.
 - **Sharing violations** (Windows: `EBUSY`, `EPERM`, `EACCES` while another program holds the dead lock or an
   acknowledged outbox file open) are retried for up to 5 s. The retry is reported as `retry: { code, attempts,
   waited_ms }` (inside `lock` for a lock, as `outbox_retry` for the outbox), also when it succeeded. If it still fails
