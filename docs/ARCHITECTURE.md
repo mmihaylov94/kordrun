@@ -20,6 +20,9 @@ flowchart TD
     evidence -->|Central| store["Local sync store outside Git"]
     store -->|Upload| api["Private audit API"]
     reader["Review CLI or local MCP"] -->|Read| api
+    browser["Local browser"] -->|Loopback| monitor["Temporary monitoring CLI"]
+    monitor -->|Review key| api
+    monitor -.->|Matching local queue metadata| store
     api --> db[("PostgreSQL")]
 ```
 
@@ -96,6 +99,7 @@ Keep turn totals separate from request counts. Missing observations mean unknown
 flowchart TD
     uploader["Local sync client"] -->|Project sync key| ingest["Upload and verify"]
     cli["Audit CLI"] -->|Review key| read["Read project evidence"]
+    monitor["Monitoring CLI"] -->|Review key| read
     mcp["Local MCP over stdio"] -->|Review key| read
     owner["Owner CLI"] -->|Project management key| manage["Manage review grants"]
     subgraph service["Audit API"]
@@ -114,6 +118,9 @@ flowchart TD
   A missing review key never falls back to the sync key. The
   [review tools](AUDIT_REVIEW.md) return scoped records and redacted document text.
   Full-text and literal search are available through the CLI only.
+- **[Monitoring](AUDIT_REVIEW.md#monitor-a-workflow-from-windows)** uses the same review client.
+  The local process keeps the key and builds one task report for the browser and JSON download.
+  It can also read matching upload metadata on this machine. It never initiates a sync.
 - **Review management** is optional. The [owner command](AUDIT_REVIEW.md#manage-review-access-from-windows)
   presents a separate project key to the API. A restricted database function checks
   that key and manages only the project's delegated read grants. MCP cannot call it.

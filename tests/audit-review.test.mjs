@@ -4,18 +4,61 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, globalAgent } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { main } from '../tools/cli/main.mjs';
 import { reviewer } from '../tools/cli/audit-review.mjs';
+import { localStatus } from '../tools/cli/monitor-local.mjs';
 
 const project = 'example';
 const credential = 'kordrun-ar1.' + 'a'.repeat(16) + '.' + 'b'.repeat(43);
 const config = { kind: 'kordrun-review-credential', schema_version: 1, project, credential };
 const serverReply = { project, source: 'server', as_of: '2026-01-03T00:00:00Z', unsynced_work: 'unknown', scope: 'audit:read' };
+
+test('monitor reads only matching local queue metadata, with unknown for missing observations', t => {
+  const { dir, env } = fixture(t);
+  env.KORDRUN_AUDIT_SYNC_HOME = dir;
+  const repo = 'example/tools';
+  const task = { task_id: 'monitor-demo', audit_id: '4d0fd261-fef2-4990-9131-f60060a3c78c' };
+  const read = overrides => localStatus({ project, repo, task, env, ...overrides });
+  assert.equal(read(), null);
+  const base = join(dir, 'projects', project), tree = join(base, 'tree');
+  const sync = join(base, 'sync', task.task_id);
+  function write(path, fields) {
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, JSON.stringify({ schema_version: 1, ...fields }));
+  }
+  write(join(dir, 'layout.json'), { kind: 'kordrun-audit-sync-store', machine_id: 'fixture' });
+  write(join(base, 'project.json'), { project, repository_slug: repo });
+  write(join(tree, 'kordrun-audit-tree.json'), { project, kind: 'kordrun-audit-tree' });
+  write(join(base, 'index', task.task_id + '.json'), { task_path: 'docs/tasks/' + task.task_id, audit_id: task.audit_id });
+  write(join(tree, 'docs', 'tasks', task.task_id, 'large.md'), { data: 'a'.repeat(2 ** 21) });
+  write(join(sync, 'outbox', '000001.json'), {});
+  const rev = '000000000001-0123456789ab-0123456789abcdef-01234567';
+  write(join(sync, 'journal', rev + '.json'), {});
+  assert.equal(read().last_category, null);
+  assert.equal(read().pending_revisions, null);
+  writeFileSync(join(sync, 'acks.jsonl'), '');
+  write(join(sync, 'state.json'), { last_category: 'rejected', rejected: { batch_seq: 1 }, last_error: 'hidden' });
+  const status = read();
+  assert.equal(status.last_category, 'rejected');
+  assert.equal(status.rejected, true);
+  assert.equal(status.blocked, 1);
+  assert.equal(status.pending_revisions, 1);
+  assert.equal(status.outbox_batches, 1);
+  assert.ok(Date.parse(status.observed_at));
+  assert.doesNotMatch(JSON.stringify(status), /hidden|large\.md|fixture/);
+  writeFileSync(join(sync, 'acks.jsonl'), JSON.stringify({ t: 'doc', path: 'example.md', rev }));
+  assert.equal(read().pending_revisions, 0);
+  assert.equal(read({ task: { ...task, audit_id: 'another' } }), null);
+  assert.equal(read({ task: { ...task, task_id: '../monitor-demo' } }), null);
+  assert.equal(read({ repo: 'other/tools' }), null);
+  write(join(base, 'project.json'), { project: 'another', repository_slug: repo });
+  assert.equal(read(), null);
+});
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'kordrun-read-'));
@@ -56,6 +99,22 @@ test('no local upload key fallback, no caller-selected project, endpoint, path t
   assert.equal((await call('doctor')).error, 'invalid-review-key');
   save({ ...config, project: 'another' });
   assert.equal((await call('doctor')).error, 'invalid-review-key');
+});
+
+test('repeated review reads do not accumulate connect listeners on a pooled socket', async t => {
+  const { configure, call } = fixture(t);
+  const server = createServer((req, res) => res.end(JSON.stringify(serverReply)));
+  server.keepAliveTimeout = 30000;
+  const host = await start(t, server);
+  configure('http://' + host);
+  const key = globalAgent.getName({ host: '127.0.0.1', port: server.address().port });
+  assert.equal((await call('doctor')).ok, true);
+  const socket = globalAgent.freeSockets[key]?.[0];
+  assert.ok(socket);
+  const initial = socket.listenerCount('connect');
+  for (let i = 0; i < 3; i++) assert.equal((await call('doctor')).ok, true);
+  assert.ok(globalAgent.freeSockets[key]?.[0] === socket);
+  assert.equal(socket.listenerCount('connect'), initial);
 });
 
 test('server-only GET, labeled offline snapshots, no stale result on outage, redirects or untrusted errors', async t => {

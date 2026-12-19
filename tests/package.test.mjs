@@ -190,6 +190,10 @@ test('AC-03/AC-19: an offline prefix install of the release tarball runs the ins
   assert.ok(existsSync(bin), 'the bin file is in the installed package');
   assert.ok(existsSync(join(installed, 'kordrun-release.json')), 'the manifest is in the installed package');
   assert.equal(existsSync(join(installed, '.git')), false);
+  const monitor = spawnSync(process.execPath, [bin, 'audit', 'monitor', '--help'],
+    { cwd: dir, env, encoding: 'utf8', timeout: 15000, windowsHide: true });
+  assert.equal(monitor.status, 0, monitor.stderr);
+  assert.match(monitor.stdout, /audit monitor --project ID --client NAME --repo OWNER\/NAME/);
 
   const cli = (args, { cwd = dir } = {}) => {
     const run = spawnSync(process.execPath, [bin, ...args, '--json'], { cwd, env, encoding: 'utf8', timeout: 120000, windowsHide: true });
