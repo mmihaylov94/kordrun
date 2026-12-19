@@ -1,9 +1,9 @@
 // Owner-operated CLI only. No management credentials are discovered by review or MCP.
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { join, relative, sep, isAbsolute } from 'node:path';
 import { parseArgs } from 'node:util';
-import { privateKeyPath, readSecretFile, resolveAuditCentral } from '../workflow/audit-central-config.mjs';
+import { createPrivateKeyFile, privateKeyPath, readSecretFile, resolveAuditCentral } from '../workflow/audit-central-config.mjs';
 import { httpJson } from '../workflow/audit-sync.mjs';
 import { reviewer } from './audit-review.mjs';
 
@@ -87,7 +87,7 @@ async function run(action, values, env) {
     // Persist first, so a dropped response can be retried with exactly the same ID and digest.
     const file = { schema_version: 1, kind: 'kordrun-review-credential', project, credential,
       managed_client: client, service_url: manager.service_url };
-    writeFileSync(path, JSON.stringify(file) + '\n', { flag: 'wx', mode: 0o600, flush: true });
+    createPrivateKeyFile(path, JSON.stringify(file) + '\n');
   }
   if (!privateKeyPath(path)) return failed('unsafe-review-file');
   const file = JSON.parse(readSecretFile(path));

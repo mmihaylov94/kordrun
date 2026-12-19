@@ -1,7 +1,7 @@
 // The operator enables a project once. The request handler uses only the app pool.
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { privateKeyPath } from '../../tools/workflow/audit-central-config.mjs';
+import { readFileSync } from 'node:fs';
+import { createPrivateKeyFile, privateKeyPath } from '../../tools/workflow/audit-central-config.mjs';
 import { checkOutPath } from './credentials.mjs';
 import { advisoryXactLock, quoteIdent, transaction } from './db.mjs';
 import { CommandError, HttpError } from './errors.mjs';
@@ -52,8 +52,8 @@ export async function configureManager(pool, { schema, appRole, project, out, se
     if (!inserted.rowCount) throw new CommandError(1, 'manager-exists', 'Disable the existing manager before replacing it.');
     // Write before COMMIT. A failed write rolls back authority. Never unlink an unknown file on a lost response.
     try {
-      writeFileSync(out, JSON.stringify({ schema_version: 1, kind: 'kordrun-review-manager', project,
-        service_url: url, credential: token }) + '\n', { mode: 0o600, flag: 'wx', flush: true });
+      createPrivateKeyFile(out, JSON.stringify({ schema_version: 1, kind: 'kordrun-review-manager', project,
+        service_url: url, credential: token }) + '\n');
     } catch { throw new CommandError(1, 'out-write-failed', 'Cannot create manager file. Access was not enabled.'); }
     if (!privateKeyPath(out)) throw new CommandError(1, 'unsafe-output', 'Manager file is not private. No manager enabled.');
     return { ok: true, project, enabled: true };
