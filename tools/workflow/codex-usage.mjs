@@ -159,11 +159,19 @@ function latest(files, task, auditId) {
   return state;
 }
 
-function regresses(old, row) {
-  return !row || row.instance !== old.instance || row.root !== old.root || row.scope !== old.scope ||
-    row.samples < old.samples || (old.ended_at && old.ended_at !== row.ended_at) ||
-    fields.some(k => old.baseline[k] !== row.baseline[k] ||
-      (count(old.usage[k]) && (!count(row.usage[k]) || row.usage[k] < old.usage[k])));
+function regresses(old, row, replayed) {
+  if (!row || row.instance !== old.instance || row.parent !== old.parent ||
+      row.root !== old.root || row.scope !== old.scope || row.started_at !== old.started_at ||
+      row.samples < old.samples || (old.samples && !replayed.has(old.turn)) ||
+      (old.ended_at && (old.ended_at !== row.ended_at || old.status !== row.status))) return true;
+  // Only a later incomplete sample can turn a known field into unknown.
+  // Keep the older evidence on a reset or contradiction, even if another
+  // field was missing in the same update.
+  const missing = row.samples > old.samples && row.issues.includes('missing-counter') &&
+    !row.issues.some(code => ['counter-reset', 'unverified-delta', 'conflicting-duplicate'].includes(code));
+  return fields.some(k => old.baseline[k] !== row.baseline[k] ||
+    (count(old.total[k]) && count(row.total[k]) && row.total[k] < old.total[k]) ||
+    (count(old.usage[k]) && (count(row.usage[k]) ? row.usage[k] < old.usage[k] : !missing)));
 }
 
 export function codexUsage({ files, task, auditId, records, session, action, followUp }) {
@@ -180,7 +188,18 @@ export function codexUsage({ files, task, auditId, records, session, action, fol
   if (action === 'capture' && log.closed) return summarize(state, log, followUp, ['scope-closed']);
   const home = process.env.CODEX_HOME || join(homedir(), '.codex');
   const claims = pathClaims(state);
+  const rows = new Map(state.rows.map(row => [row.turn, row]));
+  const replayed = new Set();
   const { threads, issues } = readCodexSource({ home, root: files.repoRoot, threadId: session.slice(6),
+    // Verify the saved cutoff in the input stream before accepting a longer
+    // projection. No intermediate samples are written to the evidence.
+    onSample(id, turn) {
+      const old = rows.get(digest(session, turn.id));
+      if (old && old.samples === turn.samples && old.cutoff === turn.cutoff &&
+          old.instance === digest(session + ':' + id) &&
+          fields.every(k => (!count(old.total[k]) || old.total[k] === turn.total[k]) &&
+            (!count(old.usage[k]) || old.usage[k] === turn.usage[k]))) replayed.add(old.turn);
+    },
     onIdentity(id, path) {
       const instance = digest(session + ':' + id), alias = digest(session + ':' + path);
       claims.set(alias + instance, { alias, instance });
@@ -201,7 +220,6 @@ export function codexUsage({ files, task, auditId, records, session, action, fol
   const current = pins.filter(p => p.session === digest(session));
   if (!current.length) issues.push('no-pinned-turn');
   const fresh = observations(threads, session, current);
-  const rows = new Map(state.rows.map(row => [row.turn, row]));
   const completed = new Map(state.rows.filter(r => r.status === 'complete').map(r => [r.turn, r.dispatch_id]));
   // A turn ID seen on more than one own thread cannot be assigned safely.
   const seen = new Set(), conflicts = new Set();
@@ -211,13 +229,13 @@ export function codexUsage({ files, task, auditId, records, session, action, fol
   }
   if (conflicts.size) issues.push('ambiguous-turn');
   for (const old of state.rows) {
-    if (current.some(p => p.root === old.root) && regresses(old, fresh.find(r => r.turn === old.turn))) {
+    if (current.some(p => p.root === old.root) && regresses(old, fresh.find(r => r.turn === old.turn), replayed)) {
       issues.push('earlier-observation-retained');
     }
   }
   for (const row of fresh) {
     const old = rows.get(row.turn);
-    if (!conflicts.has(row.turn) && (!old || !regresses(old, row))) rows.set(row.turn, row);
+    if (!conflicts.has(row.turn) && (!old || !regresses(old, row, replayed))) rows.set(row.turn, row);
   }
   const binding = digest(session);
   const scopes = unique(current.map(pin => pin.scope));

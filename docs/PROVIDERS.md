@@ -189,11 +189,15 @@ work. The worker join uses a session-qualified native UUID or unique agent path.
 - A fresh thread can start at zero when its first delta agrees with the last update.
   A fork can copy ancestor turns. Their verified counters supply a baseline. Each
   measured field uses the cumulative change from its baseline, checked against
-  incremental updates. Missing fields, resets or conflicting samples can leave fields
-  unknown. A measured zero stays zero. Totals sum known values only.
+  incremental updates. If a later update omits one counter, the turn can still finish
+  with that field unknown. Check `field_coverage` before comparing subtotals. A measured
+  zero stays zero. Totals sum known values only.
 - Compare provider total with input plus output. Cached input overlaps input and
   reasoning overlaps output. Keep cache writes separate. Never add those breakdowns
-  again or replace a discrepant provider total. A usage update or turn cannot establish
+  again or replace a discrepant provider total. An impossible subset
+  (`inconsistent-subset`) or a total that disagrees with input plus output
+  (`provider-total-discrepancy`) makes the measurement partial, even when only
+  an increment reveals the problem. A usage update or turn cannot establish
   request counts, retries, billed amounts or quota. Observed thread model and effort
   describe settings at read time. Requested dispatch profiles are separate.
 - Resumes can share an instance. A unique dispatch match can identify a repair round.

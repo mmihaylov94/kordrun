@@ -397,7 +397,7 @@ export function toMarkdown(report) {
       row.active_duration_ms, row.api_request_count, ...TOKEN_FIELDS.map(field => row.tokens[field]),
       row.status, row.query_source].map(md).join(' | ') + ' |');
   }
-  if (!report.agents.length) lines.push('', 'No bound agent/request observations are available.');
+  if (!report.codex_usage && !report.agents.length) lines.push('', 'No bound agent/request observations are available.');
   if (unidentified.length) {
     lines.push('', '## Unidentified lifecycle observations', '',
       unidentified.length + ' stop-only rows have no role, start, completed-call evidence or captured API requests. ' +

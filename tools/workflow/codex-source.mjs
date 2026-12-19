@@ -118,15 +118,37 @@ function* events(home, row, issues) {
   } finally { closeSync(fd); }
 }
 
-function advance(turn, previous, { total, last, at }) {
+function checkArithmetic(issues, counters) {
+  const { input_tokens: input, output_tokens: output, total_tokens: total,
+    cached_input_tokens: cached, reasoning_output_tokens: reasoning } = counters;
+  if (valid(input) && valid(output) && valid(total) && input + output !== total) {
+    add(issues, 'provider-total-discrepancy');
+  }
+  if ((valid(input) && valid(cached) && cached > input) ||
+      (valid(output) && valid(reasoning) && reasoning > output)) add(issues, 'inconsistent-subset');
+}
+
+function checkSample(issues, { total, last }, previous, baseline) {
+  // A consistent cumulative value can hide an impossible increment, and
+  // losing one field of "last" must not disable checks on the other views.
+  checkArithmetic(issues, total);
+  checkArithmetic(issues, last);
+  for (const start of [previous, baseline]) {
+    checkArithmetic(issues, counts(k => valid(total[k]) && valid(start[k]) ? total[k] - start[k] : null));
+  }
+}
+
+function advance(turn, previous, item) {
+  const { total, last, at } = item;
+  checkSample(turn.issues, item, previous, turn.baseline);
   // The provider already includes cached input in input, and reasoning in
   // output. Keep every field independent, including the provider total.
   for (const key of fields) {
     const start = turn.baseline[key], before = previous[key], end = total[key];
-    if (end === null || last[key] === null || start === null || before === null) {
-      add(turn.issues, 'missing-counter');
-    } else if (end < before) {
+    if (valid(end) && valid(before) && end < before) {
       add(turn.issues, 'counter-reset');
+    } else if (end === null || last[key] === null || start === null || before === null) {
+      add(turn.issues, 'missing-counter');
     } else if (end - before !== last[key]) {
       add(turn.issues, 'unverified-delta');
     } else if (!turn.samples || turn.usage[key] !== null) {
@@ -136,22 +158,17 @@ function advance(turn, previous, { total, last, at }) {
     // A later matching update cannot repair an earlier gap in this field.
     turn.usage[key] = null;
   }
-  if (valid(total.input_tokens) && valid(total.output_tokens) && valid(total.total_tokens) &&
-      total.input_tokens + total.output_tokens !== total.total_tokens) add(turn.issues, 'provider-total-discrepancy');
-  if ((valid(total.input_tokens) && total.cached_input_tokens > total.input_tokens) ||
-      (valid(total.output_tokens) && total.reasoning_output_tokens > total.output_tokens)) {
-    add(turn.issues, 'inconsistent-subset');
-  }
   turn.total = total;
   turn.cutoff = at;
   turn.samples++;
 }
 
-function readTurns(home, row, parent, issues) {
+function readTurns(home, row, parent, issues, onSample) {
   // A full-context worker replays its ancestors' turns, with new timestamps.
   // Only copied turn IDs with matching ancestor counters can seed a baseline.
   const history = new Map(parent?.history), turns = [];
   let current, copied, previous = counts(() => 0);
+  const inheritedIssues = [];
   for (const item of events(home, row, issues)) {
     const { kind, id, at, rootId } = item;
     if (kind === 'task_started') {
@@ -162,9 +179,9 @@ function readTurns(home, row, parent, issues) {
         continue;
       }
       requireSource(!history.has(id) && (parent ? parent.history.get(rootId)?.rootId === rootId : rootId === id), 'unlinked-turn');
-      history.set(id, { id, rootId, samples: new Map() });
+      history.set(id, { id, rootId, baseline: previous, samples: new Map() });
       current = { id, rootId, startedAt: at, endedAt: null, cutoff: null, status: 'active',
-        baseline: previous, total: unknown(), usage: unknown(), samples: 0, issues: [] };
+        baseline: previous, total: unknown(), usage: unknown(), samples: 0, issues: [...inheritedIssues] };
       turns.push(current);
     } else if (kind === 'token_count') {
       const owner = copied ?? current;
@@ -178,6 +195,7 @@ function readTurns(home, row, parent, issues) {
       const key = JSON.stringify(item.total);
       if (copied) {
         requireSource(copied.samples.has(key), 'ambiguous-fork');
+        checkSample(inheritedIssues, item, previous, copied.baseline);
       } else {
         const seen = history.get(current.id).samples;
         if (seen.has(key)) {
@@ -192,6 +210,7 @@ function readTurns(home, row, parent, issues) {
         requireSource(current.status === 'active', 'ambiguous-boundary');
         seen.set(key, item.last);
         advance(current, previous, item);
+        onSample?.(row.id, current);
       }
       previous = item.total;
     } else if (!copied) {
@@ -212,7 +231,7 @@ function readTurns(home, row, parent, issues) {
   return { history, turns };
 }
 
-function readTree(db, home, root, threadId, issues, onIdentity) {
+function readTree(db, home, root, threadId, issues, onIdentity, onSample) {
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
   const lookup = db.prepare('SELECT id, cli_version, originator, cwd, agent_path, model, reasoning_effort, rollout_path FROM threads WHERE id=? LIMIT 2');
   const parents = db.prepare('SELECT parent_thread_id FROM thread_spawn_edges WHERE child_thread_id=? LIMIT 2');
@@ -234,7 +253,7 @@ function readTree(db, home, root, threadId, issues, onIdentity) {
       : path === null, 'invalid-agent-path');
     // Keep the path claim even if this sibling's rollout cannot be read.
     if (path) onIdentity?.(id, path);
-    const { history, turns } = readTurns(home, row, parent, issues);
+    const { history, turns } = readTurns(home, row, parent, issues, onSample);
     const model = typeof row.model === 'string' && row.model.length <= 64 &&
       /^gpt-\d+(?:\.\d+)?(?:-(?:astra|codex|mini|pro|high|max|nano))*$/.test(row.model) ? row.model : null;
     const effort = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(row.reasoning_effort) ? row.reasoning_effort : null;
@@ -248,7 +267,7 @@ function readTree(db, home, root, threadId, issues, onIdentity) {
   return threads;
 }
 
-export function readCodexSource({ home, root, threadId, onIdentity }) {
+export function readCodexSource({ home, root, threadId, onIdentity, onSample }) {
   const issues = [];
   try {
     const directory = local(home);
@@ -259,7 +278,7 @@ export function readCodexSource({ home, root, threadId, onIdentity }) {
     const sqlite = process.getBuiltinModule?.('node:sqlite');
     requireSource(sqlite?.DatabaseSync, 'sqlite-unavailable');
     const db = new sqlite.DatabaseSync(file, { readOnly: true });
-    try { return { threads: readTree(db, directory, local(root), threadId, issues, onIdentity), issues }; }
+    try { return { threads: readTree(db, directory, local(root), threadId, issues, onIdentity, onSample), issues }; }
     finally { db.close(); }
   } catch (error) {
     // SQLite, filesystem and parse errors can carry private values or paths.
