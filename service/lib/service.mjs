@@ -12,6 +12,7 @@ import { documentContent, listTasks, resumeIndex, taskDocuments, taskExport, tas
 import { bodySha256, documentPathOK, LIMITS, PROJECT_KEY, recordsPage, requestKeysPage, validateBatch, validateRegistration } from './validate.mjs';
 import { isLoopbackHost } from './pg-config.mjs';
 import { review } from './review.mjs';
+import { ACCESS_ROUTE, manageReview } from './review-access.mjs';
 
 export const SERVICE_VERSION = '0.1.0-dev.0';
 const MAX_REGISTRATION_BYTES = 64 * 1024;
@@ -106,6 +107,7 @@ export function matchRoute(pathname) {
   if (parts[0] !== '' || parts[1] !== 'v1' || parts[2] !== 'projects' || !parts[3]) return null;
   const project = parts[3];
   const tail = parts.slice(4);
+  if (tail.length === 1 && tail[0] === 'review-access') return { template: ACCESS_ROUTE, project };
   if (tail.length === 2 && tail[0] === 'review') return { template: '/v1/projects/{p}/review/{operation}', project, operation: tail[1] };
   if (tail.length === 1 && tail[0] === 'tasks') return { template: '/v1/projects/{p}/tasks', project };
   if (tail.length === 1 && tail[0] === 'batches') return { template: '/v1/projects/{p}/batches', project };
@@ -119,6 +121,7 @@ export function matchRoute(pathname) {
 }
 
 const METHODS = {
+  [ACCESS_ROUTE]: 'POST',
   '/v1/projects/{p}/review/{operation}': 'GET',
   '/v1/health': 'GET', '/v1/projects/{p}/tasks': ['GET', 'POST'], '/v1/projects/{p}/batches': 'POST',
   '/v1/projects/{p}/tasks/{audit_id}': 'GET', '/v1/projects/{p}/tasks/{audit_id}/records': 'GET',
@@ -148,6 +151,12 @@ export function createHandler({ pool, schema, schemaVersion, logger, indexer = n
       if (!allowed.includes(req.method)) throw new HttpError(405, 'method-not-allowed', 'Method not allowed.', { allowed });
       if (route.template === '/v1/health') {
         send(res, 200, { status: 'ok', service_version: SERVICE_VERSION, schema_version: schemaVersion }); log.status = 200; return;
+      }
+      if (route.template === ACCESS_ROUTE) {
+        const result = await manageReview(pool, schema, route.project, req.headers.authorization,
+          async () => parseJson(await readBody(req, 2048), 'invalid-request'));
+        log.project = route.project;
+        send(res, 200, result); log.status = 200; return;
       }
       const auth = await authenticate(pool, q, req.headers.authorization);
       log.key_id = auth.keyId; log.project = auth.projectKey;

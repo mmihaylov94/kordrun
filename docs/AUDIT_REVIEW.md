@@ -25,6 +25,11 @@ indexes. Migration 0003 adds the derived search tables; the service indexes exis
 start ([Search index](AUDIT_BACKEND.md#search-index)). Existing keys retain the sync routes. The old service refuses the new schema at startup. For rollback
 use the verified pre-upgrade backup and account for any intervening uploads before restoring it.
 
+For routine grants use [the owner command](#manage-review-access-from-windows). The original direct
+issuance procedure is also available to database operators.
+
+### Direct issuance
+
 On the service host issue a separate key per project and client. Replace the sample project and absolute
 output path with an existing project key and a new file in an owner-only directory outside Git.
 
@@ -66,6 +71,60 @@ On WSL use a native CA path such as `/etc/kordrun/audit-ca.pem`. Omit `ca_file` 
 Use the server name from the certificate. HTTP is accepted only on loopback. A Windows, WSL, container or
 cloud localhost may refer to a different machine or network namespace. Select a reachable private HTTPS
 endpoint for another host. Keep database and service ports off the public internet.
+
+## Manage review access from Windows
+
+Use this option when the owner needs to grant or revoke access without opening a database session.
+The updated service and CLI must both be installed. Existing clients and uploads need no key changes.
+
+1. Back up the database, verify the restore and check `migrate --status`. On the trusted service host,
+   run the following once for an existing project with the operator settings. Replace the sample URL
+   with the exact service URL used by the Windows client. Use HTTPS or trusted loopback. Keep the
+   operator settings out of the running service.
+
+   ```sh
+   node service/bin/kordrun-audit.mjs credential enable-review --project example --service-url https://audit.example.invalid:4330 --out /private/owner/example.json
+   ```
+
+2. Transfer that file privately to an owner-only location outside Git and the credentials directory.
+   Protect the file and its immediate parent. On Windows use an owner-only inheritable ACL on a local
+   drive. On Linux use 0700 directories and 0600 files. Avoid links and shared folders. Protect the
+   existing `<credential_dir>/review/codex` directory the same way before granting. The CLI refuses
+   unsafe paths and never fixes permissions implicitly.
+3. In a trusted Windows Command Prompt use the configured endpoint and the owner file. No database settings
+   are needed on the client. The grant creates the read key locally and verifies it against the service.
+
+   ```bat
+   kordrun audit access grant --project example --client codex --manager-file "E:\owner\example.json"
+   kordrun audit access list --project example --manager-file "E:\owner\example.json"
+   kordrun audit doctor --project example --client codex
+   ```
+
+4. Unmount or secure the owner file after use. A process running under the same Windows account can read
+   accessible files, including an agent with shell access. Use separate accounts or offline storage for
+   separation. Never pass the owner file to an agent, MCP, a workflow or a scheduled sync.
+
+The owner key grants management for one project. It cannot itself read evidence or upload batches.
+A manager can grant a reader, so protect it as privileged. The client label identifies one active managed
+grant per project. Use a distinct label for each installation. The read key remains a bearer credential.
+The list excludes directly issued keys. Existing working direct keys return `unmanaged` and remain untouched.
+
+### Revocation and recovery
+
+Use the exact ID returned by `list`. This command keeps all local files.
+
+```bat
+kordrun audit access revoke --project example --client codex --key-id <id> --manager-file "E:\owner\example.json"
+```
+
+- After a network or verification error retry the same grant with the same file. The CLI writes the local
+  key exclusively before registration and reuses the same ID and digest. Check `list` before moving any file.
+- A lost local file with an active grant returns `grant-conflict`. Revoke that ID first. A revoked ID returns
+  `key-unavailable`. Once revocation is confirmed, move the old file to private storage before granting a new key.
+- To disable a lost manager, use `node service/bin/kordrun-audit.mjs credential disable-review --project example`
+  with operator settings. Re-enable with a new filename to rotate. Inspect and revoke any unexpected grants.
+  Disabling management or rolling back the service leaves granted readers active. Use direct revocation if needed.
+  An interrupted activation can leave an unusable file. Disable the project manager before replacing it.
 
 ## Verify the CLI
 

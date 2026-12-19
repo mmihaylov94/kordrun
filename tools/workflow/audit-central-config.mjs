@@ -1,7 +1,8 @@
 // Central audit settings (`audit-central.json`): sync store, credentials, service URL and the private service's database
 // and listener settings. Dependency-free and not a collector app file: it reads machine-local.mjs and config-json.mjs
 // helpers only and never changes them. Diagnostics and thrown messages name keys, sources and labels, never values.
-import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { decodeUtf8, parseJson } from './config-json.mjs';
@@ -268,6 +269,51 @@ export function readSecretFile(path, { platform = process.platform, label = 'the
   else if (text.endsWith('\n')) text = text.slice(0, -1);
   if (text === '') throw secretError(label, 'is empty');
   return text;
+}
+
+// Explicit access administration only. Require a pre-protected local directory and
+// check any existing file as well. Never repair permissions on a caller's behalf.
+export function privateKeyPath(path, { create = false } = {}) {
+  const windows = process.platform === 'win32';
+  const api = windows ? win32 : posix;
+  try {
+    if (!nativeAbsolute(process.platform, path) || insideGitRepository(path) ||
+        (windows && (!/^[a-z]:\\/i.test(path) || path.slice(2).includes(':')))) return false;
+    const directory = api.dirname(path);
+    const actual = realpathSync.native(directory);
+    if (windows ? actual.toLowerCase() !== api.resolve(directory).toLowerCase() : actual !== api.resolve(directory)) return false;
+    for (const entry of create ? [directory] : [directory, path]) {
+      const stat = lstatSync(entry);
+      if (entry === directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) return false;
+      if (!windows && (stat.uid !== process.getuid() || (stat.mode & 0o077))) return false;
+    }
+    if (!windows) return true;
+    // Inspect SIDs, independent of OS language. Only the current owner may
+    // have allow entries. Parent ACLs must protect newly created files too.
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      '$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+      '$paths = @([IO.Path]::GetDirectoryName($env:KEY_PATH))',
+      "if ($env:KEY_CREATE -eq 'false') { $paths += $env:KEY_PATH }",
+      'foreach ($p in $paths) {',
+      '  $acl = Get-Acl -LiteralPath $p',
+      '  if ($acl.GetOwner($sid.GetType()).Value -ne $sid.Value) { exit 1 }',
+      '  $private = $false',
+      '  foreach ($ace in $acl.GetAccessRules($true, $true, $sid.GetType())) {',
+      "    if ($ace.AccessControlType -ne 'Allow') { continue }",
+      '    if ($ace.IdentityReference.Value -ne $sid.Value) { exit 1 }',
+      '    if ($p -eq $env:KEY_PATH -or ($ace.InheritanceFlags -band 1)) { $private = $true }',
+      '  }',
+      '  if (!$private) { exit 1 }',
+      '}',
+    ].join('\n');
+    const root = process.env.SystemRoot;
+    return spawnSync(win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', script], {
+        env: { SystemRoot: root, KEY_PATH: path, KEY_CREATE: String(create) },
+        timeout: 15000, windowsHide: true, stdio: 'ignore',
+      }).status === 0;
+  } catch { return false; }
 }
 
 /** True when the central settings file exists at its resolved location (no validation; for status gating). */

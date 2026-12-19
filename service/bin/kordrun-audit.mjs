@@ -19,6 +19,7 @@ const logger = createLogger();
 const USAGE = 'Usage: kordrun-audit.mjs migrate [--status] | serve [--listen-host <h>] [--listen-port <n>] [--search-indexer on|off] ' +
   '[--search-prepare-timeout-seconds <n>] | ' +
   'credential issue --project <key> --label <text> --out <abs file> [--repository <owner/name>] [--scope sync|audit:read] | ' +
+  'credential enable-review --project <key> --service-url <url> --out <abs file> | credential disable-review --project <key> | ' +
   'credential revoke --key-id <id> --reason <text> | credential list --project <key> | ' +
   'search-index status [--project <key>] | search-index run [--project <key>] [--source all|document|record] [--limit <n>] ' +
   '[--max-minutes <n>] [--retry-failed] [--prepare-timeout-seconds <n>] | search-index prune | search-index reset --project <key> | --all | ' +
@@ -35,6 +36,7 @@ function parse(argv) {
   if (command === 'credential' || command === 'search-index') { sub = rest[0] ?? null; args = rest.slice(1); }
   const options = {
     schema: { type: 'string' }, status: { type: 'boolean' }, 'listen-host': { type: 'string' }, 'listen-port': { type: 'string' },
+    'service-url': { type: 'string' },
     project: { type: 'string' }, label: { type: 'string' }, out: { type: 'string' }, repository: { type: 'string' },
     'key-id': { type: 'string' }, reason: { type: 'string' }, help: { type: 'boolean' }, scope: { type: 'string' },
     'search-indexer': { type: 'string' }, 'search-prepare-timeout-seconds': { type: 'string' }, source: { type: 'string' },
@@ -49,6 +51,7 @@ function parse(argv) {
     migrate: ['schema', 'status'], serve: ['schema', 'listen-host', 'listen-port', 'search-indexer', 'search-prepare-timeout-seconds'],
     'credential issue': ['schema', 'project', 'label', 'out', 'repository', 'scope'], 'credential revoke': ['schema', 'key-id', 'reason'],
     'credential list': ['schema', 'project'],
+    'credential enable-review': ['schema', 'project', 'service-url', 'out'], 'credential disable-review': ['schema', 'project'],
     'search-index status': ['schema', 'project'],
     'search-index run': ['schema', 'project', 'source', 'limit', 'max-minutes', 'retry-failed', 'prepare-timeout-seconds'],
     'search-index prune': ['schema'], 'search-index reset': ['schema', 'project', 'all'],
@@ -58,6 +61,7 @@ function parse(argv) {
   if (values.help || !allowed[name]) fail(2, 'usage', USAGE);
   if (Object.keys(values).some(key => !allowed[name].includes(key))) fail(2, 'usage', USAGE);
   const required = { 'credential issue': ['project', 'label', 'out'], 'credential revoke': ['key-id', 'reason'], 'credential list': ['project'],
+    'credential enable-review': ['project', 'service-url', 'out'], 'credential disable-review': ['project'],
     'search-index uninstall': ['confirm-schema'] }[name] ?? [];
   if (required.some(key => values[key] === undefined)) fail(2, 'usage', USAGE);
   if (name === 'search-index reset' && (values.project === undefined) === (values.all !== true)) fail(2, 'usage', 'Pass exactly one of --project or --all.');
@@ -229,6 +233,15 @@ async function main(argv) {
     const result = await withPool(settings, 'migrator', pool => (values.status ? migrationStatus(pool, options) : migrate(pool, options)), { max: 1, statementTimeoutMs: 600000 });
     print(result);
     return result.ok ? 0 : 3;
+  }
+  if (name === 'credential enable-review' || name === 'credential disable-review') {
+    const { configureManager } = await import('../lib/review-access.mjs');
+    const result = await withPool(settings, 'migrator', pool => configureManager(pool, {
+      schema, appRole, project: values.project, out: values.out, serviceUrl: values['service-url'],
+      disable: name === 'credential disable-review',
+    }), { max: 1 });
+    print(result);
+    return 0;
   }
   const credentials = await import('../lib/credentials.mjs');
   const result = await withPool(settings, 'migrator', pool => {

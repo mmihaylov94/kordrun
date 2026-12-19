@@ -21,6 +21,10 @@ file, the `KORDRUN_*` variables (with `DAYFLOW_*` fallback) and the store select
 
 ## Read a central audit
 
+Owners can [enable review access once per project](docs/AUDIT_REVIEW.md#manage-review-access-from-windows)
+and use `kordrun audit access grant`, `list` and `revoke` from Windows without a database login.
+Keep the management file separate from agent credentials.
+
 Use [the review client](docs/AUDIT_REVIEW.md) from a trusted Windows or WSL host. A separate
 `audit:read` key, issued after migration 0002, lets `kordrun audit` and `kordrun mcp serve` retrieve
 project evidence without a local task store. The MCP server uses stdio. No listener or client registration is
