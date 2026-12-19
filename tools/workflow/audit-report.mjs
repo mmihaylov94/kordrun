@@ -350,6 +350,29 @@ function dispatchMarkdown(dispatches, shared = []) {
   }
   return lines;
 }
+function usageMarkdown(usage) {
+  const lines = [
+    '## Codex usage · ' + usage.status, '',
+    md(usage.source) + ' · ' + md(usage.scope) + ' · captured ' + md(usage.captured_at ?? 'unknown'), '',
+    '**Observed provider total** ' + number(usage.totals.total_tokens) + ' tokens. ' + usage.coverage,
+    'Cached input and reasoning output are subsets. Thread settings are separate from requested profiles. Request counts and cost are unknown.', '',
+    '| Scope | Worker / role | Instance | Dispatch / repair | Thread model / effort | Input | Cached | Cache write | Output | Reasoning | Provider total | Through | Coverage |',
+    '| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |',
+  ];
+  for (const row of usage.rows) {
+    const u = row.usage;
+    lines.push('| ' + [row.scope ?? 'original', [row.worker_id, row.role].filter(Boolean).join(' / ') || row.attribution,
+      row.instance.slice(0, 12), [row.dispatch_id, row.repair_round].filter(Boolean).join(' / ') || row.attribution,
+      [row.thread_model, row.thread_effort].filter(Boolean).join(' / ') || 'unknown',
+      ...[u.input_tokens, u.cached_input_tokens, u.cache_write_input_tokens, u.output_tokens,
+        u.reasoning_output_tokens, u.total_tokens].map(number), row.cutoff ?? 'unknown',
+      [row.status, ...row.issues].join(', ')].map(md).join(' | ') + ' |');
+  }
+  for (const group of usage.by_scope) lines.push('', (group.scope ?? 'Original task') + ' subtotal · ' + number(group.totals.total_tokens));
+  if (usage.issues.length) lines.push('', 'Limitations · ' + usage.issues.map(md).join(', '));
+  return [...lines, '', usage.next_action, ''];
+}
+
 export function toMarkdown(report) {
   const unidentified = report.agents.filter(row => observationKind(row) === 'unidentified_lifecycle');
   const ordinary = report.agents.filter(row => observationKind(row) !== 'unidentified_lifecycle');
@@ -363,7 +386,8 @@ export function toMarkdown(report) {
     '| Task / role | Runtime models | Request effort | Active ms | Requests | Input | Output | Cache read | Cache write | State | Source |',
     '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |',
   ];
-  if (report.scope.follow_up) {
+  if (report.codex_usage) lines.splice(4, lines.length - 4, ...usageMarkdown(report.codex_usage));
+  if (report.scope.follow_up && !report.codex_usage) {
     const round = report.scope.follow_up;
     lines.splice(4, 0, 'Follow-up: ' + md(round.id) + '. Window [' + round.start_inclusive + ', ' + round.end_exclusive + '). Recorded elapsed: ' + round.recorded_elapsed_ms + ' ms. **Observed window only; not exact round attribution or active time.**', '');
   }
@@ -373,7 +397,7 @@ export function toMarkdown(report) {
       row.active_duration_ms, row.api_request_count, ...TOKEN_FIELDS.map(field => row.tokens[field]),
       row.status, row.query_source].map(md).join(' | ') + ' |');
   }
-  if (!report.agents.length) lines.push('', 'No bound agent/request observations are available.');
+  if (!report.codex_usage && !report.agents.length) lines.push('', 'No bound agent/request observations are available.');
   if (unidentified.length) {
     lines.push('', '## Unidentified lifecycle observations', '',
       unidentified.length + ' stop-only rows have no role, start, completed-call evidence or captured API requests. ' +
@@ -387,7 +411,7 @@ export function toMarkdown(report) {
   if (Array.isArray(report.dispatches) && report.dispatches.length) lines.push(...dispatchMarkdown(report.dispatches, Array.isArray(report.dispatch_shared_runtime) ? report.dispatch_shared_runtime : []));
   if (Array.isArray(report.routing) && report.routing.length) lines.push(...routingMarkdown(report.routing));
   if (report.progress && Array.isArray(report.progress.transitions) && report.progress.transitions.length) lines.push(...progressMarkdown(report.progress));
-  lines.push('', 'Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.', '');
+  if (!report.codex_usage) lines.push('', 'Missing token fields remain unavailable; known fields can be partial subtotals. See JSON/CSV for per-field coverage and configured/requested profiles.', '');
   for (const note of report.notes) lines.push('- ' + md(note));
   for (const row of report.agents) {
     for (const warning of row.warnings) lines.push('- ' + md(row.agent_id ?? row.scope) + ': ' + md(warning));
@@ -879,8 +903,11 @@ export function exportReport(root, taskPath, options = {}) {
   return writeReport(root, taskPath, options);
 }
 function writeReport(root, taskPath, { all = false, now, dataDir, followUp, tasksRoot, storeDir, taskRoot = root, sources: supplied }, codex) {
+  const usage = supplied?.usage;
+  let records = null;
   if (!all && (codex || supplied?.provider === 'codex')) {
-    const bindings = readTaskRecords(taskRoot, taskPath, { tasksRoot })
+    records = readTaskRecords(taskRoot, taskPath, { tasksRoot });
+    const bindings = records
       .filter(r => r.event.type === 'provider-session')
       .map(r => ({ task_path: taskPath, session_id: r.event.session_id }));
     supplied = { provider: 'codex', bindings, events: [], excluded: { foreign_root_sessions: [] } };
@@ -912,7 +939,7 @@ function writeReport(root, taskPath, { all = false, now, dataDir, followUp, task
     if (previous && (previous.scope?.follow_up?.id ?? null) !== (followUp ?? null)) throw new Error('Existing snapshot belongs to a different follow-up scope.');
     if (previous) aggregateSaved([{ taskPath, report: previous }], { now: report.generated_at });
     const local = localSessions(events, bindings, taskPath, report);
-    if (previous && !local.size) return { report: previous, output, preserved: true };
+    if (previous && !local.size && (!usage || previous.agents.length)) return { report: previous, output, preserved: true };
     if (previous && !previous.agents.length && previous.coverage?.event_records > 0 &&
         !previous.provenance?.sessions?.length) {
       throw new Error('Existing snapshot has observations without session provenance; refusing to replace it.');
@@ -926,11 +953,23 @@ function writeReport(root, taskPath, { all = false, now, dataDir, followUp, task
   }
   if (!all) {
     // Regenerated from the current verified records on each export; never merged from a saved snapshot.
-    let records = null;
-    try { records = readTaskRecords(taskRoot, taskPath, { tasksRoot }); } catch (error) {
+    try { records ??= readTaskRecords(taskRoot, taskPath, { tasksRoot }); } catch (error) {
       if (followUp) throw error;
       report.notes.push('dispatch profiles unavailable: task records failed verification (' + scrubRoot(root, error.message) +
         '); run record --render to investigate');
+    }
+    // The three files form a single snapshot. Even a CSV-only evidence link
+    // freezes the whole set, independently for each follow-up and the task.
+    if (records?.length) {
+      const targets = new Set(['agents.json', 'agents.csv', 'summary.md'].map(name => pathKey(join(output, name))));
+      const linked = records.some(({ evidence, event }) =>
+        [evidence?.path, event.verification_path, event.prior_evidence_path].some(path =>
+          path && targets.has(pathKey(join(taskRoot, taskPath, path)))));
+      if (linked) {
+        const prior = join(output, 'agents.json');
+        if (!existsSync(prior)) throw new Error('Referenced metrics are immutable. Cannot refresh a partial export.');
+        return { report: readSnapshot(prior), output, preserved: true, referenced: true };
+      }
     }
     // Activations are counted task-wide (unwindowed events and the original bindings); requests stay windowed.
     const profiles = records ? dispatchProfiles({ records, agents: report.agents, events, bindings,
@@ -945,6 +984,10 @@ function writeReport(root, taskPath, { all = false, now, dataDir, followUp, task
     // Added only when progress-state records exist, so every other export keeps its exact previous shape.
     const progress = records ? progressSection(records) : null;
     if (progress) report.progress = progress;
+    if (records && usage && sources.provider === 'codex') {
+      report.codex_usage = usage(records, followUp);
+      report.notes = ['Codex model request counts are unknown. Request rows and CSV cover the separate API request feed only.'];
+    }
   }
   atomicWrite(output, 'agents.json', JSON.stringify(report, null, 2) + '\n');
   atomicWrite(output, 'agents.csv', toCsv(report));
@@ -1106,10 +1149,13 @@ export function main(argv = process.argv.slice(2), root = resolve(dirname(fileUR
   // User store through machine-local resolution (agent-audit userStoreDir): coded conflicts, a split store and
   // invalid machine-local input stop the export; under the test guard only an explicit override counts.
   const dataDir = values.saved || sources?.provider === 'codex' ? undefined : userStoreDir(process.env) ?? undefined;
-  const { report, output, preserved } = values.saved ? exportSaved(root, { tasksRoot, taskRoot })
+  const { report, output, preserved, referenced } = values.saved ? exportSaved(root, { tasksRoot, taskRoot })
     : exportReport(root, positionals[0], { all: Boolean(values.all), dataDir, followUp: values['follow-up'], tasksRoot, taskRoot, ...(sources ? { sources } : {}) });
-  if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');
-  console.log('Audit snapshot: ' + output + '\nObserved API requests: ' + report.summary.api_request_count +
+  if (referenced) console.log('Referenced metrics preserved unchanged. Use separate evidence for newer observations.');
+  else if (preserved) console.log('No local observations: existing task snapshot preserved unchanged.');
+  console.log('Audit snapshot: ' + output + (report.codex_usage
+    ? '\nCodex ' + report.codex_usage.status + ' · provider tokens ' + number(report.codex_usage.totals.total_tokens)
+    : '\nObserved API requests: ' + report.summary.api_request_count) +
     '\nCapture: provisional; inspect coverage and warnings.');
 }
 

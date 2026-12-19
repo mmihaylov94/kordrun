@@ -2,12 +2,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { openStore } from '../tools/workflow/audit-store.mjs';
 import { withTaskLock } from '../tools/workflow/task-record.mjs';
 import { centralTaskFiles, syncTask, verifyTask } from '../tools/workflow/audit-sync.mjs';
+import { readCodexSource } from '../tools/workflow/codex-source.mjs';
 import { createProject, defaultConfig, readTree } from './runtime-fixtures.mjs';
 
 const codex = ['--provider', 'codex'];
@@ -653,10 +654,590 @@ test('F003 a type change during review blocks approval with no audit writes', t 
   approve('D002', /review content changed/i);
 });
 
-test('Codex offline capture uploads to the original audit, replays a lost acknowledgement and verifies every hash', async t => {
-  const config = { ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: false } };
+// Synthetic VS Code state only. Use different counters for overlapping categories
+// so summing cached input or reasoning a second time cannot pass a totals check.
+const uuid = n => '019a01f2-1000-7000-8000-' + String(n).padStart(12, '0');
+const tokens = n => ({
+  input_tokens: 10 * n, cached_input_tokens: 6 * n, cache_write_input_tokens: n,
+  output_tokens: 5 * n, reasoning_output_tokens: 2 * n, total_tokens: 15 * n,
+});
+const at = seconds => new Date(Date.UTC(2026, 11, 12, 12, 0, seconds)).toISOString();
+const event = (time, type, turn, root, extra = {}) => ({
+  timestamp: at(time), type: 'event_msg', payload: { type, turn_id: uuid(turn), root_turn_id: uuid(root), ...extra },
+});
+const start = (time, turn, root = turn) => event(time, 'task_started', turn, root);
+const end = (time, turn, root = turn) => event(time, 'task_complete', turn, root, { last_agent_message: 'PRIVATE-FINAL' });
+const count = (time, turn, total, last, root = turn) => event(time, 'token_count', turn, root, {
+  info: { total_token_usage: tokens(total), last_token_usage: tokens(last) }, rate_limits: { name: 'PRIVATE-LIMITS' },
+});
+const privateFields = /PRIVATE-|rollout-|state_5\.sqlite|\.codex[/\\]/;
+const { DatabaseSync } = process.getBuiltinModule?.('node:sqlite') ?? {};
+const needsSqlite = { skip: !DatabaseSync && 'This Node version lacks node:sqlite' };
+
+function usageSource(p) {
+  const home = p.env.CODEX_HOME;
+  const threadId = p.env.CODEX_THREAD_ID = p.env.CODEX_SESSION_ID = uuid(1);
+  const sessions = join(home, 'sessions', '2026', '12', '12');
+  mkdirSync(sessions, { recursive: true });
+  const file = id => join(sessions, 'rollout-2026-12-12T12-00-00-' + uuid(id) + '.jsonl');
+  const append = (id, ...rows) => appendFileSync(file(id), rows.map(row => JSON.stringify(row) + '\n').join(''));
+  const db = new DatabaseSync(join(home, 'state_5.sqlite'));
+  try {
+    db.exec(`CREATE TABLE threads(id TEXT PRIMARY KEY, cli_version TEXT, originator TEXT, cwd TEXT,
+      agent_path TEXT, model TEXT, reasoning_effort TEXT, rollout_path TEXT, tokens_used INTEGER, title TEXT);
+      CREATE TABLE thread_spawn_edges(parent_thread_id TEXT, child_thread_id TEXT, status TEXT);`);
+  } finally { db.close(); }
+  function thread(id, path = null, parent = null, { cwd = p.root, rollout = file(id), version = '0.179.0-alpha.5.1' } = {}) {
+    const state = new DatabaseSync(join(home, 'state_5.sqlite'));
+    try {
+      state.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?)')
+        .run(uuid(id), version, 'codex_vscode', cwd, path, 'gpt-6', 'high', rollout, 999999, 'PRIVATE-TITLE');
+      if (parent) state.prepare('INSERT INTO thread_spawn_edges VALUES (?, ?, ?)').run(uuid(parent), uuid(id), 'running');
+    } finally { state.close(); }
+    append(id, { timestamp: at(0), type: 'session_meta', payload: { id: uuid(id), cwd, originator: 'codex_vscode',
+      cli_version: version, base_instructions: { text: 'PRIVATE-INSTRUCTIONS' }, account_id: 'PRIVATE-ACCOUNT' } },
+    { timestamp: at(0), type: 'response_item', payload: { type: 'message', content: 'PRIVATE-PROMPT' } });
+  }
+  const read = () => readCodexSource({ root: p.root, home, threadId });
+  return { thread, append, read, file };
+}
+
+test('Codex usage reads only linked native turns, subtracts fork history once and ignores replayed samples', needsSqlite, t => {
+  const p = project(t);
+  const { thread, append, read } = usageSource(p);
+  thread(1);
+  thread(2, '/root/writer', 1);
+  thread(3, '/root/tests', 1);
+  thread(4, '/root/writer/nested', 2);
+  thread(5); // Another client in the same checkout is outside the tree.
+  const rootPrefix = [start(1, 10), count(2, 10, 4, 4)];
+  const childPrefix = [start(3, 20, 10), count(4, 20, 7, 3, 10)];
+  append(1, ...rootPrefix, count(7, 10, 6, 2), rootPrefix[1], count(8, 10, 6, 2), end(9, 10));
+  append(2, ...rootPrefix, ...childPrefix, end(7, 20, 10));
+  const fresh = [start(3, 30, 10), count(5, 30, 8, 8, 10), end(6, 30, 10)];
+  append(3, ...fresh.map(({ timestamp, type, payload }, i) => ({ timestamp, ordinal: i + 1, type, payload })));
+  append(4, ...rootPrefix, ...childPrefix, start(5, 40, 10), count(6, 40, 8, 1, 10), end(7, 40, 10));
+  append(5, start(1, 50), count(2, 50, 90, 90), end(3, 50));
+  const before = readTree(p.env.CODEX_HOME);
+  const source = read();
+  assert.deepEqual(readTree(p.env.CODEX_HOME), before);
+  assert.doesNotMatch(JSON.stringify(source), privateFields);
+  assert.deepEqual(source.issues, []);
+  assert.equal(source.threads.length, 4);
+  for (const [id, parent, path, baseline, delta] of [
+    [1, null, null, 0, 6], [2, 1, '/root/writer', 4, 3], [3, 1, '/root/tests', 0, 8], [4, 2, '/root/writer/nested', 7, 1],
+  ]) {
+    const worker = source.threads.find(item => item.id === uuid(id));
+    assert.equal(worker.parentId, parent && uuid(parent));
+    assert.equal(worker.path, path);
+    assert.equal(worker.model, 'gpt-6');
+    assert.equal(worker.effort, 'high');
+    assert.equal(worker.turns.length, 1);
+    const [turn] = worker.turns;
+    assert.equal(turn.id, uuid(10 * id));
+    assert.equal(turn.rootId, uuid(10));
+    assert.equal(turn.status, 'complete');
+    assert.equal(turn.samples, id === 1 ? 2 : 1);
+    assert.deepEqual(turn.baseline, tokens(baseline));
+    assert.deepEqual(turn.usage, tokens(delta));
+    assert.deepEqual(turn.total, tokens(baseline + delta));
+    assert.deepEqual(turn.issues, []);
+  }
+  const [root] = source.threads[0].turns;
+  assert.deepEqual([root.startedAt, root.cutoff, root.endedAt], [at(1), at(7), at(9)]);
+});
+
+test('Codex usage distinguishes zero from missing, reset, compaction, unverified deltas and aborts', needsSqlite, t => {
+  const { thread, append, read } = usageSource(project(t));
+  thread(1);
+  const incomplete = count(7, 12, 4, 4);
+  delete incomplete.payload.info.total_token_usage.cached_input_tokens;
+  incomplete.payload.info.last_token_usage.reasoning_output_tokens = -1;
+  append(1, start(1, 10), end(2, 10),
+    start(3, 11), count(4, 11, 0, 0), end(5, 11),
+    start(6, 12), incomplete, end(8, 12),
+    start(9, 13), event(10, 'context_compacted', 13, 13), count(11, 13, 1, 1), end(12, 13),
+    start(13, 14), count(14, 14, 7, 5), count(15, 14, 8, 1), event(16, 'turn_aborted', 14, 14));
+  const [absent, zero, partial, reset, gap] = read().threads[0].turns;
+  assert.equal(absent.samples, 0);
+  assert.equal(absent.usage.total_tokens, null);
+  assert.ok(absent.issues.includes('missing-sample'));
+  assert.deepEqual(zero.usage, tokens(0));
+  assert.deepEqual(partial.usage, { ...tokens(4), cached_input_tokens: null, reasoning_output_tokens: null });
+  assert.ok(partial.issues.includes('missing-counter'));
+  assert.equal(reset.usage.total_tokens, null);
+  assert.ok(reset.issues.includes('counter-reset'));
+  assert.ok(reset.issues.includes('compaction'));
+  assert.equal(gap.usage.total_tokens, null, 'a later matching delta cannot fill a gap');
+  assert.ok(gap.issues.includes('unverified-delta'));
+  assert.equal(gap.status, 'aborted');
+});
+
+test('Codex usage excludes wrong roots, unsupported builds, unsafe rollouts, malformed lines and forged forks', needsSqlite, t => {
+  const p = project(t);
+  const { thread, append, read, file } = usageSource(p);
+  thread(1);
+  append(1, start(1, 10), count(2, 10, 4, 4));
+  thread(2, '/root/foreign', 1, { cwd: p.dir });
+  thread(3, '/root/version', 1, { version: 'PRIVATE-BUILD' });
+  thread(4, '/root/escape', 1, { rollout: join(p.dir, 'PRIVATE-ESCAPE') });
+  thread(5, '/root/fork', 1);
+  append(5, start(1, 10), count(2, 10, 8, 8), start(3, 50, 10), count(4, 50, 10, 2, 10));
+  thread(6, '/root/broken', 1);
+  append(6, start(1, 60, 10));
+  appendFileSync(file(6), JSON.stringify(count(2, 60, 1, 1, 10)).slice(0, -2) + 'PRIVATE-ERROR\n');
+  thread(7, '/root/mismatch', 1);
+  append(7, start(1, 70, 10), count(2, 80, 1, 1, 10));
+  const source = read();
+  assert.deepEqual(source.threads.map(worker => worker.id), [uuid(1)]);
+  assert.deepEqual(new Set(source.issues), new Set([
+    'foreign-worktree', 'unsupported-client', 'invalid-rollout', 'ambiguous-fork', 'unsupported-format', 'ambiguous-boundary',
+  ]));
+  assert.doesNotMatch(JSON.stringify(source), privateFields);
+});
+
+const centralConfig = () => ({ ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: false } });
+
+function usage(p, task, ...args) {
+  const result = p.ok(['usage', task, ...args]);
+  assert.doesNotMatch(result.out, privateFields);
+  return JSON.parse(result.stdout).codex_usage;
+}
+
+function usageReport(p, task, audit, followUp) {
+  const result = p.ok(['report', task, ...(followUp ? ['--follow-up', followUp] : [])]);
+  assert.doesNotMatch(result.out, privateFields);
+  const scope = followUp ? join('follow-ups', followUp) : '';
+  return JSON.parse(readFileSync(join(audit.audit_dir, scope, 'metrics/agents.json'), 'utf8')).codex_usage;
+}
+
+function accounting(t) {
+  const p = project(t, centralConfig());
+  const source = usageSource(p);
+  source.thread(1);
+  const { taskPath, audit } = p.start('accounting', codex);
+  bind(p, taskPath);
+  const capture = () => usage(p, taskPath, '--capture');
+  const reconcile = () => usage(p, taskPath, '--reconcile');
+  const snapshots = () => readTree(join(audit.audit_dir, 'evidence/codex-usage'));
+  function finish() {
+    const pinned = snapshots();
+    assert.ok(Object.keys(pinned).length);
+    const final = reconcile();
+    const saved = snapshots();
+    for (const [name, bytes] of Object.entries(pinned)) assert.deepEqual(saved[name], bytes);
+    assert.deepEqual(reconcile(), final, 'replaying the same data must return the same measurements');
+    assert.deepEqual(snapshots(), saved, 'unchanged reconciliation must not publish another revision');
+    const report = usageReport(p, taskPath, audit);
+    assert.deepEqual(report.rows, final.rows);
+    assert.deepEqual(report.totals, final.totals);
+    assert.equal(report.status, final.status);
+    assert.deepEqual(report.field_coverage, final.field_coverage);
+    return final;
+  }
+  return { ...source, capture, reconcile, finish, snapshots, metrics: join(audit.audit_dir, 'metrics') };
+}
+
+for (const [label, early, missing] of [
+  ['early capture, later missing cache writes', true, true],
+  ['late capture, same missing cache writes', false, true],
+  ['early capture, all counters present', true, false],
+]) {
+  test('Codex accounting reconciles through the last pinned sample with ' + label, needsSqlite, t => {
+    const { append, capture, finish } = accounting(t);
+    const second = count(3, 10, 10, 7);
+    if (missing) delete second.payload.info.last_token_usage.cache_write_input_tokens;
+    append(1, start(1, 10), count(2, 10, 3, 3));
+    if (early) assert.deepEqual(capture().totals, tokens(3));
+    append(1, second);
+    if (!early) capture();
+    append(1, end(4, 10), start(5, 11), count(6, 11, 15, 5));
+    const final = finish();
+    const expected = { ...tokens(10), cache_write_input_tokens: missing ? null : 10 };
+    assert.equal(final.rows.length, 1, 'exclude the turn used for reconciliation');
+    const [row] = final.rows;
+    assert.deepEqual(final.totals, expected);
+    assert.deepEqual(row.usage, expected);
+    assert.deepEqual(row.total, tokens(10));
+    assert.deepEqual([row.status, row.samples, row.cutoff, row.ended_at], ['complete', 2, at(3), at(4)]);
+    assert.equal(final.status, missing ? 'partial' : 'observed');
+    assert.equal(final.field_coverage.cache_write_input_tokens, missing ? 0 : 1);
+    assert.equal(final.field_coverage.total_tokens, 1);
+    assert.equal(final.issues.includes('missing-counter'), missing);
+    assert.ok(!final.issues.includes('earlier-observation-retained'));
+    assert.ok(!final.issues.includes('missing-final'));
+  });
+}
+
+// Each new cumulative sample is internally consistent. Only the increment
+// since the preceding, unpinned turn exposes the provider inconsistency.
+for (const [field, cumulative, last, issue] of [
+  ['cached_input_tokens', 80, 20, 'inconsistent-subset'],
+  ['reasoning_output_tokens', 30, 10, 'inconsistent-subset'],
+  ['total_tokens', 165, 20, 'provider-total-discrepancy'],
+]) {
+  test('Codex accounting reports inconsistent ' + field + ' after subtracting the prior turn', needsSqlite, t => {
+    const { append, capture, finish } = accounting(t);
+    const prior = count(2, 10, 10, 10);
+    const next = count(5, 11, 11, 1);
+    if (field === 'total_tokens') {
+      prior.payload.info.total_token_usage.total_tokens = 145;
+      prior.payload.info.last_token_usage.total_tokens = 145;
+    }
+    next.payload.info.total_token_usage[field] = cumulative;
+    next.payload.info.last_token_usage[field] = last;
+    append(1, start(1, 10), prior, end(3, 10), start(4, 11), next);
+    capture();
+    append(1, end(6, 11));
+    const final = finish();
+    assert.equal(final.rows.length, 1);
+    assert.equal(final.totals.total_tokens, field === 'total_tokens' ? 20 : 15);
+    assert.equal(final.status, 'partial');
+    assert.ok(final.issues.includes(issue));
+    assert.ok(final.rows[0].issues.includes(issue));
+  });
+}
+
+test('Codex accounting flags an impossible fork increment even when later samples mask it', needsSqlite, t => {
+  const { thread, append, read } = usageSource(project(t));
+  thread(1);
+  thread(2, '/root/writer', 1);
+  const prefix = [start(1, 10), count(2, 10, 10, 10)];
+  append(1, ...prefix, end(8, 10));
+  const bad = count(4, 20, 11, 1, 10);
+  bad.payload.info.total_token_usage.cached_input_tokens = 80;
+  bad.payload.info.last_token_usage.cached_input_tokens = 20;
+  const later = count(5, 20, 14, 3, 10);
+  later.payload.info.last_token_usage.cached_input_tokens = 4;
+  append(2, ...prefix, start(3, 20, 10), bad, later, end(6, 20, 10));
+  const [worker] = read().threads[1].turns;
+  assert.deepEqual(worker.baseline, tokens(10));
+  assert.equal(worker.usage.total_tokens, 60);
+  assert.ok(worker.issues.includes('inconsistent-subset'));
+});
+
+test('Codex accounting checks fork deltas even when the last subset is missing', needsSqlite, t => {
+  const { thread, append, read } = usageSource(project(t));
+  thread(1);
+  thread(2, '/root/writer', 1);
+  const prefix = [start(1, 10), count(2, 10, 10, 10)];
+  append(1, ...prefix, end(8, 10));
+  const next = count(4, 20, 11, 1, 10);
+  next.payload.info.total_token_usage.reasoning_output_tokens = 30;
+  delete next.payload.info.last_token_usage.reasoning_output_tokens;
+  append(2, ...prefix, start(3, 20, 10), next, end(5, 20, 10));
+  const [worker] = read().threads[1].turns;
+  assert.deepEqual(worker.usage, { ...tokens(1), reasoning_output_tokens: null });
+  assert.ok(worker.issues.includes('missing-counter'));
+  assert.ok(worker.issues.includes('inconsistent-subset'));
+});
+
+test('Codex accounting accepts valid inherited increments and distinguishes missing from zero subsets', needsSqlite, t => {
+  const { thread, append, read } = usageSource(project(t));
+  thread(1);
+  const prefix = [start(1, 10), count(2, 10, 10, 10)];
+  append(1, ...prefix, end(8, 10));
+  for (const id of [2, 3, 4]) {
+    thread(id, '/root/worker' + id, 1);
+    const next = count(4, id * 10, 11, 1, 10);
+    if (id === 3) {
+      next.payload.info.total_token_usage.cached_input_tokens = 60;
+      next.payload.info.last_token_usage.cached_input_tokens = 0;
+    }
+    if (id === 4) delete next.payload.info.last_token_usage.cached_input_tokens;
+    append(id, ...prefix, start(3, id * 10, 10), next, end(5, id * 10, 10));
+  }
+  const [valid, zero, missing] = read().threads.slice(1).map(thread => thread.turns[0]);
+  assert.deepEqual(valid.usage, tokens(1));
+  assert.deepEqual(valid.issues, []);
+  assert.deepEqual(zero.usage, { ...tokens(1), cached_input_tokens: 0 });
+  assert.deepEqual(zero.issues, []);
+  assert.deepEqual(missing.usage, { ...tokens(1), cached_input_tokens: null });
+  assert.deepEqual(missing.issues, ['missing-counter']);
+});
+
+test('Codex accounting preserves evidence against truncation, reset, conflicting duplicates and identity changes', needsSqlite, t => {
+  const { thread, append, file, capture, reconcile, snapshots } = accounting(t);
+  thread(2, '/root/writer', 1);
+  append(1, start(1, 10), count(2, 10, 4, 4));
+  const first = [start(3, 20, 10), count(4, 20, 1, 1, 10)];
+  const second = count(5, 20, 3, 2, 10);
+  append(2, ...first, second);
+  const original = capture().rows.find(row => row.parent);
+  const pinned = snapshots();
+  assert.deepEqual(original.usage, tokens(3));
+  append(1, end(9, 10));
+  const reset = count(6, 20, 10, 7, 10);
+  reset.payload.info.total_token_usage.cache_write_input_tokens = 1;
+  delete reset.payload.info.last_token_usage.cache_write_input_tokens;
+  const conflict = count(6, 20, 3, 2, 10);
+  conflict.payload.info.last_token_usage.cache_write_input_tokens = 0;
+  const missing = count(6, 20, 10, 6, 10);
+  delete missing.payload.info.last_token_usage.cache_write_input_tokens;
+  for (const [label, rows] of [
+    ['truncated', first],
+    ['changed fork baseline', [start(1, 10), count(2, 10, 4, 4), first[0],
+      count(4, 20, 5, 1, 10), count(5, 20, 7, 2, 10), count(6, 20, 14, 7, 10)]],
+    ['rewritten pinned sample before missing field', [...first, count(5, 20, 4, 3, 10), missing]],
+    ['counter reset with a missing last value', [...first, second, reset]],
+    ['conflicting duplicate', [...first, second, conflict]],
+    ['turn moved to another instance', []],
+  ]) {
+    writeFileSync(file(2), '');
+    if (rows.length) append(2, ...rows);
+    else {
+      thread(3, '/root/other', 1);
+      append(3, ...first, second, count(6, 20, 10, 7, 10), end(7, 20, 10));
+    }
+    const saved = reconcile();
+    assert.equal(saved.status, 'partial', label);
+    assert.ok(saved.issues.includes('earlier-observation-retained'), label);
+    assert.equal(saved.rows.length, 2, label);
+    const child = saved.rows.find(row => row.parent);
+    assert.equal(child.instance, original.instance, label);
+    assert.deepEqual(child.usage, original.usage, label);
+    assert.equal(child.cutoff, original.cutoff, label);
+    const after = snapshots();
+    for (const [name, bytes] of Object.entries(pinned)) assert.deepEqual(after[name], bytes, label);
+  }
+});
+
+test('Codex accounting separates observed tokens from unavailable API requests in the report', needsSqlite, t => {
+  const { append, capture, finish, metrics } = accounting(t);
+  append(1, start(1, 10), count(2, 10, 10, 10));
+  capture();
+  append(1, end(3, 10));
+  const final = finish();
+  assert.equal(final.status, 'observed');
+  assert.equal(final.totals.total_tokens, 150);
+  assert.equal(final.request_count, null);
+  assert.deepEqual(JSON.parse(readFileSync(join(metrics, 'agents.json'), 'utf8')).agents, []);
+  assert.equal(readFileSync(join(metrics, 'agents.csv'), 'utf8').trim().split('\n').length, 1);
+  const summary = readFileSync(join(metrics, 'summary.md'), 'utf8');
+  assert.match(summary, /Codex/i);
+  assert.match(summary, /\b150\b/);
+  assert.match(summary, /request[^\n]*(unknown|unavailable|not (?:captured|observed))/i);
+  assert.doesNotMatch(summary, /No bound agent\/request observations/i);
+});
+
+test('Codex usage requires central storage and current binding, and keeps missing client data unknown', t => {
+  const local = project(t);
+  const localTask = local.start('local-usage', codex).taskPath;
+  bind(local, localTask);
+  const localBefore = local.taskFiles(localTask);
+  local.fail(['usage', localTask, '--capture'], /central/i);
+  assert.deepEqual(local.taskFiles(localTask), localBefore);
+
+  const p = project(t, centralConfig());
+  p.env.CODEX_THREAD_ID = p.env.CODEX_SESSION_ID = uuid(1);
+  const { taskPath, audit } = p.start('no-source', codex);
+  bind(p, taskPath);
+  const before = readTree(audit.audit_dir);
+  for (const action of ['--capture', '--reconcile']) {
+    p.fail(['usage', taskPath, action], sessionError, { env: { CODEX_THREAD_ID: uuid(2) } });
+  }
+  assert.deepEqual(readTree(audit.audit_dir), before);
+  const missing = usage(p, taskPath, '--capture');
+  assert.equal(missing.status, 'unavailable');
+  assert.equal(missing.totals.total_tokens, null);
+  assert.ok(missing.issues.length);
+  assert.equal(existsSync(p.env.CODEX_HOME), false);
+  assert.equal(existsSync(join(p.root, taskPath)), false);
+});
+
+test('Codex usage preserves all three exports if any one is ledger evidence, including follow-up reports', t => {
+  const p = project(t, centralConfig());
+  const { taskPath, audit } = p.start('metrics-evidence', codex);
+  const session = bind(p, taskPath);
+  const { record, put } = workflow(p, taskPath, audit);
+  const head_sha = p.git('rev-parse', 'HEAD');
+  for (const [scope, file] of [[null, 'agents.json'], ['F001', 'summary.md'], ['F002', 'agents.csv']]) {
+    const prefix = scope ? 'follow-ups/' + scope + '/' : '';
+    if (scope) record({ type: 'follow-up', action: 'start', follow_up_id: scope, session_id: session,
+      context_mode: 'continued', prompt_path: put(prefix + 'prompt.md', 'Review the latest report.') });
+    record(route(scope));
+    usageReport(p, taskPath, audit, scope);
+    const directory = join(audit.audit_dir, prefix, 'metrics');
+    const initial = readTree(directory);
+    assert.deepEqual(Object.keys(initial), ['agents.csv', 'agents.json', 'summary.md']);
+    record({ type: 'delivery', state: 'published', open_items: [], head_sha,
+      pr_url: 'https://github.com/owner/rt-demo/pull/42', evidence_path: prefix + 'metrics/' + file });
+    usageReport(p, taskPath, audit, scope);
+    assert.deepEqual(readTree(directory), initial, file + ' pins all three files in this scope');
+    assert.equal(p.json(['resume', taskPath, ...codex]).audit.audit_id, audit.audit_id);
+    if (scope) {
+      const evidence_path = put(prefix + 'outcomes/001.md', 'Checked the export.');
+      record({ type: 'outcome', follow_up_id: scope, outcome: 'completed', evidence_path });
+      record({ type: 'follow-up', action: 'finish', follow_up_id: scope, outcome: 'completed', evidence_path });
+    }
+  }
+});
+
+for (const collision of ['unreadable', 'retired']) {
+  test('Codex usage withholds attribution when a reused path has an earlier ' + collision + ' worker', needsSqlite, t => {
+    const p = project(t, centralConfig());
+    const { thread, append, file } = usageSource(p);
+    const { taskPath, audit } = p.start('path-reuse', codex);
+    bind(p, taskPath);
+    const { record, dispatch, result } = workflow(p, taskPath, audit);
+    record(route());
+    record(dispatch('D001', 'implementer', 'new'));
+    record(result('D001', 'writer'));
+    thread(1);
+    thread(2, '/root/writer', 1);
+    append(1, start(1, 10), count(2, 10, 4, 4));
+    if (collision === 'retired') {
+      append(2, start(3, 20, 10), count(4, 20, 2, 2, 10), end(5, 20, 10));
+      const first = usage(p, taskPath, '--capture');
+      assert.deepEqual(first.rows.find(row => row.dispatch_id === 'D001').usage, tokens(2));
+      const db = new DatabaseSync(join(p.env.CODEX_HOME, 'state_5.sqlite'));
+      try { db.prepare('DELETE FROM thread_spawn_edges WHERE child_thread_id=?').run(uuid(2)); }
+      finally { db.close(); }
+    } else {
+      appendFileSync(file(2), JSON.stringify(start(3, 20, 10)).slice(0, -2) + 'PRIVATE-ERROR\n');
+    }
+    thread(3, '/root/writer', 1);
+    append(3, start(6, 30, 10), count(7, 30, 6, 6, 10), end(8, 30, 10));
+    if (collision === 'unreadable') usage(p, taskPath, '--capture');
+    append(1, end(9, 10));
+    const final = usage(p, taskPath, '--reconcile');
+    assert.equal(final.status, 'partial');
+    assert.ok(final.issues.includes('ambiguous-path'));
+    assert.equal(final.dispatches[0].matched, false);
+    assert.deepEqual(final.totals, tokens(collision === 'retired' ? 12 : 10));
+    const children = final.rows.filter(row => row.parent);
+    assert.equal(children.length, collision === 'retired' ? 2 : 1);
+    for (const child of children) {
+      assert.equal(child.attribution, 'unattributed');
+      assert.equal(child.worker_id, null);
+      assert.equal(child.dispatch_id, null);
+    }
+  });
+}
+
+test('Codex usage keeps missing coverage from the previous coordinator after a clean rebind', needsSqlite, t => {
+  const p = project(t, centralConfig());
+  const { thread, append } = usageSource(p);
+  const { taskPath, audit } = p.start('earlier-coverage', codex);
+  bind(p, taskPath);
+  thread(1);
+  thread(2, '/root/worker', 1, { version: 'PRIVATE-BUILD' });
+  append(1, start(1, 10), count(2, 10, 2, 2));
+  usage(p, taskPath, '--capture');
+  append(1, end(3, 10));
+  const first = usage(p, taskPath, '--reconcile');
+  assert.equal(first.status, 'partial');
+  assert.ok(first.issues.includes('unsupported-client'));
+  p.env.CODEX_THREAD_ID = p.env.CODEX_SESSION_ID = uuid(3);
+  thread(3);
+  append(3, start(4, 30), count(5, 30, 7, 7));
+  bind(p, taskPath);
+  usage(p, taskPath, '--capture');
+  append(3, end(6, 30));
+  for (const saved of [usage(p, taskPath, '--reconcile'), usageReport(p, taskPath, audit)]) {
+    assert.equal(saved.status, 'partial');
+    assert.ok(saved.issues.includes('unsupported-client'));
+    assert.deepEqual(saved.totals, tokens(9));
+  }
+});
+
+test('Codex usage keeps earlier subtotals partial when the last token count has null info', needsSqlite, t => {
+  const p = project(t, centralConfig());
+  const { thread, append } = usageSource(p);
+  const { taskPath } = p.start('null-final', codex);
+  bind(p, taskPath);
+  thread(1);
+  append(1, start(1, 10), count(2, 10, 3, 3));
+  usage(p, taskPath, '--capture');
+  append(1, event(3, 'token_count', 10, 10, { info: null }), end(4, 10));
+  const final = usage(p, taskPath, '--reconcile');
+  assert.equal(final.status, 'partial');
+  assert.ok(final.issues.includes('missing-sample'));
+  assert.deepEqual(final.totals, tokens(3));
+  assert.equal(final.rows[0].status, 'complete');
+  assert.equal(final.rows[0].samples, 1);
+  assert.equal(final.rows[0].cutoff, at(2));
+});
+
+test('Codex usage attributes path and UUID dispatches across resume, replacement and F001', needsSqlite, t => {
+  const p = project(t, centralConfig());
+  const { thread, append } = usageSource(p);
+  const { taskPath: task, audit } = p.start('workers', codex);
+  const session = bind(p, task);
+  const { record, dispatch, result, put } = workflow(p, task, audit);
+  record(route());
+  thread(1);
+  thread(2, '/root/writer', 1);
+  append(1, start(1, 10), count(2, 10, 4, 4));
+  append(2, start(3, 20, 10), count(4, 20, 2, 2, 10), end(5, 20, 10));
+  record(dispatch('D001', 'implementer', 'new'));
+  record(result('D001', 'writer'));
+  usage(p, task, '--capture');
+  append(1, end(6, 10), start(7, 11), count(8, 11, 5, 1));
+  record({ type: 'follow-up', action: 'start', follow_up_id: 'F001', session_id: session, context_mode: 'continued',
+    prompt_path: put('follow-ups/F001/prompt.md', 'Correct README.') });
+  record(route('F001'));
+  record(dispatch('D002', 'implementer', 'resume'));
+  append(2, start(9, 21, 11), count(10, 21, 5, 3, 11), end(11, 21, 11));
+  record(result('D002', 'writer', { outcome: 'partial' }));
+  const replacement = dispatch('D003', 'implementer', 'resume');
+  record({ ...replacement, mode: 'replacement', runtime_id: null, reason: 'Prior worker no longer available.' });
+  thread(3, '/root/replacement', 1);
+  append(3, start(12, 30, 11), count(13, 30, 6, 6, 11), end(14, 30, 11));
+  record(result('D003', 'replacement', { runtime_id: session + ':' + uuid(3) }));
+  usage(p, task, '--capture');
+  append(1, end(15, 11));
+  const all = usage(p, task, '--reconcile');
+  assert.deepEqual(all.totals, tokens(16));
+  const followUp = usageReport(p, task, audit, 'F001');
+  assert.equal(followUp.rows.length, 3);
+  assert.ok(followUp.rows.every(row => row.scope === 'F001'));
+  assert.deepEqual(followUp.totals, tokens(10));
+  assert.deepEqual(followUp.rows.find(row => row.worker_id === null).usage, tokens(1));
+  for (const [id, scope, delta] of [['D001', null, 2], ['D002', 'F001', 3], ['D003', 'F001', 6]]) {
+    const row = all.rows.find(item => item.dispatch_id === id);
+    assert.equal(row.worker_id, 'W-implementer');
+    assert.equal(row.scope, scope);
+    assert.deepEqual(row.usage, tokens(delta));
+  }
+  assert.deepEqual(usageReport(p, task, audit).totals, all.totals);
+});
+
+test('Codex usage counts one native instance once when the ledger names its path and UUID under different workers', needsSqlite, t => {
+  const p = project(t, centralConfig());
+  const { thread, append } = usageSource(p);
+  const { taskPath, audit } = p.start('conflicting-alias', codex);
+  const session = bind(p, taskPath);
+  const { record, dispatch, result } = workflow(p, taskPath, audit);
+  record(route());
+  record(dispatch('D001', 'implementer', 'new'));
+  record(result('D001', 'writer'));
+  record(dispatch('D002', 'code-reviewer', 'new', {
+    ownership: ['READ ONLY'], review_areas: [{ id: 'docs', description: 'Check the heading.' }],
+  }));
+  record(result('D002', 'reviewer', { ...coverage, runtime_id: session + ':' + uuid(2) }));
+  thread(1);
+  thread(2, '/root/writer', 1);
+  append(1, start(1, 10), count(2, 10, 4, 4));
+  append(2, start(3, 20, 10), count(4, 20, 2, 2, 10), end(5, 20, 10));
+  usage(p, taskPath, '--capture');
+  append(1, end(6, 10));
+  const final = usage(p, taskPath, '--reconcile');
+  assert.equal(final.status, 'partial');
+  assert.deepEqual(final.totals, tokens(6));
+  assert.equal(final.rows.length, 2);
+  const child = final.rows.find(row => row.attribution === 'unattributed');
+  assert.deepEqual(child.usage, tokens(2));
+  assert.equal(child.worker_id, null);
+  assert.equal(child.dispatch_id, null);
+  assert.ok(final.dispatches.every(call => !call.matched));
+});
+
+test('Codex usage offline capture uploads to the original audit, replays a lost acknowledgement and verifies every hash', async t => {
+  const config = centralConfig();
   const p = project(t, config);
   const env = p.env;
+  const source = DatabaseSync && usageSource(p);
   const credential_dir = join(env.HOME, 'credentials');
   mkdirSync(credential_dir);
   const settings = { schema_version: 1, credential_dir };
@@ -670,6 +1251,32 @@ test('Codex offline capture uploads to the original audit, replays a lost acknow
   p.ok(['record', taskPath, '--input', input]);
   const resumed = p.json(['resume', taskPath, ...codex]);
   assert.equal(resumed.audit.audit_id, audit.audit_id);
+  if (source) {
+    source.thread(1);
+    source.append(1, start(1, 10), count(2, 10, 7, 7), end(3, 10), start(4, 11), count(5, 11, 9, 2));
+    const evidence = join(audit.audit_dir, 'evidence/codex-usage');
+    assert.equal(usage(p, taskPath).status, 'unavailable');
+    assert.equal(existsSync(evidence), false);
+    appendFileSync(source.file(1), JSON.stringify(count(6, 11, 12, 3)));
+    const active = usage(p, taskPath, '--capture');
+    assert.equal(active.status, 'partial');
+    assert.deepEqual(active.totals, tokens(2));
+    assert.deepEqual(usageReport(p, taskPath, audit).totals, tokens(2));
+    const pinned = readTree(evidence);
+    assert.ok(Object.keys(pinned).length);
+    writeFileSync(join(evidence, 'interrupted.tmp'), '{"incomplete":');
+    appendFileSync(source.file(1), '\n');
+    source.append(1, end(7, 11), start(8, 12), count(9, 12, 100, 88));
+    assert.deepEqual(usage(p, taskPath).totals, tokens(2), 'status must not update a pin');
+    const final = usage(p, taskPath, '--reconcile');
+    assert.equal(final.status, 'observed');
+    assert.deepEqual(final.totals, tokens(5), 'exclude previous and reconciliation turns');
+    assert.deepEqual(usageReport(p, taskPath, audit).totals, final.totals);
+    const reconciled = readTree(evidence);
+    for (const [name, bytes] of Object.entries(pinned)) assert.deepEqual(reconciled[name], bytes);
+    assert.deepEqual(usage(p, taskPath, '--reconcile').totals, final.totals);
+    assert.deepEqual(readTree(evidence), reconciled, 'replay must not append duplicate evidence');
+  }
   assert.equal(existsSync(join(p.root, taskPath)), false);
   assert.equal(p.git('status', '--porcelain', '--ignored'), '');
 
@@ -713,6 +1320,13 @@ test('Codex offline capture uploads to the original audit, replays a lost acknow
   assert.equal(replay.status, 'synced', JSON.stringify(replay));
   assert.deepEqual(posts[1], posts[0]);
   assert.ok(posts.every(post => post.task.audit_id === audit.audit_id && post.requests.length === 0));
+  if (source) {
+    assert.ok([...latest.keys()].some(path => path.startsWith('evidence/codex-usage/')));
+    assert.ok(![...latest.keys()].some(path => path.endsWith('.tmp')));
+    for (const doc of posts.flatMap(post => post.documents)) {
+      assert.doesNotMatch(Buffer.from(doc.content_base64, 'base64').toString('utf8'), privateFields);
+    }
+  }
   const events = posts.flatMap(post => post.documents).filter(doc => /^records\/\d+\.json$/.test(doc.path))
     .map(doc => JSON.parse(Buffer.from(doc.content_base64, 'base64').toString('utf8')).event);
   assert.ok(events.some(e => e.type === 'provider-session' && e.provider === 'codex' && e.session_id === session));

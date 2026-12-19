@@ -1184,6 +1184,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
     console.log('start, resume and bind accept --provider claude|codex (legacy default claude). Codex requires explicit selection and a real thread ID at bind.');
     console.log('bind --provider codex --adopt-codex is only for an unassigned bootstrap task with no prior binding or dispatch.');
     console.log('resume <task-dir> [--workflow feature|bug] | bind <task-dir> --session <actual-id> | record <task-dir> --input <event.json> | report <task-dir> | fingerprint [--manifest]');
+    console.log('usage <task-dir> [--capture | --reconcile] (Codex central audit only, default reads saved status)');
     console.log('verify context <task-dir> | verify select <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] | verify check <task-dir> --evidence <file>');
     console.log('verify run <task-dir> --decisions <file> --shell powershell|posix [--prior <evidence>] [--context <file>] [--annotations <file>] [--timeout-minutes <n>] [--wait-minutes <n>] [--rerun --reason <text>]');
     console.log('verify focused <task-dir> --command <id> [--arg <a>]... --shell powershell|posix [--wait-minutes <n>]   (one configured command; no evidence, no gate)');
@@ -1248,13 +1249,41 @@ async function run(command, args, root, cwd) {
     if (files.central) await afterCentralRecord(files, taskPath, before);
     return code;
   }
+  if (command === 'usage') {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+      capture: { type: 'boolean' }, reconcile: { type: 'boolean' },
+    } });
+    const [task] = positionals;
+    if (positionals.length !== 1 || !validTaskPath(task) || (values.capture && values.reconcile)) {
+      throw new Error('Use usage <task-dir> [--capture | --reconcile].');
+    }
+    const files = filesFor(root);
+    if (!files.central) throw new Error('Codex usage requires a private central audit store.');
+    const { tasksRoot } = taskContext(root, task, undefined, files);
+    const { codexUsage } = await import('./codex-usage.mjs');
+    const action = values.capture ? 'capture' : values.reconcile ? 'reconcile' : null;
+    const usage = withEvidenceLock(files.auditRoot, task, tasksRoot, codex => {
+      const session = codex && codexSession(files, task);
+      const link = session && auditSync.centralBindingFor(root, session);
+      const index = auditSync.taskIndex(files, task);
+      if (!link || link.files.project.id !== files.project.id || link.binding.task_path !== task ||
+          index?.task_path !== task || !index.audit_id) throw new Error('Require the current bound Codex task and worktree.');
+      const records = readTaskRecords(files.auditRoot, task, { tasksRoot });
+      return codexUsage({ files, task, auditId: index.audit_id, records, session, action });
+    });
+    console.log(JSON.stringify({ codex_usage: usage, ...(action ? { audit_sync: await autoSyncFor(files, task) } : {}) }, null, 2));
+    return;
+  }
   if (command === 'report') {
     if (!taskPattern.test(args[0] ?? '') && !genericTaskPath(args[0])) throw new Error('Supply one task directory: docs/tasks/<task-id> (or <tasks.root>/<task-id> for a configured task).');
     const tasksRoot = reportTasksRoot(root, args[0]);
     const files = filesFor(root);
     const task = taskAt(root, args[0], undefined, files);
     if (task.provider === 'codex' || currentSession(files, args[0])) {
-      return report(args, root, { tasksRoot, taskRoot: files.auditRoot, sources: { provider: 'codex' } });
+      const { codexUsage } = await import('./codex-usage.mjs');
+      const usage = files.central ? (records, followUp) => codexUsage({ files, task: args[0],
+        auditId: auditSync.taskIndex(files, args[0])?.audit_id, records, followUp }) : null;
+      return report(args, root, { tasksRoot, taskRoot: files.auditRoot, sources: { provider: 'codex', usage } });
     }
     // An opted-in task's report goes into the store (metrics/ under its tree folder) with its central telemetry sources.
     return report(args, root, { tasksRoot, ...(files.central ? { taskRoot: files.auditRoot, sources: auditSync.centralSources(files, args[0]) } : {}) }); }

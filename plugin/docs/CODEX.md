@@ -79,8 +79,25 @@ READ ONLY is an assignment constraint. Stop if a mandatory permission boundary i
    Substitute the invoking runtime for Claude plugin paths. Never recursively invoke
    those skills. Join all workers before final verification. Preserve hashed outcomes
    for the task and each follow-up. Run sync and report pending items or blocked gates.
-   This adapter relies on intentional records. There is no transcript scan or Codex
-   token collector. Do not equate missing telemetry with missing audit evidence.
+   This adapter relies on intentional records. Do not equate missing telemetry with
+   missing audit evidence.
+
+## Optional usage evidence
+
+Only when the user explicitly requests usage for a central audit, run the installed
+runtime's `usage <task-dir> --capture` in the bound client during each requested work
+turn. Bind first. For a numbered follow-up, record its start or continuation first.
+The command pins the active root turn to that scope. Keep unrelated work separate.
+Run `usage <task-dir> --reconcile` after workers join and, when authorized, on the next
+turn in the same thread to pick up the preceding turn's final update. Do this before
+rebinding. Reconciliation adds no new root turn. Never use capture just to check status.
+
+Use `usage <task-dir>` for saved status, then `report <task-dir>` and the usual sync.
+The optional adapter reads selected local metadata from a version-specific VS Code
+store. It requires Node's built-in SQLite support. Never enumerate chats, enable
+logging, change settings, or substitute another client when unavailable. Report
+`codex_usage` coverage, cutoff and issues. Keep unknown fields unknown. Preserve
+the ledger, verification and review gates regardless of coverage.
 
 ## Review the delivered content
 

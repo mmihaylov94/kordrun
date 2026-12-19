@@ -5,6 +5,11 @@
 The audit answers which agents ran, their configured and observed models/effort, how long they took,
 and how many tokens were observed. It collects no dollar or credit amounts.
 
+The receiver, request identities and additive token rules below apply to Claude.
+For Kordrun's opt-in [Codex usage snapshots](PROVIDERS.md#measure-codex-usage), read
+`codex_usage` in the task report. The central audit stores these as evidence documents.
+The request table, activity request totals and CSV exclude these observations.
+
 ## What is captured
 
 Repository hooks automatically record session/agent lifecycle and Agent-result metadata in ignored
@@ -225,7 +230,7 @@ remaining startup, settings-location, standard-user and version-identity accepta
 ### Central audit upload (steps 11-12)
 
 The collector, its stores and the machine-local file `machine.json` are unchanged by the central audit backend. For
-an opted-in task the runtime reads (never writes) the user collector store's events for the task's bound sessions, plus
+an opted-in Claude task the runtime reads (never writes) the user collector store's events for the task's bound sessions, plus
 hook events it captured itself under the sync store's `capture/` folder when no collector store knows the project, and
 uploads them as request rows with the task's documents. Absent token fields stay unknown. Paths and transcript locations
 are dropped from the stored raw fields. The collector service is not installed or changed, and uploads are not a

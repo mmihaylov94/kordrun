@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { buildPlugin, installPlugin, verifyPlugin } from '../scripts/plugin-package.mjs';
+import { createHash } from 'node:crypto';
+import { buildPlugin, installPlugin, verifyPlugin, canonicalDigest } from '../scripts/plugin-package.mjs';
 import { startPortable, prepare, rootAt, bindPortable, captureHook } from '../tools/workflow/plugin-runtime.mjs';
 import { readEvents, writeEvent } from '../tools/workflow/agent-audit.mjs';
 import { openStore } from '../tools/workflow/audit-store.mjs';
@@ -58,11 +59,43 @@ test('artifact is deterministic, includes portable components and has no audit/s
   writeFileSync(join(installed.target,'docs/extra.md'),'foreign');assert.throws(()=>installPlugin(a.destination,home,{configHomeSource:'flag'}),error=>error.reason==='unowned-files'&&error.message.includes('skills/kordrun'));
 });
 
+test('schema 2 updates accept pre-usage installs and reject an incomplete new runtime', t => {
+  const { destination } = buildPlugin({ output: fixture(t) });
+  const meta = verifyPlugin(destination);
+  const modules = ['tools/workflow/codex-source.mjs', 'tools/workflow/codex-usage.mjs'];
+  const text = new Map(Object.keys(meta.files).map(name => [name, readFileSync(join(destination, name), 'utf8')]));
+  for (const name of modules) {
+    assert.ok(text.delete(name));
+    rmSync(join(destination, name));
+  }
+  const manifest = '.claude-plugin/plugin.json';
+  const original = readFileSync(join(source, 'plugin', manifest), 'utf8');
+  const json = x => JSON.stringify(x, null, 2) + '\n';
+  function rebuild() {
+    const base = JSON.parse(original);
+    text.set(manifest, json(base));
+    const source_hash = canonicalDigest(text);
+    const version = base.version + '.' + source_hash.slice(0, 12);
+    text.set(manifest, json({ ...base, version }));
+    const files = {};
+    for (const [name, bytes] of text) {
+      writeFileSync(join(destination, name), bytes);
+      files[name] = createHash('sha256').update(bytes).digest('hex');
+    }
+    writeFileSync(join(destination, 'kordrun-install.json'), json({ owner: 'kordrun', schema_version: 2, source_hash, version, files }));
+  }
+  rebuild();
+  assert.throws(() => verifyPlugin(destination), /incomplete Codex usage/);
+  text.set('tools/workflow/plugin-runtime.mjs', '// Previous runtime without a usage command.\n');
+  rebuild();
+  assert.equal(verifyPlugin(destination).schema_version, 2);
+});
+
 test('artifact identity ignores checkout CRLF differences and installer refuses foreign folders',t=>{
  const dir=fixture(t),copy=join(dir,'source');mkdirSync(copy);cpSync(join(source,'plugin'),join(copy,'plugin'),{recursive:true});
  mkdirSync(join(copy,'tools/workflow'),{recursive:true});
  const crlf=file=>readFileSync(join(source,file),'utf8').replace(/\r?\n/g,'\r\n');
- for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','machine-local.mjs','ci-inventory.mjs','verification-route.mjs','device-scope.mjs','progress.mjs','process-runner.mjs','verify-run.mjs','verify-coordination.mjs','output-diagnostics.mjs','ci-wait.mjs','frontmatter.mjs','routing.mjs','audit-hash.mjs','audit-central-config.mjs','task-files.mjs','audit-sync.mjs','owner-lock.mjs','config-defaults.v1.json']) {
+ for(const name of ['start-task.mjs','task-record.mjs','fingerprint.mjs','agent-audit.mjs','audit-report.mjs','audit-store.mjs','plugin-runtime.mjs','project-context.mjs','config-loader.mjs','config-schema.mjs','config-json.mjs','command-render.mjs','verification.mjs','delivery.mjs','ci-readiness.mjs','dispatch-profile.mjs','machine-local.mjs','ci-inventory.mjs','verification-route.mjs','device-scope.mjs','progress.mjs','process-runner.mjs','verify-run.mjs','verify-coordination.mjs','output-diagnostics.mjs','ci-wait.mjs','frontmatter.mjs','routing.mjs','audit-hash.mjs','audit-central-config.mjs','task-files.mjs','audit-sync.mjs','owner-lock.mjs','codex-source.mjs','codex-usage.mjs','config-defaults.v1.json']) {
   writeFileSync(join(copy,'tools/workflow',name),crlf('tools/workflow/'+name));
  }
  mkdirSync(join(copy,'docs/workflow-config'),{recursive:true});

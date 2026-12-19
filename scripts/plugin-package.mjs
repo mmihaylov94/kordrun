@@ -37,8 +37,10 @@ const HEX64 = /^[a-f0-9]{64}$/;
 const PLUGIN_PATTERN = /^(?:\.claude-plugin\/plugin\.json|README\.md|(?:agents|skills|hooks|docs)(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)+\.(?:md|json))$/;
 const DENIED_BASENAMES = [/^settings(?:\.local)?\.json$/i, /\.local\.json$/i, /^\.env/i, /credential/i, /secret/i, /token/i, /telemetry/i, /\.key$/i, /\.pem$/i];
 const BOM = 0xfeff;
+// Older schema-2 installs have neither module. Keep those verifiable for update and rollback.
+const usageNames = ['tools/workflow/codex-source.mjs', 'tools/workflow/codex-usage.mjs'];
 const runtimeNames = runtimeFiles.map(name => 'tools/workflow/' + name);
-const fixedArtifactNames = new Set([PACKAGE, ...runtimeNames, ...assetFiles]);
+const fixedArtifactNames = new Set([PACKAGE, ...runtimeNames, ...usageNames, ...assetFiles]);
 const requiredNames = [MANIFEST, PACKAGE, ...runtimeNames, ...assetFiles];
 const CONFIG_HOME_SOURCES = ['flag', 'CLAUDE_CONFIG_DIR', 'default'];
 const USAGE = 'Use plugin-package.mjs build | verify <artifact dir> | install [--artifact <artifact dir>] [--config-home <absolute Claude directory>].';
@@ -202,7 +204,7 @@ export function buildPlugin({ root = sourceRoot, output = join(root, 'dist', 'cl
     contents.set(name, text);
   };
   for (const name of pluginFiles) add(name, sourceText(pluginRoot, name));
-  for (const name of runtimeNames) add(name, sourceText(root, name));
+  for (const name of [...runtimeNames, ...usageNames]) add(name, sourceText(root, name));
   for (const name of assetFiles) add(name, sourceText(root, name));
   // Version metadata only: the loader reads `version` for its shared:<version> label. Every module is .mjs.
   let sourcePackage;
@@ -326,6 +328,9 @@ export function verifyPlugin(folder, context = ARTIFACT) {
   if (nonCanonical.length) fail('identity-mismatch', c.where + ' has files that are not UTF-8 text with LF line endings, no BOM and no NUL: ' + listNames(nonCanonical) + '.' + c.tail);
 
   const mismatch = detail => fail('identity-mismatch', c.where + ': ' + detail + '.' + c.tail);
+  if (texts.get('tools/workflow/plugin-runtime.mjs').includes('./codex-usage.mjs') || usageNames.some(name => listedSet.has(name))) {
+    if (!usageNames.every(name => listedSet.has(name))) mismatch('incomplete Codex usage modules');
+  }
   let manifest;
   try { manifest = JSON.parse(texts.get(MANIFEST)); } catch { mismatch(MANIFEST + ' is not valid JSON'); }
   if (!isPlainObject(manifest) || typeof manifest.version !== 'string') mismatch(MANIFEST + ' has no version');

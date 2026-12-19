@@ -116,7 +116,115 @@ efforts of `low`, `medium`, `high` and `xhigh` require a fresh worker context an
 Explicit pinned models, per-worker turn caps, reviewer effort overrides and incompatible
 specialist requirements block dispatch. Project settings remain explicit even when they match
 Claude defaults. Profiles describe requests. Missing model observations, usage and cache data
-remain unknown. The adapter neither scans conversations nor sends events to Claude's collector.
+remain unknown. Codex sessions stay outside Claude's collector.
+
+## Measure Codex usage
+
+Capture is optional, per turn, and restricted to a bound task with **central audit storage**.
+The Windows VS Code probe used extension `26.51215.40051` with bundled binary
+`0.179.0-alpha.5.1`. It demonstrated active capture and subtraction of inherited worker
+history. The adapter checks the recorded `codex_vscode` origin and that exact binary
+version. Other builds, standalone CLI threads and global logging are outside this adapter.
+The [app server](https://developers.openai.com/codex/app-server/) exposes usage
+notifications to a connected client. Generating its schema cannot establish a subscription
+to an existing VS Code thread.
+
+### Opt in, inspect and stop
+
+Use the [setup commands](#set-up-codex-from-source) or `node bin\kordrun.mjs codex update`
+for a previous installation. Use Node with built-in `node:sqlite` available. In Windows
+Command Prompt, check with `node -p "typeof process.getBuiltinModule('node:sqlite')?.DatabaseSync"`.
+Expect `function`. No receiver, settings change or service is required.
+
+Ask the coordinator to capture usage during the authorized task. Run these Command Prompt
+examples **through the bound Codex client**, in the task checkout. Substitute the absolute
+installed runtime path supplied by the skill and the returned task path. An ordinary
+terminal lacks the client's identity. Never set `CODEX_THREAD_ID` yourself.
+
+```bat
+set "RT=<installed plugin-runtime.mjs path>"
+set "TASK_PATH=<taskPath>"
+node "%RT%" usage "%TASK_PATH%" --capture
+node "%RT%" usage "%TASK_PATH%"
+node "%RT%" report "%TASK_PATH%"
+```
+
+`--capture` pins the active coordinator turn to the original task or open follow-up.
+Use it once during **each** requested work turn, after binding and after recording any
+follow-up start or continuation. Keep each turn within one scope. Earlier unpinned turns
+are excluded. With no flag, `usage` reads saved status without importing more data.
+
+After the outcome, use the next authorized turn in the **same bound thread**, before
+rebinding. Reuse the two path values. Run the follow-up report only if that round exists.
+
+```bat
+node "%RT%" usage "%TASK_PATH%" --reconcile
+node "%RT%" report "%TASK_PATH%"
+node "%RT%" report "%TASK_PATH%" --follow-up F001
+node "%RT%" sync "%TASK_PATH%"
+node "%RT%" sync verify "%TASK_PATH%"
+```
+
+Reconciliation refreshes pinned roots in this session and their linked descendants.
+It excludes the separate turn used to reconcile. Changed observations append a new
+snapshot without editing outcomes. Unchanged observations can be replayed. Keep the
+local store if offline and repeat sync when connected. To stop importing, omit both
+flags. To restore the previous installed runtime, run `node bin\kordrun.mjs codex rollback`
+from the Kordrun checkout. Existing private evidence remains in the audit.
+
+### What the numbers cover
+
+The adapter queries the local `state_5.sqlite` read-only under `CODEX_HOME` or the default
+Codex home. It follows native spawn edges from the bound thread, checks checkout and
+ancestry, and reads only the referenced local rollout files. It extracts lifecycle and
+counter fields without exporting conversation content or raw events. Native identifiers
+in the usage snapshot are hashed. A shared `root_turn_id` ties child turns to pinned
+work. The worker join uses a session-qualified native UUID or unique agent path.
+
+- In `metrics/agents.json`, read `codex_usage` and compare `rows` with `summary.md`.
+  `observed` covers the selected turns. For `partial` or `unavailable`, inspect `issues`,
+  each row's cutoff and the dispatch ledger. Check client compatibility and local
+  history access for source failures. Reconcile `missing-final` after completion.
+  Keep unresolved gaps visible. No status certifies that every feature turn was pinned.
+- A fresh thread can start at zero when its first delta agrees with the last update.
+  A fork can copy ancestor turns. Their verified counters supply a baseline. Each
+  measured field uses the cumulative change from its baseline, checked against
+  incremental updates. If a later update omits one counter, the turn can still finish
+  with that field unknown. Check `field_coverage` before comparing subtotals. A measured
+  zero stays zero. Totals sum known values only.
+- Compare provider total with input plus output. Cached input overlaps input and
+  reasoning overlaps output. Keep cache writes separate. Never add those breakdowns
+  again or replace a discrepant provider total. An impossible subset
+  (`inconsistent-subset`) or a total that disagrees with input plus output
+  (`provider-total-discrepancy`) makes the measurement partial, even when only
+  an increment reveals the problem. A usage update or turn cannot establish
+  request counts, retries, billed amounts or quota. Observed thread model and effort
+  describe settings at read time. Requested dispatch profiles are separate.
+- Resumes can share an instance. A unique dispatch match can identify a repair round.
+  Shared calls stay together when the split is unknown. A replacement has a separate
+  instance. Unmatched linked work remains unattributed. The cumulative total includes
+  follow-ups once. Use `by_scope` for the original task and separate rounds.
+  Never add worker, role and instance views together or sum successive snapshots.
+
+### Check one real task
+
+During ordinary work, capture a turn with an implementation worker and reviewer.
+Expect a pending final update while the coordinator is active. Reconcile after it ends,
+then repeat reconciliation. With unchanged inputs, the same turn keys and totals should
+remain. Check each worker's provider change against its baseline and sum the selected
+rows once. Verify sync and read back the latest numbered `evidence/codex-usage/`
+document using the [review client](AUDIT_REVIEW.md). For Kordrun with a named Codex key,
+use the audit UUID, returned relative path and revision. Follow `next_after` with
+`--after` on paginated results.
+
+```bat
+node bin\kordrun.mjs audit verification --project kordrun --client codex --id "<audit-uuid>"
+node bin\kordrun.mjs audit document --project kordrun --client codex --id "<audit-uuid>" --path "<path>" --revision "<number>"
+```
+
+Compare the evidence with the saved usage and cutoff. The activity API, request
+table and CSV contain no synthetic Codex requests. An empty request feed says
+nothing about token consumption. Keep snapshots and identity details out of Git.
 
 ## Verify a live installation
 
