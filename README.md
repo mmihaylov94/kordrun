@@ -3,6 +3,9 @@
 Development tooling for audited coding workflows: planning, critique, implementation,
 verification, review, documentation and delivery, with agent and token evidence.
 
+See the [architecture diagrams](docs/ARCHITECTURE.md) for the workflow, audit storage and access rules.
+When a change affects these paths, update the diagrams in the same pull request.
+
 **Status: user-level task/bug/follow-up workflows, configuration loader and its consumers (task startup and resume, verification, delivery context, CI readiness, agent profiles, task overrides, the legacy start-task CLI and validator profiles), machine-local resolution and the Kordrun names with legacy-name compatibility implemented.** The loader API in
 `tools/workflow/config-loader.mjs` loads, validates and resolves `kordrun.config.json` (see
 [CONFIG_LOADER.md](docs/CONFIG_LOADER.md)). The plugin runtime consumes it for task startup and resume: a valid
