@@ -64,6 +64,140 @@ test('setup: migrate, issue credentials for two projects and start the service',
 // ---------------------------------------------------------------------------------------------------------------------
 // Credentials (criterion 6)
 
+test('review management: PostgreSQL enforces project, proof, client, scope and revocation', { skip }, async () => {
+  const project = 'managed-example';
+  const base = '/v1/projects/' + project + '/';
+  const token = 'kordrun-ar1.manager.' + randomBytes(32).toString('base64url');
+  const owner = (body, bearer = token, path = base) => http('POST', path + 'review-access', { token: bearer, body });
+  const list = { action: 'list' };
+  const sync = issue(project, 'upload');
+  const legacy = issue(project, 'legacy', 'audit:read');
+  refused(await owner(list), 403, 'manager-denied');
+  // Exercise the extension directly, including on hosts with no private file storage.
+  const source = readFileSync(join(REPO_ROOT, 'service', 'lib', 'review-access-v1.sql'), 'utf8');
+  const role = '"' + pg.database.app_user.replaceAll('"', '""') + '"';
+  await pg.query('BEGIN');
+  try {
+    await pg.query(source.replaceAll('{{schema}}', pg.schema).replaceAll('{{app_role}}', () => role));
+    const hash = value => sha256Raw(Buffer.from(value));
+    await pg.query('INSERT INTO ' + pg.schema + '.review_managers (project_id, verifier) SELECT id, $2 FROM ' +
+      pg.schema + '.projects WHERE key = $1', [project, hash(hash('review-manager:' + token))]);
+    await pg.query('COMMIT');
+  } catch (e) { await pg.query('ROLLBACK'); throw e; }
+  for (const table of ['managed_review_keys', 'review_managers']) {
+    await assert.rejects(pg.query('SELECT * FROM ' + pg.schema + '.' + table, [], 'app'), { code: '42501' });
+  }
+  for (const table of ['api_credentials', 'api_credential_revocations']) {
+    await assert.rejects(pg.query('INSERT INTO ' + pg.schema + '.' + table + ' DEFAULT VALUES', [], 'app'), { code: '42501' });
+  }
+  const denied = await pg.query('SELECT ' + pg.schema + '.manage_review_v1($1,$2,$3,$4,$5,$6) AS result',
+    [project, hex64(), 'grant', 'codex', hex64().slice(0, 16), hex64()], 'app');
+  assert.equal(denied.rows[0].result.error, 'manager-denied');
+  for (const other of [null, sync.token, legacy.token, 'kordrun-ar1.manager.' + 'x'.repeat(43)]) {
+    refused(await owner(list, other), 403, 'manager-denied');
+  }
+  refused(await owner(list, token, '/v1/projects/proj-a/'), 403, 'manager-denied');
+  refused(await http('GET', base + 'review/doctor', { token }), 401, 'unauthenticated');
+  refused(await http('POST', base + 'batches', { token, body: {} }), 401, 'unauthenticated');
+  const secret = randomBytes(32).toString('base64url');
+  const key_id = hex64().slice(0, 16);
+  const grant = { action: 'grant', client: 'codex', key_id, secret_sha256: sha256Raw(Buffer.from('read:' + secret)) };
+  const revoke = { action: 'revoke', client: 'codex', key_id };
+  for (const invalid of [{ ...grant, scope: 'sync' }, { ...grant, client: '../x' }, { ...grant, secret_sha256: null }, { action: 'issue' }]) {
+    refused(await owner(invalid), 400, 'invalid-request');
+  }
+  const pair = await Promise.all([owner(grant), owner(grant)]);
+  assert.deepEqual(pair.map(response => ok(response).state).sort(), ['existing', 'granted']);
+  const reader = 'kordrun-ar1.' + key_id + '.' + secret;
+  assert.equal(ok(await http('GET', base + 'review/doctor', { token: reader })).scope, 'audit:read');
+  refused(await http('POST', base + 'batches', { token: reader, body: {} }), 403, 'scope-denied');
+  refused(await owner(list, reader), 403, 'manager-denied');
+  assert.deepEqual(ok(await owner(list)).items.map(i => i.key_id), [key_id]);
+  refused(await owner({ ...grant, secret_sha256: hex64() }), 409, 'grant-conflict');
+  refused(await owner({ ...revoke, client: 'claude' }), 409, 'grant-mismatch');
+  refused(await owner({ ...revoke, key_id: legacy.keyId }), 409, 'grant-mismatch');
+  assert.equal(ok(await owner(revoke)).state, 'revoked');
+  refused(await owner(grant), 409, 'key-unavailable');
+  refused(await http('GET', base + 'review/doctor', { token: reader }), 401, 'credential-revoked');
+  assert.deepEqual(ok(await owner(list)).items, []);
+  assert.equal(pg.cli(['credential', 'disable-review', '--project', project]).status, 0);
+  refused(await owner(list), 403, 'manager-denied');
+  ok(await http('GET', base + 'review/doctor', { token: legacy.token }));
+  const logs = JSON.stringify(service.logs());
+  for (const value of [token.split('.')[2], secret, grant.secret_sha256]) assert.ok(!logs.includes(value));
+});
+
+test('review management: a private operator file bootstraps the client CLI without database settings', { skip }, async () => {
+  const project = 'private-example';
+  const client = 'codex';
+  issue(project, 'upload');
+  const dir = join(pg.scratch, 'review-clients');
+  const ownerDir = join(pg.scratch, 'operator');
+  const clientDir = join(dir, 'review', client);
+  for (const path of [ownerDir, clientDir]) {
+    if (process.platform !== 'win32') {
+      mkdirSync(path, { mode: 0o700, recursive: true });
+    } else {
+      // Create with an owner-only ACL from the first instant, including on elevated Windows runners.
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+        "$owner = New-Object System.Security.AccessControl.DirectorySecurity",
+        "$owner.SetOwner($sid)",
+        "$owner.SetAccessRuleProtection($true, $false)",
+        "$owner.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))",
+        "[IO.Directory]::CreateDirectory($env:KEY_TEST_DIR, $owner) | Out-Null",
+      ].join('\n');
+      const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+        { env: { ...process.env, KEY_TEST_DIR: path }, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+    }
+  }
+  const owner = join(ownerDir, 'manager.json');
+  const key = join(clientDir, project + '.json');
+  const enable = (url, out) => pg.cli(['credential', 'enable-review', '--project', project, '--service-url', url, '--out', out]);
+  assert.equal(json(enable('http://example.invalid/', owner).stdout).error, 'usage');
+  assert.equal(existsSync(owner), false);
+  const created = enable(service.url, owner);
+  assert.equal(created.status, 0, created.stdout + created.stderr);
+  const manager = json(readFileSync(owner, 'utf8')).credential;
+  assert.ok(!(created.stdout + created.stderr).includes(manager));
+  assert.equal(json(enable(service.url, owner).stdout).error, 'out-exists');
+  assert.equal(json(enable(service.url, owner + '.new').stdout).error, 'manager-exists');
+  assert.equal(existsSync(owner + '.new'), false);
+  const settings = join(dir, 'audit-central.json');
+  const configure = url => writeFileSync(settings, JSON.stringify({ schema_version: 1, service_url: url, credential_dir: dir }));
+  const cli = (action, extra = [], status = 0) => {
+    const run = spawnSync(process.execPath, [join(REPO_ROOT, 'bin', 'kordrun.mjs'), 'audit', 'access', action,
+      '--project', project, '--manager-file', owner, ...(action === 'list' ? [] : ['--client', client]), ...extra],
+    { cwd: dir, env: pg.childEnv({ KORDRUN_AUDIT_CENTRAL_FILE: settings }), encoding: 'utf8', timeout: 60000 });
+    assert.ok(!(run.stdout + run.stderr).includes(manager));
+    if (existsSync(key)) assert.ok(!(run.stdout + run.stderr).includes(json(readFileSync(key, 'utf8')).credential));
+    assert.equal(run.status, status, run.stdout + run.stderr);
+    return json(run.stdout);
+  };
+  configure(service.url + '/untrusted');
+  assert.equal(cli('grant', [], 1).error, 'manager-mismatch');
+  assert.equal(existsSync(key), false);
+  configure(service.url);
+  assert.equal(cli('grant', ['--scope', 'sync'], 2).error, 'usage');
+  assert.deepEqual(cli('list').items, []);
+  const granted = cli('grant');
+  assert.equal(granted.state, 'granted');
+  const local = readFileSync(key, 'utf8');
+  assert.ok(!local.includes(manager));
+  const reader = json(local).credential;
+  assert.equal(cli('grant').state, 'existing');
+  assert.equal(readFileSync(key, 'utf8'), local);
+  assert.deepEqual(cli('list').items, [{ client, key_id: granted.key_id }]);
+  assert.equal(cli('revoke', ['--key-id', granted.key_id]).state, 'revoked');
+  assert.equal(cli('grant', [], 1).error, 'key-unavailable');
+  refused(await http('GET', '/v1/projects/' + project + '/review/doctor', { token: reader }), 401, 'credential-revoked');
+  assert.equal(pg.cli(['credential', 'disable-review', '--project', project]).status, 0);
+  assert.equal(cli('list', [], 1).error, 'manager-denied');
+  assert.equal(readFileSync(key, 'utf8'), local);
+});
+
 test('review credentials cannot upload, export, change projects or survive revocation', { skip }, async () => {
   const key = issue('proj-a', 'reader', 'audit:read');
   const { token } = key;

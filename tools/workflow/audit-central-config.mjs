@@ -1,7 +1,8 @@
 // Central audit settings (`audit-central.json`): sync store, credentials, service URL and the private service's database
 // and listener settings. Dependency-free and not a collector app file: it reads machine-local.mjs and config-json.mjs
 // helpers only and never changes them. Diagnostics and thrown messages name keys, sources and labels, never values.
-import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { decodeUtf8, parseJson } from './config-json.mjs';
@@ -268,6 +269,78 @@ export function readSecretFile(path, { platform = process.platform, label = 'the
   else if (text.endsWith('\n')) text = text.slice(0, -1);
   if (text === '') throw secretError(label, 'is empty');
   return text;
+}
+
+// Explicit access administration only. Require a pre-protected local directory and
+// check any existing file as well. Never repair permissions on a caller's behalf.
+export function privateKeyPath(path, { create = false } = {}) {
+  const windows = process.platform === 'win32';
+  const api = windows ? win32 : posix;
+  try {
+    if (!nativeAbsolute(process.platform, path) || insideGitRepository(path) ||
+        (windows && (!/^[a-z]:\\/i.test(path) || path.slice(2).includes(':')))) return false;
+    const directory = api.dirname(path);
+    const actual = realpathSync.native(directory);
+    if (windows ? actual.toLowerCase() !== api.resolve(directory).toLowerCase() : actual !== api.resolve(directory)) return false;
+    for (const entry of create ? [directory] : [directory, path]) {
+      const stat = lstatSync(entry);
+      if (entry === directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) return false;
+      if (!windows && (stat.uid !== process.getuid() || (stat.mode & 0o077))) return false;
+    }
+    if (!windows) return true;
+    return windowsKeyFile(path, create ? 'directory' : 'verify');
+  } catch { return false; }
+}
+
+// The parent has already passed privateKeyPath. Set an explicit owner at creation
+// on Windows, where an elevated process can otherwise default to a group owner.
+export function createPrivateKeyFile(path, contents) {
+  if (process.platform !== 'win32') {
+    writeFileSync(path, contents, { flag: 'wx', mode: 0o600, flush: true });
+    return;
+  }
+  if (!windowsKeyFile(path, 'create', contents)) throw new Error('Cannot create private key file.');
+}
+
+function windowsKeyFile(path, action, input) {
+  // Use native .NET ACLs without provider/module discovery. No values are
+  // interpolated into the script. File content travels only over a private pipe.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+    '$path = $env:KEY_PATH',
+    '$dir = [IO.Path]::GetDirectoryName($path)',
+    '$paths = @($dir)',
+    "if ($env:KEY_ACTION -eq 'verify') { $paths += $path }",
+    'foreach ($p in $paths) {',
+    '  $acl = if ($p -eq $dir) { [IO.Directory]::GetAccessControl($p) } else { [IO.File]::GetAccessControl($p) }',
+    '  if ($acl.GetOwner($sid.GetType()).Value -ne $sid.Value) { exit 1 }',
+    '  $private = $false',
+    '  foreach ($ace in $acl.GetAccessRules($true, $true, $sid.GetType())) {',
+    "    if ($ace.AccessControlType -ne 'Allow') { continue }",
+    '    if ($ace.IdentityReference.Value -ne $sid.Value) { exit 1 }',
+    '    if ($p -eq $path -or ($ace.InheritanceFlags -band 1)) { $private = $true }',
+    '  }',
+    '  if (!$private) { exit 1 }',
+    '}',
+    "if ($env:KEY_ACTION -eq 'create') {",
+    '  $file = [System.Security.AccessControl.FileSecurity]::new()',
+    '  $file.SetOwner($sid)',
+    '  $file.SetAccessRuleProtection($true, $false)',
+    "  $file.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))",
+    '  $stream = [IO.FileStream]::new($path, [IO.FileMode]::CreateNew, [System.Security.AccessControl.FileSystemRights]::Write,',
+    '    [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough, $file)',
+    '  try { [Console]::OpenStandardInput().CopyTo($stream); $stream.Flush($true) } finally { $stream.Dispose() }',
+    '}',
+    'exit 0',
+  ].join('\n');
+  const { SystemRoot, SystemDrive, USERPROFILE, LOCALAPPDATA, APPDATA, TEMP, TMP } = process.env;
+  const result = spawnSync(win32.join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { SystemRoot, SystemDrive, USERPROFILE, LOCALAPPDATA, APPDATA, TEMP, TMP, KEY_PATH: path, KEY_ACTION: action },
+      input, timeout: 30000, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
+    });
+  return result.status === 0;
 }
 
 /** True when the central settings file exists at its resolved location (no validation; for status gating). */

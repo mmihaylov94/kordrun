@@ -97,7 +97,9 @@ flowchart TD
     uploader["Local sync client"] -->|Project sync key| ingest["Upload and verify"]
     cli["Audit CLI"] -->|Review key| read["Read project evidence"]
     mcp["Local MCP over stdio"] -->|Review key| read
+    owner["Owner CLI"] -->|Project management key| manage["Manage review grants"]
     subgraph service["Audit API"]
+        manage --> app
         ingest --> app["Application role"]
         read --> app
     end
@@ -112,9 +114,12 @@ flowchart TD
   A missing review key never falls back to the sync key. The
   [review tools](AUDIT_REVIEW.md) return scoped records and redacted document text.
   Full-text and literal search are available through the CLI only.
+- **Review management** is optional. The [owner command](AUDIT_REVIEW.md#manage-review-access-from-windows)
+  presents a separate project key to the API. A restricted database function checks
+  that key and manages only the project's delegated read grants. MCP cannot call it.
 - **Administration** uses the separately installed [service package](AUDIT_BACKEND.md)
-  to run migrations and manage project credentials. Workflow and review clients
-  use the API and need no PostgreSQL password.
+  for migrations, project setup, management key activation and recovery. The API
+  runs with the application role. Clients need no PostgreSQL password.
 
 PostgreSQL preserves evidence as append-only records and revisions. The service builds
 a [search index](AUDIT_BACKEND.md#search-index) from redacted material. Indexing can
