@@ -39,5 +39,10 @@ the working Dayflow collector. Follow the installed protocol and preserve projec
 reports and their hashed outcome records (plugin/docs/OUTCOMES.md). Do not rewrite older reports
 or claim that the committed snapshot contains its own future CI results.
 
+Use relevant Node tests and `npm run check` for full tooling changes. The [full check](docs/CI.md#test-order)
+runs structural tests first by default. Report any unrun files after a failure and run the complete
+check on repaired content. For focused inventory and contract checks use
+`node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
+
 The source repository is public. npm publication remains disabled by `private: true`; local
 packaging does not authorize publishing a package or release. Follow AGENTS.md for delivery gates. Kordrun's own delivery waits for both required checks with `ci wait --timeout-minutes 45`; the Windows check aggregates four test shards ([CI.md](docs/CI.md)).

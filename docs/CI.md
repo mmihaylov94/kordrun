@@ -9,6 +9,29 @@ archive/install tests. No Android build, Claude request, registry publishing, re
 or live collector installation runs. The required contexts are `Workflow tooling checks (Linux)`
 and `Workflow tooling checks (Windows)`.
 
+## Test order
+
+`npm run check` validates the definitions and Windows shard assignment, then calls
+`node scripts/test-shards.mjs run-ordered` on the same explicit file list as `npm test`.
+A file opts into the first group with exactly `// @structural` on its first line.
+Reserve this marker for quick, deterministic checks. The audit invariants compare the built
+plugin with the installer tests' independent inventory and check collector identity and task
+paths. The configuration contract tests check the public interface and schema.
+
+Run these checks alone with `node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
+Keep other focused checks selected by impact and behavior.
+
+The full check starts the remaining files only after the first group succeeds. Each group
+has its own Node summary, and each listed file runs once on success. A failed first group
+fails the command and lists the files left unrun. Report that gap. After repairs or an
+interruption, a new check starts from the beginning. No group result is cached.
+
+With nonempty `NODE_OPTIONS`, the runner uses a single invocation from the outset so a
+second process cannot overwrite a reporter destination. `npm test` still runs the entire
+list together. Run the full check outside a Node test worker. The ordered runner rejects
+`NODE_TEST_CONTEXT` because Node can skip a nested test run and exit successfully.
+Windows CI still uses four shards and checks their combined coverage.
+
 ## Job layout
 
 - `Workflow tooling checks (Linux)` runs `npm run check` in one job. That covers validation, the

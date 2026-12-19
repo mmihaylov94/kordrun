@@ -1,3 +1,4 @@
+// @structural
 // Structural invariants of the central audit backend (plan revision 005 sections 5.1, 5.5, 6 and 7.2): the collector app files and
 // their identity are unchanged, no task-file access bypasses the task-file abstraction, the plugin skills and docs carry the
 // opted-in blocks, and `pg` is imported only by the private service package (and loaded only by the test harness).
@@ -11,6 +12,7 @@ import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COLLECTOR_APP_FILES, collectorVersion } from '../tools/workflow/collector.mjs';
 import { buildPlugin } from '../scripts/plugin-package.mjs';
+import { assertPluginInventory } from './plugin-inventory.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = rel => readFileSync(join(root, rel), 'utf8');
@@ -212,7 +214,7 @@ test('no root module imports the service package statically', () => {
   }
 });
 
-test('the plugin artifact carries the four runtime modules and the v3 schema, imports no pg and holds no service package', () => {
+test('the plugin artifact matches the closed inventory, imports no pg and holds no service package', () => {
   const temp = mkdtempSync(join(tmpdir(), 'kordrun-invariants-plugin-'));
   try {
     const built = buildPlugin({ output: join(temp, 'artifact') });
@@ -220,6 +222,7 @@ test('the plugin artifact carries the four runtime modules and the v3 schema, im
     for (const name of ['task-files.mjs', 'audit-central-config.mjs', 'audit-hash.mjs', 'audit-sync.mjs', 'owner-lock.mjs']) assert.ok(existsSync(join(dest, 'tools', 'workflow', name)), name);
     assert.ok(existsSync(join(dest, 'docs', 'workflow-config', 'project-config.v3.schema.json')), 'the v3 schema ships in the artifact');
     const all = walk(dest, () => true).map(path => relative(dest, path).split(sep).join('/'));
+    assertPluginInventory(all);
     assert.deepEqual(all.filter(name => /(^|\/)(?:service|node_modules)(\/|$)/.test(name)), []);
     for (const name of all.filter(item => /\.(?:mjs|js|cjs)$/.test(item))) {
       assert.ok(!PG_IMPORTS.some(pattern => pattern.test(readFileSync(join(dest, name), 'utf8'))), name + ' imports pg');

@@ -30,9 +30,14 @@ Kordrun workflows or apply their Android-specific instructions to this repositor
 definitions live in plugin/ and load through explicit provider setup. Do not copy or
 rewrite historical Dayflow task audits. Preserve extraction provenance and append decision evidence.
 
-Use relevant Node tests and `npm run check` for full tooling changes. `npm run pack:local` builds
-an unpublished archive. Package tests must use isolated temporary directories and no real services,
-Claude sessions, user credentials or external registry access. Changes to package contents must
+Use relevant Node tests and `npm run check` for full tooling changes. The [full check](docs/CI.md#test-order)
+runs structural tests first by default. Report any unrun files after a failure and run the complete
+check on repaired content. For focused inventory and contract checks use
+`node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
+
+`npm run pack:local` builds an unpublished archive. Package tests must use isolated temporary
+directories and no real services, Claude sessions, user credentials or external registry access.
+Changes to package contents must
 preserve the explicit inclusion list and exclude task audits, telemetry, secrets and local state.
 
 Keep prompts, actual answers, decisions and verification in the configured central audit store. The repository config leaves task summaries disabled. Do not fabricate agent calls,

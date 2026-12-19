@@ -11,6 +11,7 @@ import { join, resolve, relative, sep, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { buildPlugin, verifyPlugin, installPlugin, canonicalDigest } from '../scripts/plugin-package.mjs';
+import { PLUGIN_FILES, RUNTIME_FILES, ASSET_FILES, codePoint, EXPECTED_FILES, RECORD, FILE_COUNT, assertPluginInventory } from './plugin-inventory.mjs';
 import { readEvents } from '../tools/workflow/agent-audit.mjs';
 
 const source = resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -19,22 +20,6 @@ delete process.env.CLAUDE_CONFIG_DIR;
 for (const name of Object.keys(process.env)) if (/^(?:KORDRUN|DAYFLOW)_/i.test(name)) delete process.env[name];
 
 // ---------------------------------------------------------------------------------------------------------
-// Expected contents (AC-01): a closed list, deliberately not derived from the code under test.
-
-const PLUGIN_FILES = ['.claude-plugin/plugin.json', 'README.md',
-  ...['bug-investigator', 'code-reviewer', 'docs-updater', 'implementer', 'plan-critic', 'planner', 'test-writer'].map(name => `agents/${name}.md`),
-  ...['AUDIT', 'CODEX', 'FOLLOW_UP', 'OUTCOMES', 'WORKFLOW'].map(name => `docs/${name}.md`), 'hooks/hooks.json',
-  ...['bug', 'ci', 'commit', 'follow-up', 'task', 'test'].map(name => `skills/${name}/SKILL.md`)];
-const RUNTIME_FILES = ['start-task', 'task-record', 'fingerprint', 'agent-audit', 'audit-report', 'audit-store', 'plugin-runtime', 'config-loader', 'config-schema',
-  'config-json', 'project-context', 'command-render', 'verification', 'delivery', 'ci-readiness', 'dispatch-profile', 'machine-local', 'ci-inventory',
-  'verification-route', 'device-scope', 'progress', 'process-runner', 'verify-run', 'ci-wait', 'frontmatter', 'routing', 'audit-central-config', 'audit-hash', 'audit-sync', 'task-files',
-  'verify-coordination', 'output-diagnostics', 'owner-lock', 'codex-source', 'codex-usage'].map(name => `tools/workflow/${name}.mjs`);
-const ASSET_FILES = ['tools/workflow/config-defaults.v1.json', 'docs/workflow-config/project-config.v1.schema.json', 'docs/workflow-config/project-config.v2.schema.json', 'docs/workflow-config/project-config.v3.schema.json'];
-const codePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const EXPECTED_FILES = [...PLUGIN_FILES, ...RUNTIME_FILES, ...ASSET_FILES, 'package.json'].sort(codePoint);
-const RECORD = 'kordrun-install.json';
-// file_count counts every file of the artifact folder: the files map plus the install record.
-const FILE_COUNT = EXPECTED_FILES.length + 1;
 const REASONS = ['usage', 'config-home-relative', 'unlisted-source', 'not-managed', 'metadata-invalid', 'missing-files', 'unowned-files', 'content-changed',
   'identity-mismatch', 'different-version', 'link-target', 'artifact-invalid', 'install-collision'];
 
@@ -278,9 +263,8 @@ test('AC-01 artifact holds exactly the closed file set with canonical metadata a
   const art = sharedArtifact(), dir = art.destination;
   // Plan 005 added three runtime modules (verification-route, device-scope, progress) and the version 2 schema asset: 41 + 4; the lightweight-default task added three more (process-runner, verify-run, ci-wait): 48; the project skills and agents task added two (frontmatter, routing): 50; the central audit task added four modules (audit-central-config, audit-hash, audit-sync, task-files) and the version 3 schema asset: 55; the verification coordination task (issue #22) added one module (verify-coordination): 56; its repair round 4 added the verify run output digest (output-diagnostics): 57; the sync resilience task (bug 2026-12-16) added one module (owner-lock): 58.
   // The Codex adapter added docs/CODEX.md, followed by two opt-in usage modules.
-  assert.equal(EXPECTED_FILES.length, 61, 'the closed list has 6 skills, 7 agents, hooks, 5 docs, README, manifest, 35 modules, 4 assets and package.json');
   assert.deepEqual(fileNames(join(source, 'plugin')).sort(codePoint), PLUGIN_FILES.slice().sort(codePoint), 'the source plugin/ tree matches the closed list');
-  assert.deepEqual(fileNames(dir).sort(codePoint), [...EXPECTED_FILES, RECORD].sort(codePoint));
+  assertPluginInventory(fileNames(dir));
   assert.equal(listTree(dir).some(entry => entry.kind === 'link'), false);
   const meta = readJson(dir, RECORD);
   assert.deepEqual(Object.keys(meta).sort(), ['files', 'owner', 'schema_version', 'source_hash', 'version']);

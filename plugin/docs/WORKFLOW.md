@@ -442,9 +442,12 @@ Coordination (issue #22; fixture-tested only; no live Dayflow or Claude acceptan
 - Focused set by impact as well as behavior: for each changed or added file, search the test tree for
   references by path or basename and include the referencing tests that check structure (invariants;
   identity, hash or version pins; closed file, import or package lists; packaging and inclusion rules;
-  compatibility). For an added file, also include the tests that enumerate its directory or package. Writers
-  report these impact hits with their results, reviewers check that the focused set covers them, and the
-  coordinator confirms the set before authorizing broad verification. This adds no full-suite run.
+  compatibility). For an added file, also include the tests that enumerate its directory or package.
+  Each writer searches and reports impact hits. When writers identify the same check on the same stable
+  inputs, the coordinator assigns one runner. Cite the result in each affected handoff or mark the check
+  outstanding with its owner. Before authorizing broad verification, the coordinator confirms coverage
+  and resolves outstanding focused checks. Reviewers independently check the selection and results.
+  Focused results never satisfy the full verification gate.
 - Request key: a hash of the decisions (reason and rationale text ignored), fingerprint, configuration, shell
   label, platform, prior, context, annotations and command argv (so `--arg` changes it). `--timeout-minutes` is
   excluded, so a joiner inherits the owner's outcome. `already-verified` compares keys.
@@ -564,6 +567,12 @@ ones. Keep critic and reviewer independent. If an API cannot resume or paralleli
 fallback; a profile that cannot be honored blocks the role. Preserve the gates. Three active agents maximum, two implementers maximum.
 Every handoff identifies task/plan, changed facts/files, ownership, acceptance, evidence, blockers
 and join condition. Do not resend unchanged background or reload unrelated specifications.
+For a same-worker resume, identify the prior assignment and result, state what changed since then
+and link the complete evidence. Name the current scope, open findings and checks still due.
+On recovery or if worker identity, scope, findings, content (including Git entry types and modes),
+configuration, tools, platform or permissions change or are uncertain, reassess the affected work
+from current evidence. Supply a self-contained brief when context is missing. Keep the full review
+scope and access to source material. Only the normal verification rules can authorize reuse.
 
 ## Routes: lightweight by default, full on request or escalation
 
