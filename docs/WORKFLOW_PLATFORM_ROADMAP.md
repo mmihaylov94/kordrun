@@ -242,6 +242,12 @@ The owner agreed to build the central store and offline synchronization before t
 
     *Status (2026-12-17).* Project-scoped full-text and literal search is delivered in the repository ([AUDIT_BACKEND.md](AUDIT_BACKEND.md#search-index), [AUDIT_REVIEW.md](AUDIT_REVIEW.md#search-the-audit)): migration 0003, an in-service indexer and the `search-index` operator commands, `review/search` and the CLI-only `kordrun audit search`. The MCP tool list is unchanged. It is fixture-tested and real-PostgreSQL-tested locally; it is **not deployed**, and there is no live Dayflow or Claude acceptance. Benchmark results are reported in the task audit and the pull request, not here. Hosted CI results are in the pull request. The centralized reports and comparisons, the readable task timeline and the dashboard remain planned.
 
+    *Monitoring v1 (2026-12-19).* [The Windows viewer](AUDIT_REVIEW.md#monitor-a-workflow-from-windows)
+    adds a newest-first list, per-task timeline, evidence links and downloadable JSON report over
+    the existing review API. It separates server receipts from local upload observations, recorded
+    intervals from elapsed time and scoped Codex observations from Claude request totals. Cross-task
+    comparisons and Claude attribution by role and model remain open.
+
 15. **Deploy and operate the central service.**
 
     Choose its hosting location, configure authentication and encrypted connections, and establish backups, restore testing, retention, health monitoring and upgrade procedures. Keep database secrets outside project repositories. Backups and restore tests must cover the complete documents and evidence as well as structured records. Define retention explicitly; do not silently discard source history or evidence when trimming caches or generated reports. Package deployment so rebuilding the service is documented and repeatable.
@@ -346,7 +352,7 @@ start-time conversion; and the WSL-side sync timer and the Task Scheduler operat
 ## Next week implementation pipeline
 
 - **Vector search.** Add semantic retrieval over the existing PostgreSQL document revisions. Preserve exact and structured search, provenance, immutable source evidence and project-scoped access. Keep indexing and embeddings retryable and outside the ingest transaction.
-- **Monitoring dashboard.** Start with a read-only project and task overview. Show live ingestion and last sync, pending or failed uploads, workflow durations, observed token use, model and effort, and links to outcomes and evidence. Show unknown or incomplete coverage explicitly and respect existing project boundaries. Add exact and structured filters first, with semantic search alongside them as indexing becomes available.
+- **Monitoring follow-up (step 14).** Extend the project-scoped activity response with Claude aggregates by role, model and effort, including unattributed requests. Keep unknown coverage visible in the report.
 - **Cross-machine task resume (step 13).** Resume a synced task in a fresh Claude session on Windows or WSL without access to the original environment's sync store. Rebuild the task state from PostgreSQL, verify the project and document hashes, and continue from the last recorded stage under the same audit ID. Report which synced checkpoint is available and block conflicting writes. Verify Windows-to-WSL and WSL-to-Windows handoffs without duplicating audit records.
 
 ## Current implementation references

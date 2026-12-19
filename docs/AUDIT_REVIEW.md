@@ -5,6 +5,8 @@ The review process needs Node.js 22+, a private route to the audit service and o
 It needs no repository, sync store, database login, Claude session or GitHub token. The agent obtains the
 current PR head separately from GitHub. No background process starts during installation.
 
+For a task list and timeline, [monitor a workflow from Windows](#monitor-a-workflow-from-windows).
+
 ## Upgrade the private service
 
 The following commands are operator actions. Make a verified backup and stop the old service before migration.
@@ -71,6 +73,76 @@ On WSL use a native CA path such as `/etc/kordrun/audit-ca.pem`. Omit `ca_file` 
 Use the server name from the certificate. HTTP is accepted only on loopback. A Windows, WSL, container or
 cloud localhost may refer to a different machine or network namespace. Select a reachable private HTTPS
 endpoint for another host. Keep database and service ports off the public internet.
+
+## Monitor a workflow from Windows
+
+Use the [packaged CLI](USER_WORKFLOWS.md#packaged-command-line) containing Monitoring v1
+and an existing named `audit:read` key for each project. No `kordrun init`, service upgrade,
+database login or additional grant is needed. From a Kordrun source checkout you can substitute
+`node bin\kordrun.mjs` for `kordrun` to try the same commands without changing your installation.
+
+Run **one line** in Windows Command Prompt. These examples select the `codex` review client.
+Use `--client claude` if that is where the project's review key is stored. The client name
+selects credentials independently of the workflow provider.
+
+```bat
+kordrun audit monitor --project kordrun --client codex --repo mmihaylov94/kordrun
+kordrun audit monitor --project dayflow --client codex --repo mmihaylov94/dayflow
+```
+
+Open the printed `http://127.0.0.1:<port>/` URL on the same machine. To view both projects,
+use separate windows and URLs. **Press Ctrl+C in each Command Prompt to stop its viewer.**
+Closing a tab leaves the process running.
+
+Use a trusted machine. The process keeps the key, serves its own assets, checks the host and
+browser origin and accepts only read requests. Other programs on that machine may reach the
+loopback port. Do not forward it. Evidence opens as untrusted text. **Download JSON** saves the
+selected report without evidence bodies or raw usage snapshots. Keep the download private,
+as it still identifies the project, tasks, revisions and observed usage.
+
+### Read the dashboard
+
+- **Tasks** lists up to eight tasks per page, newest first. The review API requires a selector,
+  so `--repo` must match the registered repository. Check this value if the list is unexpectedly
+  empty. Apply an exact task ID or slug and a recorded PR number to narrow the server query.
+  The state filter applies to the current page. Uploads can shift page boundaries.
+- **Refresh** keeps the selected task. Auto refresh defaults to off. Choose 30 seconds or
+  one minute. It pauses while the tab is hidden or the evidence dialog is open.
+- **Latest activity** is the last observed record. The stage comes from a checkpoint.
+  **Server receipt** is the latest batch the service received. All times are UTC.
+  New activity can reopen a previously delivered task. An open task with no new record for
+  15 minutes may be stale. Neither a checkpoint nor a recent receipt proves a worker is alive.
+- **Uploads · this machine** appears automatically when the existing sync store matches the
+  project, repository, task path and audit UUID. Check the observation and last attempt times.
+  Pending journal revisions and outbox batches may overlap. Blocked files include unsafe paths
+  and files over 2 MiB. Unjournaled changes, pending request telemetry and other machines'
+  queues are unknown. Missing or unreadable observations stay unknown. The viewer never runs sync.
+- **Timeline** shows recorded events and available decision and verification documents.
+  Select **Failures only** or open an evidence revision to inspect redacted text. Server receipt
+  times on documents can differ from event times. Check the linked PR against the recorded
+  source SHA before drawing conclusions about delivery. The viewer does not query GitHub.
+- **Record span** measures elapsed time between the first and last observed records.
+  Summed dispatch-to-result intervals include waits and can overlap. Executed checks count
+  commands in the latest revision of each numbered schema 3 verification file. Reused checks
+  add no execution time. Repair counts come from explicit repair records.
+
+### Coverage and limits
+
+The report uses the newest valid [scoped Codex snapshot](PROVIDERS.md#measure-codex-usage)
+it can verify. A reconciled snapshot replaces the previous subtotal on refresh. Check the cutoff
+and gaps before interpreting the coordinator's share of known tokens. Cached input and reasoning
+are included in input and output respectively. Requested dispatch settings are separate from
+observed thread settings. Claude totals come from request counters. An empty feed says nothing
+about Codex usage. The smallest follow-up for Claude attribution is a project-scoped breakdown
+by role, model and effort in `activity`, including unattributed requests.
+
+The review API omits the task root. Local matching and Codex snapshot identity assume
+`docs/tasks` for these projects. A future response could supply the recorded root.
+The viewer limits concurrent review requests to four, reads up to 1,200 records and 1,200
+document revisions per report, and allows 200 text chunks for usage and verification together.
+It rechecks access and reuses parsed revisions on refresh. Limits, missing sequences, redaction
+or a changing audit can leave gaps. Refresh and use the [review CLI](#verify-the-cli) to inspect
+individual revisions if necessary.
 
 ## Manage review access from Windows
 

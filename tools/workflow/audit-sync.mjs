@@ -816,7 +816,12 @@ export function httpJson(settings, method, path, token, payload, { connectMs, de
     });
     const connect = setTimeout(() => { req.destroy(); finish(Object.assign(new Error('connect timeout'), { code: 'connect-timeout' })); }, Math.min(connectMs, remaining));
     const total = setTimeout(() => { req.destroy(); finish(Object.assign(new Error('timeout'), { code: 'timeout' })); }, remaining);
-    req.on('socket', socket => { socket.on(secure ? 'secureConnect' : 'connect', () => clearTimeout(connect)); });
+    req.once('socket', socket => {
+      // The viewer makes many reads on keep-alive sockets. A reused socket
+      // won't emit another connect event, so never attach a listener to it.
+      if (req.reusedSocket || (!socket.connecting && !socket.secureConnecting)) clearTimeout(connect);
+      else socket.once(secure ? 'secureConnect' : 'connect', () => clearTimeout(connect));
+    });
     // `cause` keeps the transport code (for example ECONNREFUSED) for the result category; `code` stays as before.
     req.on('error', error => finish(Object.assign(new Error('network'), { code: /CERT|SSL|TLS/i.test(String(error?.code)) ? 'tls-failed' : 'network',
       cause: typeof error?.code === 'string' ? error.code : null })));
