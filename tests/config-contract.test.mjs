@@ -1,3 +1,4 @@
+// @structural
 // Contract, drift and static guards for the configuration loader (plan revision 3: AC-1 static scan, AC-4 keyword
 // allowlist, AC-8 drift, AC-16/AC-17/AC-18 package facts, AC-20 Q1 pins, AC-21 H-04 field-set guard).
 //
@@ -24,6 +25,7 @@ import * as loaderModule from '../tools/workflow/config-loader.mjs';
 import * as jsonModule from '../tools/workflow/config-json.mjs';
 import * as schemaModule from '../tools/workflow/config-schema.mjs';
 import { buildPlugin, verifyPlugin } from '../scripts/plugin-package.mjs';
+import { assignmentProblems, packageTestFiles } from '../scripts/test-shards.mjs';
 
 const read = rel => readFileSync(join(REPO, rel), 'utf8');
 const lf = text => text.replace(/\r\n/g, '\n');
@@ -441,10 +443,12 @@ test('AC-16 / AC-18 package.json ships the defaults, runs the new tests and stay
   for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly', 'prepack', 'postpack']) assert.equal(pkg.scripts[hook], undefined, hook);
   assert.ok(pkg.files.includes('tools/workflow/config-defaults.v1.json'));
   assert.ok(pkg.files.includes('tools/workflow/*.mjs') && pkg.files.includes('docs/workflow-config/'));
-  const tests = pkg.scripts.test.split(/\s+/);
-  for (const file of ['tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs', 'tests/config-runtime.test.mjs', 'tests/package.test.mjs', 'tests/plugin.test.mjs']) assert.ok(tests.includes(file), file);
-  assert.match(pkg.scripts.check, /npm run validate/);
-  assert.match(pkg.scripts.check, /npm test/);
+  const tests = packageTestFiles(REPO);
+  for (const file of ['tests/config-json.test.mjs', 'tests/config-loader.test.mjs', 'tests/config-contract.test.mjs', 'tests/config-runtime.test.mjs',
+    'tests/package.test.mjs', 'tests/plugin.test.mjs', 'tests/check-order.test.mjs', 'tests/audit-invariants.test.mjs']) assert.ok(tests.includes(file), file);
+  assert.equal(pkg.scripts.check, 'npm run validate && npm run test:shards && node scripts/test-shards.mjs run-ordered');
+  assert.equal(pkg.scripts['test:shards'], 'node scripts/test-shards.mjs check');
+  assert.deepEqual(assignmentProblems(REPO), []);
   assert.ok(existsSync(join(REPO, 'tools/workflow/config-defaults.v1.json')));
 });
 

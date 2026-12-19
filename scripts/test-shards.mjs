@@ -4,10 +4,12 @@
 // The hosted Windows job ran every test file in one `npm run check` (about 18 minutes; Linux about 5). The Windows
 // tests now run as parallel shard jobs with this fixed, balanced assignment, and a final job named
 // "Workflow tooling checks (Windows)" passes only when every shard succeeded and their result files cover package.json's
-// test list exactly once. `npm test` and `npm run check` still run every file locally.
+// test list exactly once. Locally, `npm test` runs the whole list together. `npm run check` runs structural
+// files first and starts the rest only if they pass.
 //
 // Commands (exit 0 on success, 1 on a failed check or failed tests, 2 on invalid usage):
 //   node scripts/test-shards.mjs check                          package.json's list and the assignment agree exactly
+//   npm run check                                              validate and run the complete list via run-ordered
 //   node scripts/test-shards.mjs list <shard>                   the files of one shard, one per line
 //   npm run test:shard -- <shard> --result <file>               validate (when assigned) and run the shard's files with
 //                                                               node --test, then write the shard result file (npm is
@@ -47,6 +49,7 @@ export const SHARDS = Object.freeze([
     ['tests/audit-sync.test.mjs', 476, 'estimated'], ['tests/audit-config.test.mjs', 5, 'estimated'],
     ['tests/audit-invariants.test.mjs', 20, 'estimated'], ['tests/audit-service-unit.test.mjs', 5, 'estimated'], ['tests/audit-review.test.mjs', 3, 'estimated'],
     ['tests/audit-search-unit.test.mjs', 10, 'estimated'], ['tests/repair-rounds.test.mjs', 30, 'estimated'], ['tests/review-coverage.test.mjs', 20, 'estimated'],
+    ['tests/check-order.test.mjs', 5, 'estimated'],
   ] },
   { id: 2, validate: false, packaging: false, files: [
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],
@@ -101,8 +104,8 @@ export function packageTestFiles(root = ROOT) {
 }
 
 /** Problems between package.json's list and the shard assignment (empty when they agree exactly). */
-export function assignmentProblems(root = ROOT) {
-  const listed = packageTestFiles(root), problems = [];
+export function assignmentProblems(root = ROOT, listed = packageTestFiles(root)) {
+  const problems = [];
   const counts = new Map();
   for (const shard of SHARDS) for (const file of shardFiles(shard)) counts.set(file, (counts.get(file) ?? 0) + 1);
   const seen = new Set();
@@ -121,6 +124,38 @@ export function assignmentProblems(root = ROOT) {
   if (SHARDS.filter(shard => shard.packaging).length !== 1) problems.push('exactly one shard must run the packaging steps');
   SHARDS.forEach((shard, index) => { if (shard.id !== index + 1) problems.push('shard IDs must be 1..' + SHARDS.length + ' in order'); });
   return problems;
+}
+
+/** Run one validated package list. A marker changes ordering only, never membership. */
+export function runOrdered(files, root = ROOT, env = process.env) {
+  if (!files.length || new Set(files).size !== files.length) throw fail('Expected a nonempty list of distinct test files.');
+  // Node can report success without starting any files when invoked from another test worker.
+  if (env.NODE_TEST_CONTEXT !== undefined) throw fail('Cannot run the full check inside a Node test worker.');
+  const run = group => {
+    const child = spawnSync(process.execPath, ['--test', ...group], { cwd: root, env, stdio: 'inherit' });
+    if (child.error) console.error(child.error.message);
+    if (child.signal) console.error('Test runner terminated by ' + child.signal);
+    return child.error || child.signal ? 1 : (child.status ?? 1);
+  };
+  // Two processes could overwrite one reporter destination or change the semantics of other inherited options.
+  if (env.NODE_OPTIONS) {
+    console.log('NODE_OPTIONS set. Running all test files together.');
+    return run(files);
+  }
+  const structural = [], remaining = [];
+  for (const file of files) {
+    const marked = /^\/\/ @structural(?:\r?\n|$)/.test(readFileSync(join(root, file), 'utf8'));
+    (marked ? structural : remaining).push(file);
+  }
+  if (structural.length) {
+    console.log('Structural tests: ' + structural.join(', '));
+    const status = run(structural);
+    if (status !== 0) {
+      if (remaining.length) console.error('Structural tests failed. Not run (' + remaining.length + ' files): ' + remaining.join(', '));
+      return status;
+    }
+  }
+  return remaining.length ? run(remaining) : 0;
 }
 
 /** Expected shard sums and lower-bound wall times (seconds) from the recorded weights. */
@@ -243,6 +278,13 @@ export function main(args = process.argv.slice(2)) {
     return 0;
   }
   if (command === 'list') { console.log(shardFiles(shardById(rest[0])).join('\n')); return 0; }
+  if (command === 'run-ordered') {
+    if (rest.length || !process.env.npm_execpath) throw usage('Run the complete check through npm run check without arguments.');
+    const files = packageTestFiles();
+    const problems = assignmentProblems(ROOT, files);
+    if (problems.length) throw fail('The Windows shard assignment does not match package.json:\n- ' + problems.join('\n- '));
+    return runOrdered(files);
+  }
   if (command === 'run') {
     // tests/package.test.mjs requires npm's environment (npm_execpath), so shards run through `npm run test:shard`.
     if (!process.env.npm_execpath) throw usage('Run shards through npm: npm run test:shard -- <shard> --result <file>');
@@ -263,7 +305,7 @@ export function main(args = process.argv.slice(2)) {
     console.log('All ' + SHARDS.length + ' Windows shards passed and covered package.json\'s ' + packageTestFiles().length + ' test files exactly once.');
     return 0;
   }
-  throw usage('Usage: node scripts/test-shards.mjs check | list <shard> | run <shard> --result <file> | mark-packaging --result <file> | aggregate --dir <dir>');
+  throw usage('Usage: node scripts/test-shards.mjs check | run-ordered | list <shard> | run <shard> --result <file> | mark-packaging --result <file> | aggregate --dir <dir>');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -1,0 +1,132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { put, tempDir } from './config-fixtures.mjs';
+import { runOrdered } from '../scripts/test-shards.mjs';
+import { createOutputDiagnostics } from '../tools/workflow/output-diagnostics.mjs';
+
+const script = new URL('../scripts/test-shards.mjs', import.meta.url).href;
+const marked = '// @structural\r\n';
+const ordinary = '// ordinary\n// @structural\n';
+
+// Each check starts in a fresh process against the same disposable workspace. Keep a separate
+// append-only count per test file so concurrent workers in the flat control cannot race.
+function fixture(t) {
+  const root = tempDir(t, 'kordrun-check-order-');
+  const files = ['tests/other.test.mjs', 'tests/guard.test.mjs'];
+  const write = (name, header, body = '') => put(root, 'tests/' + name + '.test.mjs', header + `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    import { appendFileSync, readFileSync } from 'node:fs';
+    test('${name}', () => {
+      appendFileSync('${name}.runs', 'x');
+      assert.equal(process.env.npm_execpath, 'fixture-npm');
+      ${body}
+    });
+  `);
+  const counts = () => ['guard', 'other'].map(name => {
+    const path = join(root, name + '.runs');
+    return existsSync(path) ? readFileSync(path).length : 0;
+  });
+  // Do not leak the outer harness's NODE_TEST_CONTEXT, reporter settings or machine environment.
+  function check(status, runs, options = '') {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { runOrdered } from ${JSON.stringify(script)};
+      process.exitCode = runOrdered(${JSON.stringify(files)}, process.cwd(), {
+        ...process.env, npm_execpath: 'fixture-npm', NODE_OPTIONS: ${JSON.stringify(options)}
+      });
+    `], { cwd: root, env: { SystemRoot: process.env.SystemRoot }, timeout: 60000 });
+    assert.ifError(child.error);
+    const output = child.stdout + '\n' + child.stderr;
+    assert.equal(child.status, status, output);
+    assert.deepEqual(counts(), runs, output);
+    const digest = createOutputDiagnostics({ root });
+    digest.push('stdout', child.stdout);
+    digest.push('stderr', child.stderr);
+    return { output, ...digest.finish() };
+  }
+  return { write, check };
+}
+
+test('clean check, same-workspace follow-up and review repair run both groups once each', t => {
+  const { write, check } = fixture(t);
+  write('guard', marked);
+  const order = "assert.equal(readFileSync('guard.runs').length, readFileSync('other.runs').length);";
+  write('other', ordinary, order);
+  const clean = check(0, [1, 1]);
+  assert.equal(clean.summaries, 2);
+  assert.deepEqual(clean.counts, { tests: 2, passed: 2, failed: 0, cancelled: 0, skipped: 0, todo: 0 });
+
+  write('other', ordinary, "assert.fail('follow-up regression');");
+  const followUp = check(1, [2, 2]);
+  assert.match(followUp.output, /follow-up regression/);
+  assert.doesNotMatch(followUp.output, /Not run/);
+  assert.equal(followUp.summaries, 2);
+  assert.equal(followUp.counts.passed, 1);
+  assert.equal(followUp.counts.failed, 1);
+
+  write('other', ordinary, order);
+  assert.equal(check(0, [3, 3]).counts.passed, 2);
+});
+
+test('a structural failure names deferred files, and repairing it exposes an independent failure', t => {
+  const { write, check } = fixture(t);
+  write('guard', marked, "assert.fail('broken guard');");
+  write('other', ordinary, "assert.fail('later failure');");
+  const early = check(1, [1, 0]);
+  assert.match(early.output, /broken guard/);
+  assert.match(early.output, /Structural tests failed\. Not run \(1 files?\): tests\/other\.test\.mjs/);
+  assert.doesNotMatch(early.output, /later failure/);
+  assert.equal(early.summaries, 1);
+  assert.equal(early.counts.failed, 1);
+
+  write('guard', marked);
+  const later = check(1, [2, 1]);
+  assert.match(later.output, /later failure/);
+  assert.equal(later.summaries, 2);
+  assert.equal(later.counts.failed, 1);
+});
+
+test('after an interrupted second group the next check starts again at the structural group', t => {
+  const { write, check } = fixture(t);
+  write('guard', marked);
+  write('other', ordinary, 'process.exit(83);');
+  check(1, [1, 1]);
+  write('other', ordinary);
+  assert.equal(check(0, [2, 2]).counts.passed, 2);
+});
+
+for (const [label, header, options] of [
+  ['unmarked controls', '// @structural-extra\n', ''],
+  ['NODE_OPTIONS with a marked file', marked, '--no-warnings'],
+]) {
+  test(label + ' run together and still report both failures', t => {
+    const { write, check } = fixture(t);
+    write('guard', header, "assert.fail('guard failure');");
+    write('other', ordinary, "assert.fail('ordinary failure');");
+    const result = check(1, [1, 1], options);
+    assert.equal(result.summaries, 1);
+    assert.equal(result.counts.failed, 2);
+    assert.match(result.output, /guard failure/);
+    assert.match(result.output, /ordinary failure/);
+    assert.doesNotMatch(result.output, /Not run/);
+  });
+}
+
+test('empty and repeated file lists fail before starting a runner', t => {
+  const root = tempDir(t, 'kordrun-check-lists-');
+  assert.throws(() => runOrdered([], root, {}), /nonempty/);
+  assert.throws(() => runOrdered(['tests/a.test.mjs', 'tests/a.test.mjs'], root, {}), /distinct/);
+});
+
+test('a nested Node runner cannot report success without executing its files', t => {
+  const root = tempDir(t, 'kordrun-nested-check-');
+  put(root, 'tests/nested.test.mjs', marked + "throw Error('must never pass');");
+  for (const NODE_OPTIONS of ['', '--no-warnings']) {
+    assert.throws(() => runOrdered(['tests/nested.test.mjs'], root, {
+      NODE_TEST_CONTEXT: 'child-v8', NODE_OPTIONS
+    }), /inside a Node test worker/);
+  }
+});

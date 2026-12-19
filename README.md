@@ -41,6 +41,11 @@ npm run check
 npm run pack:local
 ```
 
+For a focused check of the plugin inventory, collector identity, audit boundaries and
+configuration contract, run `node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
+The [full check](docs/CI.md#test-order) runs structural tests first by default. If they fail,
+the remaining tests stay unrun. After a repair, run the full check on the corrected content.
+
 The archive is `dist/kordrun-<version>.tgz` (the version is printed by the command). It can be installed from a local path without an
 npm account or registry publication:
 
