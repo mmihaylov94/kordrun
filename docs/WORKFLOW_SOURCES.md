@@ -26,7 +26,7 @@ more detail. Helpers tied to web stacks were not ported. No source repositories 
 | Test and ci-check skills | Scope-aware checks plus freshness evidence; exact-head remote verification rather than treating local approximations as all CI |
 | Design review and smoke | Native Android walkthrough with evidence and device targeting; no browser-specific tool assumptions |
 | MK skill-review | Small local configuration validator and helper tests, not an automatic retrospective after every task |
-| my-portfolio knowledgebase-articles | Concise, self-contained factual writing; no ingestion/vector-store skill needed for this app |
+| my-portfolio knowledgebase-articles | Concise, self-contained factual writing |
 
 ## Deliberately omitted
 
