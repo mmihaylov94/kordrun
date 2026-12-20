@@ -24,6 +24,8 @@ flowchart TD
     monitor -->|Review key| api
     monitor -.->|Matching local queue metadata| store
     api --> db[("PostgreSQL")]
+    owner["Owner browser"] -->|Private HTTPS and client certificate| web["Dashboard on Lenovo"]
+    web -->|Read stored history| db
 ```
 
 The two audit paths are alternatives. With central storage, the code still travels
@@ -109,8 +111,15 @@ flowchart TD
     end
     app --> db[("PostgreSQL")]
     admin["Operator CLI"] -->|Migrator role| db
+    browser["Owner certificate"] -->|Private HTTPS| dashboard["Dashboard process"]
+    dashboard -->|Dedicated SELECT grants| db
 ```
 
+- **[Owner dashboard](DASHBOARD.md)** is a separate service proposed for Lenovo. The owner
+  explicitly authorizes all registered projects, including future ones. The service checks a trusted
+  client certificate and the current owner fingerprint for every request. It reads stored history
+  directly with a restricted database login. Ingestion and Windows or WSL can be offline.
+  Deployment is pending.
 - **Sync** uses a project key with the `sync` scope to submit batches and verify
   receipts. A successful upload does not grant review access.
 - **Review** uses a separate `audit:read` key for one project. `--client` selects

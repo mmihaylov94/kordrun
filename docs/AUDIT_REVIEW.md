@@ -5,7 +5,9 @@ The review process needs Node.js 22+, a private route to the audit service and o
 It needs no repository, sync store, database login, Claude session or GitHub token. The agent obtains the
 current PR head separately from GitHub. No background process starts during installation.
 
-For a task list and timeline, [monitor a workflow from Windows](#monitor-a-workflow-from-windows).
+For owner monitoring, open the [private dashboard](DASHBOARD.md) after deployment. One bookmark
+covers all registered projects. The browser uses a dedicated client certificate. The project-scoped
+clients below retain their existing key requirements, including the [temporary Windows viewer](#monitor-a-workflow-from-windows).
 
 ## Upgrade the private service
 

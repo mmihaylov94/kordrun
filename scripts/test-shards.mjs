@@ -36,7 +36,7 @@ const RESULT_KIND = 'kordrun-test-shard-result';
 // Real-PostgreSQL files: they need `npm ci --prefix service` and PostgreSQL binaries, which the Windows workflow installs
 // and locates on shards 2-4 only. `check` fails when one of them is assigned to shard 1.
 export const SERVICE_FILES = Object.freeze(new Set(['tests/audit-schema.test.mjs', 'tests/audit-service.test.mjs',
-  'tests/audit-e2e-feature.test.mjs', 'tests/audit-e2e-bug.test.mjs', 'tests/audit-search.test.mjs']));
+  'tests/audit-e2e-feature.test.mjs', 'tests/audit-e2e-bug.test.mjs', 'tests/audit-search.test.mjs', 'tests/dashboard.test.mjs']));
 
 // [file, weight in seconds]; `estimated` marks a weight that was not measured.
 export const SHARDS = Object.freeze([
@@ -69,7 +69,7 @@ export const SHARDS = Object.freeze([
     ['tests/dayflow-equality.test.mjs', 0.5], ['tests/historical-resume.test.mjs', 9.4], ['tests/plugin-install.test.mjs', 11.6],
     ['tests/kordrun-recovery.test.mjs', 28.9], ['tests/kordrun-permissions.test.mjs', 57.9], ['tests/verification-dayflow-shape.test.mjs', 34.5],
     ['tests/ci-wait.test.mjs', 110.5], ['tests/routing-record.test.mjs', 229.6],
-    ['tests/audit-service.test.mjs', 240, 'estimated'], ['tests/audit-schema.test.mjs', 90, 'estimated'],
+    ['tests/audit-service.test.mjs', 240, 'estimated'], ['tests/audit-schema.test.mjs', 90, 'estimated'], ['tests/dashboard.test.mjs', 20, 'estimated'],
     ['tests/verify-coordination-race.test.mjs', 150, 'estimated'], ['tests/verify-coordination-sync.test.mjs', 60, 'estimated'],
     ['tests/sync-launcher.test.mjs', 3.4, 'estimated'],
   ] },

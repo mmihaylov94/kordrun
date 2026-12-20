@@ -248,7 +248,18 @@ The owner agreed to build the central store and offline synchronization before t
     intervals from elapsed time and scoped Codex observations from Claude request totals. Cross-task
     comparisons and Claude attribution by role and model remain open.
 
+    *Central monitoring.* The [owner dashboard](DASHBOARD.md) implements a global activity
+    table, filtered snapshots, task timelines, revision browsing and report downloads at one
+    private HTTPS origin. It shares the portable v1 report code. Agent review remains scoped
+    to one project. The dashboard reads existing PostgreSQL history even when ingestion is down.
+    No new telemetry, vector search or workflow controls are included.
+
 15. **Deploy and operate the central service.**
+
+    *Proposed dashboard placement.* Run one supervised dashboard process on Lenovo alongside the
+    existing database. [Setup and rollback](DASHBOARD.md) are documented. Deployment, private
+    routing, certificate enrollment and live acceptance remain operator work. Existing upload
+    clients and ingestion can stay in their current environments.
 
     Choose its hosting location, configure authentication and encrypted connections, and establish backups, restore testing, retention, health monitoring and upgrade procedures. Keep database secrets outside project repositories. Backups and restore tests must cover the complete documents and evidence as well as structured records. Define retention explicitly; do not silently discard source history or evidence when trimming caches or generated reports. Package deployment so rebuilding the service is documented and repeatable.
 
