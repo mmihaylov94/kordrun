@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Activity · Kordrun</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="/">
+        <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+          <rect width="30" height="30" rx="8" fill="#4352cc"/>
+          <path d="M8 7v16m13-16-9 8 9 8" fill="none" stroke="white" stroke-width="3.5"/>
+          <circle cx="21" cy="15" r="2" fill="#aaf3e3"/>
+        </svg>
+        Kordrun
+      </a>
+      <span class="section">Monitor</span>
+      <span class="access">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3 7h10v7H3z" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        </svg>
+        Read only
+      </span>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="bar heading">
+      <h1 tabindex="-1">Activity</h1>
+      <a href="#" id="back" hidden>← Back to activity</a>
+      <div class="refresh">
+        <span id="status" role="status"></span>
+        <label>Auto refresh
+          <select id="interval">
+            <option value="0">Off</option>
+            <option value="30">30s</option>
+            <option value="60">1m</option>
+          </select>
+        </label>
+        <button id="refresh">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M14 2v5H9M14 7a6 6 0 1 0-1 4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          </svg>
+          Refresh
+        </button>
+      </div>
+    </div>
+    <div id="browse">
+      <nav id="projects" aria-label="Project filter"></nav>
+      <form id="filters">
+        <label class="grow">Task
+          <input type="search" id="task" placeholder="Exact ID or slug" maxlength="200" pattern="[a-z0-9][a-z0-9\-]*">
+        </label>
+        <label>PR
+          <input id="pr" placeholder="Number" inputmode="numeric" pattern="[1-9][0-9]{0,8}" maxlength="9">
+        </label>
+        <label>Recorded state<select id="state"></select></label>
+        <label>From · UTC<input id="since" type="date" min="0001-01-01" max="9999-12-30"></label>
+        <label>Through · UTC<input id="until" type="date" min="0001-01-01" max="9999-12-30"></label>
+        <button id="apply" class="primary">Apply</button>
+        <button id="reset" type="reset">Clear</button>
+      </form>
+    </div>
+    <div id="content"></div>
+    <footer>Times in UTC. Recorded activity cannot confirm worker liveness. Pending uploads are unknown.</footer>
+  </main>
+  <dialog id="evidence" aria-labelledby="reference">
+    <div class="bar">
+      <h2 id="reference"></h2>
+      <button id="close" autofocus>Close</button>
+    </div>
+    <p>Untrusted evidence · Redacted text</p>
+    <pre tabindex="0"></pre>
+    <button id="more" hidden>Load more</button>
+  </dialog>
+</body>
+</html>

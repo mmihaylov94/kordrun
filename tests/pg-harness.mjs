@@ -1,4 +1,4 @@
-// Real-PostgreSQL test harness for the audit-backend tests (not in the test list; imported by the four real-PostgreSQL files).
+// Real-PostgreSQL test harness for the audit-backend tests (not in the test list; imported by the real-PostgreSQL files).
 //
 // Modes:
 //   supplied  KORDRUN_TEST_PG_CENTRAL_FILE names an absolute audit-central.json of a DEVELOPMENT database. The database name
@@ -170,7 +170,7 @@ function clusterLocale() {
   return value;
 }
 
-async function startCluster(bin, { tls }) {
+async function startCluster(bin, { tls, dashboard }) {
   const base = scrubPgEnv(process.env);
   const dir = mkdtempSync(join(tmpdir(), 'kordrun-pg-'));
   const data = join(dir, 'data');
@@ -213,10 +213,12 @@ async function startCluster(bin, { tls }) {
   const sslmode = tls ? 'verify-full' : 'disable';
   const common = { host: '127.0.0.1', port, sslmode, ...(tls ? { ca_file: certificate_ca(dir) } : {}) };
   const superDb = { ...common, name: 'postgres', migrator_user: 'kordrun_super', migrator_password_file: files.super, app_user: 'kordrun_super', app_password_file: files.super };
+  const dashboardPassword = dashboard ? randomBytes(24).toString('hex') : null;
   const root = await connect(superDb, 'migrator');
   try {
     await root.query("CREATE ROLE kordrun_migrator LOGIN PASSWORD '" + migratorPassword + "'");
     await root.query("CREATE ROLE kordrun_app LOGIN PASSWORD '" + appPassword + "'");
+    if (dashboard) await root.query("CREATE ROLE dashboard_reader LOGIN PASSWORD '" + dashboardPassword + "'");
     await root.query('CREATE DATABASE kordrun_test_db OWNER kordrun_migrator');
     await root.query('REVOKE CREATE ON DATABASE kordrun_test_db FROM PUBLIC');
   } finally { await root.end().catch(() => {}); }
@@ -226,7 +228,7 @@ async function startCluster(bin, { tls }) {
     await rootDb.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
     await rootDb.query('GRANT CONNECT ON DATABASE kordrun_test_db TO kordrun_app');
   } finally { await rootDb.end().catch(() => {}); }
-  return { dir, database, stop };
+  return { dir, database, stop, dashboardPassword };
 }
 const certificate_ca = dir => join(dir, 'server.crt');
 
@@ -248,9 +250,11 @@ export async function fetchRetrySocket(url, init = {}) {
  * Starts (or selects) the PostgreSQL environment for one test file. Returns { skip } when unavailable.
  * The returned context owns a fresh kordrun_test_<hex> schema; call `await ctx.teardown()` in `after()`.
  */
-export async function setupPostgres({ tls = false } = {}) {
+export async function setupPostgres({ tls = false, dashboard = false } = {}) {
   if (!loadPg()) return unavailable('service dependencies not installed (run `npm ci --ignore-scripts --prefix service`).');
-  const suppliedFile = process.env.KORDRUN_TEST_PG_CENTRAL_FILE;
+  // Creating a dashboard login is a cluster-wide operation. Never touch a supplied server for these tests.
+  const suppliedFile = dashboard ? null : process.env.KORDRUN_TEST_PG_CENTRAL_FILE;
+  let dashboardPool;
   let database, scratch, stopCluster = () => {}, supplied = false, centralFile;
   scratch = mkdtempSync(join(tmpdir(), 'kordrun-pgtest-'));
   const cleanups = [];
@@ -264,11 +268,19 @@ export async function setupPostgres({ tls = false } = {}) {
     } else {
       const bin = locateBinDir();
       if (!bin) { rmSync(scratch, { recursive: true, force: true }); return unavailable('no PostgreSQL server binaries (set KORDRUN_TEST_PG_BIN, or KORDRUN_TEST_PG_CENTRAL_FILE for a supplied server).'); }
-      const cluster = await startCluster(bin, { tls });
+      const cluster = await startCluster(bin, { tls, dashboard });
       if (cluster.skip) { rmSync(scratch, { recursive: true, force: true }); return cluster; }
       database = cluster.database;
       stopCluster = cluster.stop;
       cleanups.push(stopCluster);
+      if (dashboard) {
+        const { createPool } = await import('../service/lib/db.mjs');
+        const passwordFile = join(scratch, 'dashboard.pass');
+        writeFileSync(passwordFile, cluster.dashboardPassword, { mode: 0o600 });
+        dashboardPool = await createPool({ ...database, app_user: 'dashboard_reader', app_password_file: passwordFile },
+          'app', { readPassword });
+        cleanups.push(() => dashboardPool.end());
+      }
       centralFile = join(scratch, 'audit-central.json');
       writeFileSync(centralFile, JSON.stringify({ schema_version: 1, database }, null, 2), { mode: 0o600 });
     }
@@ -300,7 +312,7 @@ export async function setupPostgres({ tls = false } = {}) {
       process.off('exit', dropSync); process.off('SIGINT', onSignal); process.off('SIGTERM', onSignal);
     });
     const ctx = {
-      mode: supplied ? 'supplied' : 'cluster', schema, tls, centralFile, scratch, database,
+      mode: supplied ? 'supplied' : 'cluster', schema, tls, centralFile, scratch, database, dashboardPool,
       /** Runs SQL as the migrator (admin) or the app role; the role connection is opened and closed per call. */
       async query(sql, params = [], role = 'migrator') {
         if (role === 'migrator') return admin.query(sql, params);

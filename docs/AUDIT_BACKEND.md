@@ -41,7 +41,9 @@ the second migration. The rollout notes above describe the original implementati
   pinned exactly and a lockfile. Install it with `npm ci --ignore-scripts --prefix service`. It is **not part of the root
   package, the release tarball or the plugin artifact**, which have no dependencies and contain no `service/` path or
   `pg` import. Only `service/lib/db.mjs` imports `pg`; the test harness loads it by a computed path.
-- The service imports only two dependency-free root modules, and their imports: `tools/workflow/audit-hash.mjs` (hashes,
+- The [owner dashboard](DASHBOARD.md) has its own process and read-only login. It uses
+  `tools/cli/monitor-core.mjs` and `tools/cli/monitor-usage.mjs` without the Windows adapter.
+  The ingestion API imports only two dependency-free root modules, and their imports: `tools/workflow/audit-hash.mjs` (hashes,
   path rules) and `tools/workflow/audit-central-config.mjs` (settings; it imports `machine-local.mjs` and
   `config-json.mjs`).
 - Local clients (the runtime) never hold database credentials. They hold a per-project **API credential** and send
@@ -154,6 +156,8 @@ disposable clusters or per-run schemas in the development database; never point 
 - Real-PostgreSQL files: `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-search.test.mjs`,
   `tests/audit-e2e-feature.test.mjs`, `tests/audit-e2e-bug.test.mjs`. They skip with a reason when no server is available, and **fail** under
   `KORDRUN_TEST_PG=require`.
+- [Dashboard tests](DASHBOARD.md#reproduce-the-synthetic-checks) always use a throwaway cluster.
+  They ignore supplied database settings because they create a dedicated test login.
 - **Supplied mode:** `KORDRUN_TEST_PG_CENTRAL_FILE=<absolute dev file>` selects your server. Each test file creates and always
   drops its own `kordrun_test_<hex>` schema; nothing else in the database is touched.
 
@@ -1206,6 +1210,9 @@ The script runs against real PostgreSQL through `tests/pg-harness.mjs` (a throwa
 Results are not recorded in this document: they live in the task audit and the pull request.
 
 ## Retention, backup and deployment (not delivered)
+
+See the [owner dashboard guide](DASHBOARD.md) for private HTTPS hosting on Lenovo, least-privilege
+grants and rollback. It requires no API or collector change. No live deployment is included.
 
 Hosting, production TLS certificates, backups with restore tests, retention, monitoring and upgrade procedures are
 roadmap step 15. `serve` itself runs in the foreground. Running it as a machine service is deployment, not part of the shipped
