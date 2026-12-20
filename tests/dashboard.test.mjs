@@ -6,6 +6,7 @@ import { Agent, request } from 'node:https';
 import test, { after } from 'node:test';
 import { startDashboardFixture } from './dashboard-fixture.mjs';
 import { at } from './monitor-fixtures.mjs';
+import { assertUsage } from './claude-usage-fixture.mjs';
 
 const f = await startDashboardFixture();
 const options = { skip: f.skip ?? false };
@@ -109,6 +110,17 @@ test('dashboard login cannot access raw requests, credentials, management or wri
     try { await assert.rejects(checkDashboardRole(pool, q), /privileges/i); }
     finally { await ctx.query(`REVOKE ${privilege} FROM dashboard_reader`); }
   }
+  const view = q + '.claude_request_usage';
+  const projection = await pool.query('SELECT * FROM ' + view + ' WHERE task_id = $1', [f.ids.gamma]);
+  assert.equal(projection.rows.length, 6);
+  assert.deepEqual(projection.fields.map(field => field.name).sort(), [
+    'project_id', 'task_id', 'scope', 'role', 'model', 'effort', 'input_tokens', 'output_tokens',
+    'cache_read_tokens', 'cache_write_tokens', 'duration_ms',
+  ].sort());
+  assert.doesNotMatch(JSON.stringify(projection.rows), /private-/);
+  await ctx.query('REVOKE SELECT(model) ON ' + view + ' FROM dashboard_reader');
+  try { await assert.rejects(checkDashboardRole(pool, q), /privileges/i); }
+  finally { await ctx.query('GRANT SELECT(model) ON ' + view + ' TO dashboard_reader'); }
   await checkDashboardRole(pool, q);
 });
 
@@ -188,6 +200,16 @@ test('cursors retain a bounded snapshot across new arrivals and reject changed f
   assert.equal(next.items[0].audit_id, f.ids.kordrun);
   for (let i = 0; i < 8; ++i) assert.equal((await activity({ limit: 1 })).total, 15);
   await activity({ limit: 1, cursor }, 410);
+});
+
+test('owner report and JSON download reconcile all Claude groups against the shared 100-token history', options, async () => {
+  const params = { project: 'gamma', id: f.ids.gamma };
+  const report = await api('report', params);
+  const download = await api('download', params);
+  assertUsage(report.claude);
+  assert.deepEqual(download.claude, report.claude);
+  assert.equal(download.codex, null);
+  await api('download', { ...params, project: 'kordrun' }, 404);
 });
 
 test('reports, downloads and evidence stay scoped to the task and project, including revision and usage data', options, async () => {

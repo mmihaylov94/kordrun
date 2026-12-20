@@ -239,13 +239,21 @@ The owner agreed to build the central store and offline synchronization before t
 
     Start with useful queries and downloadable reports: tokens by project/task/role/model, coordinator share, cache usage, elapsed time, parallel overlap, repair rounds, repeated checks and capture gaps. Link results to the complete plans, decisions and evidence stored in PostgreSQL, alongside commits and PRs. Provide a readable task timeline and document-revision browser with exact filters and literal/full-text search. Generate the optional single repository summary from these records, without duplicating the detailed audit. Add a small dashboard once these reports answer the questions used to improve the workflow. Reports exclude dollar and credit amounts.
 
-    *Status (2026-12-17).* Project-scoped full-text and literal search is delivered in the repository ([AUDIT_BACKEND.md](AUDIT_BACKEND.md#search-index), [AUDIT_REVIEW.md](AUDIT_REVIEW.md#search-the-audit)): migration 0003, an in-service indexer and the `search-index` operator commands, `review/search` and the CLI-only `kordrun audit search`. The MCP tool list is unchanged. It is fixture-tested and real-PostgreSQL-tested locally; it is **not deployed**, and there is no live Dayflow or Claude acceptance. Benchmark results are reported in the task audit and the pull request, not here. Hosted CI results are in the pull request. The centralized reports and comparisons, the readable task timeline and the dashboard remain planned.
+    *Status (2026-12-17).* Project-scoped full-text and literal search is delivered in the repository ([AUDIT_BACKEND.md](AUDIT_BACKEND.md#search-index), [AUDIT_REVIEW.md](AUDIT_REVIEW.md#search-the-audit)): migration 0003, an in-service indexer and the `search-index` operator commands, `review/search` and the CLI-only `kordrun audit search`. The MCP tool list is unchanged. It is fixture-tested and real-PostgreSQL-tested locally; it is **not deployed**, and there is no live Dayflow or Claude acceptance. Benchmark results are reported in the task audit and the pull request, not here. Hosted CI results are in the pull request. Later entries cover the task timeline, dashboard and Claude reports. Cross-task comparisons remain open.
 
     *Monitoring v1 (2026-12-19).* [The Windows viewer](AUDIT_REVIEW.md#monitor-a-workflow-from-windows)
     adds a newest-first list, per-task timeline, evidence links and downloadable JSON report over
     the existing review API. It separates server receipts from local upload observations, recorded
     intervals from elapsed time and scoped Codex observations from Claude request totals. Cross-task
-    comparisons and Claude attribution by role and model remain open.
+    comparisons remain open.
+
+    *Claude usage (2026-12-20).* The [task dashboard](DASHBOARD.md#claude-usage) and shared JSON report
+    break down stored requests by scope, role, observed model and observed effort. Project review
+    activity aggregates the whole task in PostgreSQL independently of event pages. Migration 0004
+    adds a restricted view. Coverage includes missing counters and workers without reliable role
+    evidence. Local disposable PostgreSQL and Chromium tests verified
+    the synthetic 100-token scenario across the API, monitor, dashboard and downloads. Deployment
+    and live Claude acceptance remain pending.
 
     *Central monitoring.* The [owner dashboard](DASHBOARD.md) implements a global activity
     table, filtered snapshots, task timelines, revision browsing and report downloads at one

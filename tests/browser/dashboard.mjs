@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDashboardFixture } from '../dashboard-fixture.mjs';
+import { assertUsage } from '../claude-usage-fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const output = process.argv[2] || 'dist/dashboard';
@@ -148,6 +149,52 @@ try {
   await page.click('#back');
   await items.first().waitFor();
   assert.ok(await page.evaluate(() => scrollY > 0));
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.locator('.task[href*="' + f.ids.gamma + '"]').click();
+  const panel = page.locator('#claude-usage');
+  const cells = () => panel.locator('tbody tr').evaluateAll(rows =>
+    rows.map(row => [...row.cells].map(cell => cell.textContent.trim())));
+  const captureUsage = size => panel.screenshot({ path: join(output, 'dashboard-usage-' + size + '.png') });
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /100 tokens/);
+  assert.match(await panel.innerText(), /5 of 6 requests attributed/);
+  assert.match(await panel.innerText(), /2 of 3 worker requests/);
+  assert.deepEqual((await cells()).map(row => row.slice(0, 4)), [
+    ['Workers', '65', '65%', '3'], ['Coordinator', '20', '20%', '1'],
+    ['Unattributed', '10', '10%', '1'], ['Compaction', '5', '5%', '1'],
+  ]);
+  assert.deepEqual((await cells())[0].slice(4), ['6,500 ms', '31', '18', '11', '5']);
+  await captureUsage('desktop');
+  await page.click('#sort-known_tokens');
+  assert.equal(await panel.locator('[aria-sort]').getAttribute('aria-sort'), 'ascending');
+  assert.equal((await cells())[0][0], 'Compaction');
+  await page.click('#sort-known_tokens');
+  for (const [dimension, largest, tokens] of [
+    ['by_role', 'Planner', '40'], ['by_model', 'claude-sonnet-4-6', '50'], ['by_effort', 'Low', '50'],
+  ]) {
+    await page.selectOption('#claude-dimension', dimension);
+    const rows = await cells();
+    assert.deepEqual(rows[0].slice(0, 3), [largest, tokens, tokens + '%']);
+    assert.equal(rows.reduce((sum, row) => sum + Number(row[1]), 0), 100);
+    assert.equal(rows.reduce((sum, row) => sum + parseFloat(row[2]), 0), 100);
+    if (dimension === 'by_role') assert.ok(rows.some(row => /unknown role/i.test(row[0]) && row[1] === '10'));
+  }
+  const [usageDownload] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
+  const usageJson = readFileSync(await usageDownload.path(), 'utf8');
+  assertUsage(JSON.parse(usageJson).claude);
+  assert.doesNotMatch(usageJson, /private-/);
+  await usageDownload.delete();
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.selectOption('#claude-dimension', 'by_scope');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal((await cells())[0][2], '65%');
+  await captureUsage('mobile');
+  await page.selectOption('#claude-sort', 'requests');
+  await page.click('#claude-order');
+  assert.equal((await cells()).at(-1)[0], 'Workers');
+  await page.click('#back');
+  await items.first().waitFor();
+
   const tab = await context.newPage();
   await tab.goto(deepLink);
   await tab.waitForSelector('#download');

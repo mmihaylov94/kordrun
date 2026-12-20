@@ -159,6 +159,52 @@ dialog::backdrop { background: #18203c88 }
 #reference { overflow-wrap: anywhere }
 dialog p { color: var(--muted); margin: 12px 0 }
 pre { padding: 16px; background: #f4f6fb; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 58dvh; overflow-y: auto }
+#claude-usage { margin-top: 18px; font-variant-numeric: tabular-nums }
+#claude-usage .count { font-size: 15px; white-space: nowrap }
+#claude-usage .muted { margin: 8px 0 14px }
+#claude-usage label, .mobile-sort { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px }
+#claude-usage select { color: #233357; font-weight: 600 }
+#claude-usage :is(th,td) { text-align: right; padding: 9px; font-size: 13px }
+#claude-usage th:first-child { text-align: left; min-width: 135px }
+#claude-usage tbody th { background: transparent; color: inherit; white-space: normal; max-width: 210px }
+#claude-usage td { white-space: nowrap }
+#claude-usage td:nth-child(2) { font-weight: 650; color: var(--blue) }
+#claude-usage thead th { padding-block: 0 }
+#claude-usage thead button { padding: 6px 2px; border: 0; background: none; box-shadow: none }
+#claude-usage thead button:focus-visible { outline-offset: -2px }
+#claude-usage [aria-sort], #claude-usage thead button:hover { color: var(--blue) }
+#claude-usage [aria-sort=descending] button::after { content: " ↓" }
+#claude-usage [aria-sort=ascending] button::after { content: " ↑" }
+#claude-usage tfoot { font-weight: 600; background: #f7f9fd }
+.share { display: flex; justify-content: flex-end; align-items: center; gap: 8px }
+.share progress { appearance: none; accent-color: var(--blue); width: 68px; height: 6px; border: 0; border-radius: 6px; overflow: hidden; background: var(--tint) }
+.share progress::-webkit-progress-bar { background: var(--tint) }
+.share progress::-webkit-progress-value { background: var(--blue) }
+.share progress::-moz-progress-bar { background: var(--blue) }
+.mobile-sort { display: none }
+@media (max-width: 1000px) {
+  #claude-usage .actions { width: 100%; justify-content: space-between }
+  .mobile-sort { display: flex; align-items: end }
+  #claude-usage label { display: grid; gap: 3px }
+  #claude-usage select { padding-inline: 5px }
+  #claude-usage thead { display: none }
+  #claude-usage :is(table,tbody,tfoot) { display: block }
+  #claude-usage tr {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    border-top: 1px solid var(--line);
+    padding-block: 10px;
+    gap: 6px;
+  }
+  #claude-usage :is(th,td) { padding: 0 3px; white-space: normal; border: 0; text-align: left }
+  #claude-usage th:first-child { grid-column: span 2; min-width: 0; font-size: 14px }
+  #claude-usage td::before { content: attr(data-metric); display: block; font-size: 11px; font-weight: 400; color: var(--muted) }
+  #claude-usage td:nth-child(2) { font-size: 15px }
+  #claude-usage :is(td:nth-child(4),td:nth-child(5)) { grid-column: span 2; order: 1 }
+  .share { flex-direction: column-reverse; gap: 3px; align-items: flex-start }
+  .share progress { max-width: 100% }
+}
 @media (max-width: 960px) {
   .columns { grid-template-columns: minmax(0, 1fr) }
   .facts { grid-template-columns: repeat(2, 1fr) }

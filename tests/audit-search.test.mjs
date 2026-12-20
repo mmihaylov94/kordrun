@@ -135,14 +135,14 @@ const itemsOfProject = async (key, source) => {
 // ---------------------------------------------------------------------------------------------------------------------
 // Setup and migration 0003 (criterion 1)
 
-test('setup: migrate three migrations, start a service with the indexer off and one with it on', { skip }, async () => {
+test('setup: apply four migrations, start a service with the indexer off and one with it on', { skip }, async () => {
   const migrated = pg.migrate();
   assert.equal(migrated.status, 0, migrated.stderr.slice(0, 500));
-  assert.deepEqual(json(migrated.stdout).applied_now.map(item => item.version), [1, 2, 3]);
+  assert.deepEqual(json(migrated.stdout).applied_now.map(item => item.version), [1, 2, 3, 4]);
   A = await pg.serve({ extraArgs: ['--search-indexer', 'off'] });
   assert.equal((await http(A, 'GET', '/v1/health')).status, 200);
   const status = json(pg.cli(['migrate', '--status']).stdout);
-  assert.deepEqual([status.applied.length, status.pending.length, status.problems.length], [3, 0, 0]);
+  assert.deepEqual([status.applied.length, status.pending.length, status.problems.length], [4, 0, 0]);
 });
 
 test('0003 adds the derived search tables, the configuration and SELECT/INSERT-only grants, and nothing to the evidence tables', { skip }, async () => {
@@ -170,10 +170,10 @@ test('0003 adds the derived search tables, the configuration and SELECT/INSERT-o
   assert.ok(!evidence.some(row => /search|fts|lexeme|tsv/i.test(row.column_name)), 'no search column on an evidence table');
 });
 
-test('0003 applies to a populated version-2 schema without changing any existing table, trigger, grant or checksum, and uninstall restores it', { skip }, async () => {
+test('0003 and 0004 apply to a populated version-2 schema without changing any existing table, trigger, grant or checksum, and uninstall restores it', { skip }, async () => {
   const { loadMigrations, renderMigration, checkDrift } = await mod('migrate.mjs');
   const bundled = loadMigrations();
-  assert.equal(bundled.length, 3);
+  assert.equal(bundled.length, 4);
   const schema = 'kordrun_test_' + randomBytes(6).toString('hex');
   const client = await pg.connect('migrator');
   try {
@@ -200,6 +200,9 @@ test('0003 applies to a populated version-2 schema without changing any existing
       [ids.revision, ids.document, content, content.length, sha256Raw(content), ids.batch, ids.recordRev, ids.recordDoc, recordFile, recordFile.length, sha256Raw(recordFile)]);
     await client.query(`INSERT INTO ${schema}.records (task_id, sequence, event_type, event, recorded_at, source_revision_id, batch_id) VALUES ($1, 1, 'checkpoint', '{"type":"checkpoint","summary":"legacy"}', now(), $2, $3)`,
       [ids.task, ids.recordRev, ids.batch]);
+    // Historical request predates both derived projections. No backfill or new upload.
+    await client.query(`INSERT INTO ${schema}.requests (project_id, task_id, batch_id, source_key, input_tokens)
+      VALUES ($1, $2, $3, $4, 17)`, [ids.project, ids.task, ids.batch, 'e'.repeat(64)]);
     await client.query('COMMIT');
     const evidenceTables = (await client.query("SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE' AND table_name <> 'schema_migrations' ORDER BY 1", [schema])).rows.map(row => row.table_name);
     assert.ok(evidenceTables.includes('records') && !evidenceTables.includes('search_items'));
@@ -217,24 +220,35 @@ test('0003 applies to a populated version-2 schema without changing any existing
     const before = await snapshot();
     assert.ok(before.counts.records === 1 && before.counts.document_revisions === 2);
     const status = json(pg.cli(['migrate', '--status', '--schema', schema]).stdout);
-    assert.deepEqual([status.applied.length, status.pending.map(item => item.version)], [2, [3]]);
+    assert.deepEqual([status.applied.length, status.pending.map(item => item.version)], [2, [3, 4]]);
     const run = pg.cli(['migrate', '--schema', schema]);
     assert.equal(run.status, 0, run.stderr.slice(0, 400));
-    assert.deepEqual(json(run.stdout).applied_now.map(item => item.version), [3]);
+    assert.deepEqual(json(run.stdout).applied_now.map(item => item.version), [3, 4]);
     assert.deepEqual(await snapshot(), before, 'counts, columns, triggers, grants and checksums of the existing tables are unchanged');
     const after = json(pg.cli(['migrate', '--status', '--schema', schema]).stdout);
-    assert.deepEqual([after.applied.length, after.pending.length, after.problems.length], [3, 0, 0]);
+    assert.deepEqual([after.applied.length, after.pending.length, after.problems.length], [4, 0, 0]);
     assert.equal((await client.query(`SELECT count(*)::int AS n FROM ${schema}.search_items`)).rows[0].n, 0, 'the new tables start empty');
+
+    const historical = await client.query(`SELECT input_tokens FROM ${schema}.claude_request_usage WHERE task_id = $1`, [ids.task]);
+    assert.deepEqual(historical.rows.map(row => Number(row.input_tokens)), [17]);
 
     // A wrong confirmation, or a migration above 3, refuses and changes nothing.
     const wrong = pg.cli(['search-index', 'uninstall', '--confirm-schema', 'kordrun_test_000000000000', '--schema', schema]);
     assert.notEqual(wrong.status, 0);
     assert.equal((await client.query('SELECT to_regclass($1) AS r', [schema + '.search_items'])).rows[0].r !== null, true);
-    await client.query(`INSERT INTO ${schema}.schema_migrations (version, name, checksum) VALUES (4, 'future', $1)`, ['e'.repeat(64)]);
     const refusedRun = pg.cli(['search-index', 'uninstall', '--confirm-schema', schema, '--schema', schema]);
     assert.notEqual(refusedRun.status, 0, 'refused above version 3');
     assert.equal((await client.query('SELECT to_regclass($1) AS r', [schema + '.search_items'])).rows[0].r !== null, true);
-    await client.query(`DELETE FROM ${schema}.schema_migrations WHERE version = 4`);
+    const rollback = renderMigration(readFileSync(join(SERVICE_DIR, 'rollback-claude-usage.sql'), 'utf8'),
+      { schema, appRole: pg.database.app_user });
+    await client.query(`INSERT INTO ${schema}.schema_migrations (version, name, checksum) VALUES (5, 'future', $1)`, ['e'.repeat(64)]);
+    await assert.rejects(client.query(rollback), /Expected Claude usage migration/);
+    await client.query(`DELETE FROM ${schema}.schema_migrations WHERE version = 5`);
+    await client.query(rollback);
+    await assert.rejects(client.query(rollback), /Expected Claude usage migration/);
+    assert.equal((await client.query('SELECT to_regclass($1) AS r', [schema + '.claude_request_usage'])).rows[0].r, null);
+    assert.equal(await checkDrift(client, schema, bundled.slice(0, 3)), 3);
+    assert.deepEqual(await snapshot(), before, 'usage rollback preserves historical evidence');
     const removed = pg.cli(['search-index', 'uninstall', '--confirm-schema', schema, '--schema', schema]);
     assert.equal(removed.status, 0, removed.stdout.slice(0, 400) + removed.stderr.slice(0, 400));
     for (const table of ['search_items', 'search_chunks', 'search_failures']) assert.equal((await client.query('SELECT to_regclass($1) AS r', [schema + '.' + table])).rows[0].r, null, table + ' dropped');
@@ -244,8 +258,8 @@ test('0003 applies to a populated version-2 schema without changing any existing
     const drift = await pool.connect();
     try { assert.equal(await checkDrift(drift, schema, bundled.slice(0, 2)), 2, 'drift against 0001 and 0002 passes'); } finally { drift.release(); await pool.end(); }
     const pending = json(pg.cli(['migrate', '--status', '--schema', schema]).stdout);
-    assert.deepEqual([pending.applied.length, pending.pending.map(item => item.version), pending.problems.length], [2, [3], 0]);
-    assert.deepEqual(json(pg.cli(['migrate', '--schema', schema]).stdout).applied_now.map(item => item.version), [3], 'it can be applied again');
+    assert.deepEqual([pending.applied.length, pending.pending.map(item => item.version), pending.problems.length], [2, [3, 4], 0]);
+    assert.deepEqual(json(pg.cli(['migrate', '--schema', schema]).stdout).applied_now.map(item => item.version), [3, 4], 'it can be applied again');
   } finally {
     await client.query('ROLLBACK').catch(() => {});
     await client.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE').catch(() => {});

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startMonitor } from '../tools/cli/monitor.mjs';
 import { createMonitor } from '../tools/cli/monitor-report.mjs';
+import { assertUsage, expectedActivity } from './claude-usage-fixture.mjs';
 import { at, audit, marker, project, repo, review, snapshot, verification } from './monitor-fixtures.mjs';
 
 const env = { KORDRUN_REQUIRE_OVERRIDES: '1' };
@@ -180,6 +181,64 @@ test('Claude activity uses disjoint request fields and leaves totals unknown for
   assert.equal(partial.claude.status, 'partial');
   assert.equal(partial.claude.total_tokens, null);
   assert.equal(partial.claude.cache_read_tokens, 6);
+});
+
+test('Claude projections verify every dimension before exposing usage through the loopback report', async t => {
+  const item = Object.assign(audit(), expectedActivity());
+  const { send, backend } = await viewer(t, item);
+  const report = async () => JSON.parse((await send('/api/report?id=' + item.audit_id)).text);
+  // Derived metrics and arbitrary fields must never override the counters.
+  Object.assign(item.claude_usage.by_scope[0], { raw: marker, share_percent: 999, total_tokens: '999' });
+  assertUsage((await report()).claude);
+  assert.deepEqual(backend.calls.filter(c => c.op === 'activity').map(c => c.limit), [1]);
+  for (const corrupt of [
+    groups => { groups.by_model[0].label = marker; },
+    groups => { groups.by_model[0].label = 'sk-1234567890123456'; },
+    groups => { groups.by_role[0].label = groups.by_role[1].label; },
+    groups => { groups.by_effort[0].input_tokens = '9007199254740992'; },
+    groups => { groups.by_scope[0].cache_read_tokens = '0'; },
+    groups => { groups.by_scope[1].duration_ms_unknown = '1'; },
+    groups => { groups.by_scope[1].total = '4'; },
+    groups => { delete groups.by_scope; },
+  ]) {
+    item.claude_usage = expectedActivity().claude_usage;
+    corrupt(item.claude_usage);
+    const invalid = await report();
+    assert.equal(invalid.claude.breakdown, undefined);
+    assert.equal(invalid.claude.total_tokens, 100);
+    assert.doesNotMatch(JSON.stringify(invalid), /private evidence|sk-123456/);
+  }
+});
+
+test('missing durations preserve token shares, partial token sums and zero totals suppress them', async () => {
+  const item = audit(), api = monitor(review([item]));
+  async function report(changes) {
+    item.requests = { total: '2', input_tokens: '4', output_tokens: '0', cache_read_tokens: '0',
+      cache_write_tokens: '0', duration_ms: '0', input_tokens_unknown: '0', output_tokens_unknown: '0',
+      cache_read_tokens_unknown: '0', cache_write_tokens_unknown: '0', duration_ms_unknown: '0', ...changes };
+    const group = label => [{ label, ...item.requests }];
+    item.claude_usage = { by_scope: group('coordinator'), by_role: group('coordinator'),
+      by_model: group('unknown'), by_effort: group('unknown') };
+    return (await api.report(item.audit_id)).claude;
+  }
+  const timed = await report({ duration_ms_unknown: '1' });
+  assert.equal(timed.status, 'partial');
+  assert.equal(timed.duration_ms, 0);
+  assert.equal(timed.duration_ms_unknown, 1);
+  assert.equal(timed.breakdown.by_scope[0].share_percent, 100);
+  const partial = await report({ input_tokens_unknown: '1', cache_write_tokens: null, cache_write_tokens_unknown: '2' });
+  assert.equal(partial.total_tokens, null);
+  assert.equal(partial.input_tokens, 4);
+  for (const [row] of Object.values(partial.breakdown)) {
+    assert.equal(row.share_percent, null);
+    assert.equal(row.input_tokens_unknown, 1);
+    assert.equal(row.cache_write_tokens, null);
+    assert.equal(row.cache_write_tokens_unknown, 2);
+    assert.equal(row.known_tokens, 4);
+  }
+  const zero = await report({ input_tokens: '0' });
+  assert.equal(zero.total_tokens, 0);
+  assert.equal(zero.breakdown.by_scope[0].share_percent, null);
 });
 
 test('two refreshes read each of 65 single-page verification documents only once', async () => {

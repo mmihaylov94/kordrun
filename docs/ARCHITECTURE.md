@@ -113,12 +113,17 @@ flowchart TD
     admin["Operator CLI"] -->|Migrator role| db
     browser["Owner certificate"] -->|Private HTTPS| dashboard["Dashboard process"]
     dashboard -->|Dedicated SELECT grants| db
+    dashboard -->|Claude usage| projection["Task request view · migration 0004"]
+    app -->|Project-scoped activity| projection
+    projection -->|Classify in PostgreSQL| db
 ```
 
 - **[Owner dashboard](DASHBOARD.md)** is a separate service proposed for Lenovo. The owner
   explicitly authorizes all registered projects, including future ones. The service checks a trusted
   client certificate and the current owner fingerprint for every request. It reads stored history
   directly with a restricted database login. Ingestion and Windows or WSL can be offline.
+  PostgreSQL resolves request attribution inside a restricted view. Only grouped measurements
+  and safe labels enter the shared monitor report. The dashboard login cannot select raw requests.
   Deployment is pending.
 - **Sync** uses a project key with the `sync` scope to submit batches and verify
   receipts. A successful upload does not grant review access.
