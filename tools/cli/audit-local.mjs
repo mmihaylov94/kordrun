@@ -160,10 +160,10 @@ function project(operation, args, store, pin) {
   const { tasks, repo } = store;
   if (operation === 'find') {
     const rows = find(tasks, repo, args);
-    return { ambiguous: rows.length > 1, ...page(rows, args) };
+    return { ambiguous: rows.length > 1 ? true : store.incomplete ? null : false, ...page(rows, args) };
   }
   const task = tasks[0];
-  if (!task) return pin ? changed() : fail('not-found');
+  if (!task) return pin ? changed() : fail(store.incomplete ? 'local-unavailable' : 'not-found');
   const index = inventory(task.documents);
   const meta = { task: details(task, index), sync: task.sync };
   if (operation === 'sync') return meta;
@@ -194,13 +194,16 @@ export function localReview(operation, args, { env, project: key, pin }) {
       const { after, limit, ...selectors } = args;
       const snapshot = store.tasks.map(t => [identity(t), t.records,
         [...(t.documents ?? [])].map(([path, bytes]) => [path, bytes && sha256Raw(bytes)]).sort()]);
-      result.pin = sha256Raw(JSON.stringify([key, store.repo, operation, Object.entries(selectors).sort(), snapshot]));
+      const selection = [key, store.repo, operation, Object.entries(selectors).sort(), snapshot];
+      if (store.incomplete) selection.push(store.exclusions);
+      result.pin = sha256Raw(JSON.stringify(selection));
       if (pin && pin !== result.pin) return changed();
     }
     store.check();
-    if (result.ok === false) return fail(result.error);
+    const status = { incomplete: store.incomplete, warnings: store.warnings };
+    if (result.ok === false) return { ...fail(result.error), ...status };
     if (Buffer.byteLength(JSON.stringify(result)) > 2 * 1024 * 1024 - 1024) return fail('local-limit');
-    return { ok: true, ...result };
+    return { ok: true, ...result, ...status };
   } catch (error) {
     return fail(['concurrent-change', 'local-limit'].includes(error.code) ? error.code : 'local-unavailable');
   }

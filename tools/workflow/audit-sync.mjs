@@ -15,7 +15,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { resolveAuditCentral, readSecretFile, centralFilePresent, AUDIT_CENTRAL_INVALID } from './audit-central-config.mjs';
 import { isTransientAuditFile, pathOK, requestSourceKey, sha256Raw, sha256Utf8Lf } from './audit-hash.mjs';
-import { safe, taskFiles } from './task-files.mjs';
+import { genericTaskPath, safe, taskFiles } from './task-files.mjs';
 import { AUDIT_TREE_MARKER, readTaskRecords, openItems, setTaskWriteObserver, withEvidenceLock } from './task-record.mjs';
 import { pathKey, openStore } from './audit-store.mjs';
 import { userStoreDir } from './agent-audit.mjs';
@@ -108,8 +108,10 @@ function appendDurable(path, text) {
   try { writeSync(fd, Buffer.from(prefix + text, 'utf8')); fsyncSync(fd); } finally { closeSync(fd); }
   if (created) syncDirectory(dirname(path));
 }
-function ensureDir(path) {
-  try { mkdirSync(path); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+function ensureDir(path, create = true) {
+  if (create) {
+    try { mkdirSync(path); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
   const stat = lstatSync(path);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('An audit sync store folder is not a directory.');
   return path;
@@ -182,29 +184,30 @@ function filesFrom(repoRoot, syncDir, machineId, project) {
   return taskFiles({ repoRoot, auditRoot: folders.tree, central: true, lockDir: folders.locks, durable: true,
     project: { id: project.id, tasksRoot: project.tasksRoot ?? null, repositorySlug: project.repositorySlug ?? null, summary: Boolean(project.summary) },
     store: { syncDir, machineId, ...folders },
-    onWrite: (taskPath, rel) => journalTaskWrite(folders, taskPath, rel) });
+    onWrite: (taskPath, rel) => journalTaskWrite(folders, project.tasksRoot, taskPath, rel) });
 }
 
 /**
  * The tree variant of task-files.mjs for an opted-in project ({ id, tasksRoot, repositorySlug, summary }): auditRoot =
- * <store>/projects/<id>/tree, lockDir = <store>/projects/<id>/locks, durable. Creates the store layout when needed. Without a
+ * <store>/projects/<id>/tree, lockDir = <store>/projects/<id>/locks, durable. Creates the store layout unless create is false. Without a
  * resolvable sync_dir it throws the audit-sync-unavailable precondition and writes nothing.
  */
-export function centralTaskFiles(repoRoot, project, { env = process.env } = {}) {
+export function centralTaskFiles(repoRoot, project, { env = process.env, create = true } = {}) {
   if (!project || typeof project.id !== 'string' || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(project.id)) throw new Error('A central audit project needs a valid project.id.');
   const settings = centralSettings(repoRoot, env);
   const syncDir = settings.sync_dir.value;
   if (!syncDir) {
     throw precondition(SYNC_UNAVAILABLE, 'no audit sync directory is configured (sync_dir in audit-central.json or KORDRUN_AUDIT_SYNC_HOME); nothing was written');
   }
-  const store = openSyncStore(syncDir, { create: true });
+  const store = openSyncStore(syncDir, { create });
+  if (!store) throw precondition(TASK_NOT_LOCAL, NOT_LOCAL_MESSAGE);
   const folders = projectFolders(syncDir, project.id);
   try {
-    ensureDir(join(syncDir, 'projects'));
-    for (const key of ['projectDir', 'tree', 'locks', 'index', 'bindings', 'capture', 'scratch', 'sync']) ensureDir(folders[key]);
-    ensureDir(join(syncDir, 'worktrees'));
-    if (!existsSync(join(folders.projectDir, 'project.json'))) atomicJson(join(folders.projectDir, 'project.json'), { schema_version: 1, project: project.id, repository_slug: project.repositorySlug ?? null });
-    if (!existsSync(join(folders.tree, AUDIT_TREE_MARKER))) atomicJson(join(folders.tree, AUDIT_TREE_MARKER), { kind: TREE_KIND, schema_version: 1, project: project.id });
+    ensureDir(join(syncDir, 'projects'), create);
+    for (const key of ['projectDir', 'tree', 'locks', 'index', 'bindings', 'capture', 'scratch', 'sync']) ensureDir(folders[key], create);
+    ensureDir(join(syncDir, 'worktrees'), create);
+    if (create && !existsSync(join(folders.projectDir, 'project.json'))) atomicJson(join(folders.projectDir, 'project.json'), { schema_version: 1, project: project.id, repository_slug: project.repositorySlug ?? null });
+    if (create && !existsSync(join(folders.tree, AUDIT_TREE_MARKER))) atomicJson(join(folders.tree, AUDIT_TREE_MARKER), { kind: TREE_KIND, schema_version: 1, project: project.id });
   } catch (error) {
     if (error?.code === PRECONDITION) throw error;
     throw precondition(SYNC_UNAVAILABLE, 'the audit sync store cannot be prepared; nothing was written');
@@ -221,9 +224,28 @@ export function registerWorktree(files) {
   return path;
 }
 
-/** index/<task-id>.json ({audit_id, task_path, created_at}), written before any task file. Returns the entry. */
+// Central tasks use the configuration loader's dated ID. Never derive an index
+// or queue name from an unchecked last segment (including command options).
+function centralTaskId(taskPath, tasksRoot) {
+  if (!genericTaskPath(taskPath) || !pathOK(taskPath)) return null;
+  const slash = taskPath.lastIndexOf('/');
+  const id = taskPath.slice(slash + 1);
+  if (tasksRoot !== null && taskPath.slice(0, slash) !== tasksRoot) return null;
+  const match = /^\d{4}-\d{2}-\d{2}-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(id);
+  if (!match || match[1].length > 60) return null;
+  return id;
+}
+
+function requireTaskId(files, taskPath) {
+  const id = centralTaskId(taskPath, files.project.tasksRoot);
+  if (!id || !files.project.tasksRoot) throw precondition('task-invalid', 'Expected a task ID directly under the configured task root.');
+  return id;
+}
+
+/** Start reserves the ID before task.json exists. Check the path, including any existing ancestors. */
 export function ensureTaskIndex(files, taskPath) {
-  const taskId = taskPath.split('/').at(-1);
+  const taskId = requireTaskId(files, taskPath);
+  files.path(taskPath);
   const path = join(files.store.index, taskId + '.json');
   const existing = readJson(path);
   if (existing) {
@@ -238,6 +260,7 @@ export function taskIndex(files, taskPath) { return readJson(join(files.store.in
 
 /** The task is in the local tree; otherwise the audit-task-not-local precondition (exit 3). */
 export function requireLocalTask(files, taskPath) {
+  requireTaskId(files, taskPath);
   let present = false;
   try { present = lstatSync(files.path(taskPath)).isDirectory(); } catch { present = false; }
   if (!present) throw precondition(TASK_NOT_LOCAL, NOT_LOCAL_MESSAGE, { task: taskPath });
@@ -552,9 +575,10 @@ function journalTaskFile(folder, taskDir, rel, source, context = null) {
   journalRevision(folder, taskDir, rel, source, context);
 }
 /** task-files onWrite for a central tree: journal the file just written by the runtime. */
-function journalTaskWrite(folders, taskPath, rel) {
-  if (typeof taskPath !== 'string' || typeof rel !== 'string') return;
-  journalTaskFile(join(folders.sync, taskPath.split('/').at(-1)), join(folders.tree, ...taskPath.split('/')), rel, 'runtime');
+function journalTaskWrite(folders, tasksRoot, taskPath, rel) {
+  const id = centralTaskId(taskPath, tasksRoot);
+  if (!id || typeof rel !== 'string') return;
+  journalTaskFile(join(folders.sync, id), join(folders.tree, ...taskPath.split('/')), rel, 'runtime');
 }
 /** task-record write observer for central trees: find the task through the index (keyed by task ID) and journal the file. */
 const indexCache = new Map();
@@ -563,8 +587,8 @@ function journalRecorderWrite(treeRoot, absPath) {
   const parts = absPath.slice(treeRoot.length + 1).split(sep);
   const projectDir = dirname(treeRoot);
   for (let index = 1; index < parts.length - 1; index++) {
-    if (!/^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*$/.test(parts[index])) continue;
     const taskPath = parts.slice(0, index + 1).join('/');
+    if (!centralTaskId(taskPath, null)) continue;
     const key = projectDir + '\0' + taskPath;
     if (!indexCache.has(key)) {
       let entry = null;
@@ -928,6 +952,15 @@ function summarize(files, taskPath, state, env, status, extra = {}) {
  * last_attempt_at and last_category (additive). `limits` (tests) replaces { connectMs, requestMs, totalMs } fields.
  */
 export async function syncTask(files, taskPath, { explicit = false, env = process.env, limits, deadlineAt = null } = {}) {
+  // Unlike start, sync must refer to an initialized local task. Check this
+  // before making any queue directories, taking locks or creating an index.
+  requireLocalTask(files, taskPath);
+  let task;
+  try { task = readJson(files.path(taskPath, 'task.json')); } catch { /* refused below */ }
+  if (task?.id !== taskPath.split('/').at(-1) || !['feature', 'bug'].includes(task.workflow) ||
+      (task.configuration && task.configuration.project_id !== files.project.id)) {
+    throw precondition('task-invalid', 'The local task metadata does not match the requested task.');
+  }
   const bounds = { ...(explicit ? EXPLICIT : AUTO), ...(limits ?? {}) };
   const startedMs = Date.now(), startedAt = new Date(startedMs).toISOString();
   const deadline = Number.isFinite(deadlineAt) ? deadlineAt : startedMs + bounds.totalMs;
@@ -1104,7 +1137,11 @@ function projectTasks(files) {
   const tasks = [];
   for (const name of listNames(files.store.index)) {
     if (!/^[a-z0-9][a-z0-9-]*\.json$/.test(name)) continue;
-    try { const entry = readJson(join(files.store.index, name)); if (typeof entry?.task_path === 'string' && pathOK(entry.task_path)) tasks.push(entry.task_path); } catch { /* skipped */ }
+    try {
+      const path = readJson(join(files.store.index, name))?.task_path;
+      // Store-wide status has no checkout configuration. Sync always has one.
+      if (centralTaskId(path, files.project.tasksRoot) === name.slice(0, -5)) tasks.push(path);
+    } catch { /* skipped */ }
   }
   return tasks;
 }
@@ -1400,7 +1437,15 @@ export async function syncMain(command, args, { files, env = process.env, requir
         results.push({ task: taskPath, status: 'pending', reason: 'deadline', category: 'budget', not_reached: true });
         continue;
       }
-      const result = await syncTask(files, taskPath, { explicit: true, env, deadlineAt });
+      let result;
+      try {
+        result = await syncTask(files, taskPath, { explicit: true, env, deadlineAt });
+      } catch (error) {
+        // Start reserves its index before writing task.json. A partial task
+        // must not prevent later tasks from uploading.
+        if (error?.code !== PRECONDITION || error.precondition !== 'task-invalid') throw error;
+        result = { status: 'error', category: 'error', reason: 'task-invalid' };
+      }
       if (result.reason === 'deadline') deadlineReached = true;
       results.push({ task: taskPath, ...result });
     }

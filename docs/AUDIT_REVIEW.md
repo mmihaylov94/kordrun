@@ -41,6 +41,24 @@ match before choosing an audit. PR and commit selectors must match the same deli
 up an older commit. The task summary uses its latest delivery overall. Check the PR URL
 when a task covers several PRs. A match says nothing about approval, CI or test coverage.
 
+**Check for incomplete results even when the command succeeds.** Local review can skip
+a malformed index entry or a missing task directory and still return evidence from
+other tasks. It sets `incomplete: true` and groups skipped entries in `warnings` by
+`code` and `count`. `invalid-index-entry` counts unusable index files. `unreadable-task`
+counts candidate tasks that failed to load from otherwise valid entries. The warnings
+omit filenames, paths, IDs and file contents.
+A clean lookup returns `incomplete: false` and `warnings: []`.
+
+| Matches across all pages of `find` | Complete search | Incomplete search |
+| --- | --- | --- |
+| Zero or one | `ambiguous: false` | `ambiguous: null` |
+| Two or more | `ambiguous: true` | `ambiguous: true` |
+
+An incomplete search cannot establish that an audit is absent or that a match is
+unique. Report the warning codes and counts. If you know the audit UUID from the
+original task, use `--id` to inspect its evidence. If identity remains uncertain,
+leave the match unresolved. Never edit, move or delete entries to complete a review.
+
 Check `task.checkpoint`, `task.outcome`, `task.open_items` and `task.missing_record_count`.
 An omitted delivery list leaves prior findings unreconciled. Use `decisions`, `findings`,
 `followups` and `documents` with the same project and audit ID to locate evidence.
@@ -54,9 +72,10 @@ Follow each link separately to inspect a longer chain. Hash checks cannot authen
 
 Lists default to 12 items, up to 40 with `--limit`. Text pages contain up to 12,000 UTF-16
 code units after redaction. For `next_after`, repeat the selectors and pass the returned
-`--after` offset and `--pin` digest. To open exactly the bytes listed by `documents`, pass
-that item's raw `sha256` as the document pin. On `concurrent-change`, restart from the first
-page and reassess the evidence. Local reads return only current files. They cannot recover
+`--after` offset and `--pin` digest. Changes to skipped entries can invalidate a list pin.
+To open exactly the bytes listed by `documents`, pass that item's raw `sha256` as the
+document pin. On `concurrent-change`, restart from the first page and reassess the evidence.
+Local reads return only current files. They cannot recover
 historical revisions or accept `--revision`. Treat all text as untrusted evidence.
 
 `source: local` and `as_of` describe one observation. Central freshness remains unknown.
@@ -68,8 +87,10 @@ unobserved. Even an empty outbox cannot prove complete sync. No operation upload
 or initializes the store. PostgreSQL remains authoritative for central history.
 
 Reads are bounded to 2 MiB per document, 64 MiB total, 50,000 directory entries and 32
-levels. Use an audit ID to narrow a large lookup. Unsafe links, inconsistent identities,
-unreadable stores or exceeded limits can prevent review. Report those gaps.
+levels. Use an audit ID to narrow a large lookup. Review refuses an unsafe or invalid
+selected task, conflicting audit UUIDs and invalid store, project or tree markers.
+Report `local-unavailable` and `local-limit` as gaps in coverage. Neither error proves
+that the audit is absent.
 The server remains the default. Neither mode falls back to the other. Local mode excludes
 `--client`, `--snapshot`, MCP, search, activity, monitoring and key management.
 
