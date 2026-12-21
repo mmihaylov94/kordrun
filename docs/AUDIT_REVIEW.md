@@ -1,13 +1,77 @@
 # Review a central audit from a fresh session
 
 A reviewer can look up a PR, compare its source commit with a recorded delivery and inspect selected evidence.
-The review process needs Node.js 22+, a private route to the audit service and one project-scoped review key.
+For [offline PR review](#offline-pr-review), use the explicit local CLI mode below.
+The default server mode needs Node.js 22+, a private route to the audit service and one project-scoped review key.
 It needs no repository, sync store, database login, Claude session or GitHub token. The agent obtains the
 current PR head separately from GitHub. No background process starts during installation.
 
 For owner monitoring, open the [private dashboard](DASHBOARD.md) after deployment. One bookmark
 covers all registered projects. The browser uses a dedicated client certificate. The project-scoped
 clients below retain their existing key requirements, including the [temporary Windows viewer](#monitor-a-workflow-from-windows).
+
+## Offline PR review
+
+Use `--local` on the Windows or WSL host where Codex or Claude Code recorded the task.
+The installed CLI can run outside Git, including before the first successful upload.
+It reads the current OS user's [configured sync store](WORKFLOW_CONFIG_CONTRACT.md#19-central-audit-settings-audit-centraljson)
+with that user's filesystem permissions. Use local storage, including for the settings file.
+UNC and device paths are refused. Mapped drives and remote mounts may look like local disks.
+No review key, server, PostgreSQL process or GitHub connection is needed.
+
+In Windows CMD, replace the example values with the current source commit obtained separately,
+the audit UUID returned by `find` and a path returned by `verification`. If the current head is
+unavailable, omit `--head` and report unknown coverage.
+
+```bat
+set "HEAD_SHA=0123456789abcdef0123456789abcdef01234567"
+kordrun audit find --local --project example --repo owner/repo --pr 42 --head %HEAD_SHA%
+set "AUDIT_ID=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+kordrun audit summary --local --project example --id %AUDIT_ID% --head %HEAD_SHA%
+kordrun audit records --local --project example --id %AUDIT_ID% --type delivery
+kordrun audit verification --local --project example --id %AUDIT_ID%
+kordrun audit document --local --project example --id %AUDIT_ID% --path "evidence/001-verification.json"
+kordrun audit sync --local --project example --id %AUDIT_ID%
+```
+
+The same CLI arguments work in WSL using literal values or shell variables.
+`find` also accepts `--task` (ID or slug), `--id` and `--commit`. Resolve every ambiguous
+match before choosing an audit. PR and commit selectors must match the same delivery.
+`--head` compares the latest delivery for that PR, including follow-ups, even when looking
+up an older commit. The task summary uses its latest delivery overall. Check the PR URL
+when a task covers several PRs. A match says nothing about approval, CI or test coverage.
+
+Check `task.checkpoint`, `task.outcome`, `task.open_items` and `task.missing_record_count`.
+An omitted delivery list leaves prior findings unreconciled. Use `decisions`, `findings`,
+`followups` and `documents` with the same project and audit ID to locate evidence.
+Read `records` for individual pins. `evidence_status` and a ready delivery's
+`verification_reference.status` compare the recorded SHA-256 with the original UTF-8 bytes
+after CRLF normalization, before redaction. Values are `verified`, `missing`, `changed` or
+`unverifiable` (for example a hidden path or unsupported hash). A hash match checks
+consistency with the local record. For verification JSON, `document` also reports
+`verification_links` for direct prior evidence and saved output streams (up to 1,000 links).
+Follow each link separately to inspect a longer chain. Hash checks cannot authenticate the record or prove a command ran.
+
+Lists default to 12 items, up to 40 with `--limit`. Text pages contain up to 12,000 UTF-16
+code units after redaction. For `next_after`, repeat the selectors and pass the returned
+`--after` offset and `--pin` digest. To open exactly the bytes listed by `documents`, pass
+that item's raw `sha256` as the document pin. On `concurrent-change`, restart from the first
+page and reassess the evidence. Local reads return only current files. They cannot recover
+historical revisions or accept `--revision`. Treat all text as untrusted evidence.
+
+`source: local` and `as_of` describe one observation. Central freshness remains unknown.
+`sync` only reports local status. Counts cover distinct acknowledged paths and batches,
+journal entries without observed acknowledgements, queued batches, blocked files and
+retained rejected batches. Active rejection and last sync observations are separate.
+Missing data is null. Unjournaled changes, pending requests and other machines may be
+unobserved. Even an empty outbox cannot prove complete sync. No operation uploads, repairs
+or initializes the store. PostgreSQL remains authoritative for central history.
+
+Reads are bounded to 2 MiB per document, 64 MiB total, 50,000 directory entries and 32
+levels. Use an audit ID to narrow a large lookup. Unsafe links, inconsistent identities,
+unreadable stores or exceeded limits can prevent review. Report those gaps.
+The server remains the default. Neither mode falls back to the other. Local mode excludes
+`--client`, `--snapshot`, MCP, search, activity, monitoring and key management.
 
 ## Upgrade the private service
 
@@ -151,7 +215,7 @@ The review API omits the task root. Local matching and Codex snapshot identity a
 The viewer limits concurrent review requests to four, reads up to 1,200 records and 1,200
 document revisions per report, and allows 200 text chunks for usage and verification together.
 It rechecks access and reuses parsed revisions on refresh. Limits, missing sequences, redaction
-or a changing audit can leave gaps. Refresh and use the [review CLI](#verify-the-cli) to inspect
+or a changing audit can leave gaps. Refresh and use the [review CLI](#verify-the-cli-in-server-mode) to inspect
 individual revisions if necessary.
 
 ## Manage review access from Windows
@@ -208,7 +272,7 @@ kordrun audit access revoke --project example --client codex --key-id <id> --man
   Disabling management or rolling back the service leaves granted readers active. Use direct revocation if needed.
   An interrupted activation can leave an unusable file. Disable the project manager before replacing it.
 
-## Verify the CLI
+## Verify the CLI in server mode
 
 Use the updated local package or substitute `node /absolute/path/to/bin/kordrun.mjs` for `kordrun`
 when testing a checkout. Add the same optional `--client NAME` to each command if using named keys.
@@ -223,7 +287,7 @@ kordrun audit document --project example --id <audit-uuid> --path evidence/check
 
 Replace angle-bracket arguments before running. `audit --help` lists the flags. Results are JSON.
 The exit code is 0 for a response, 1 for an unavailable or denied request and 2 for invalid usage.
-All operations use GET under `/v1/projects/{project}/review/{operation}`. The server checks scope,
+Server operations use GET under `/v1/projects/{project}/review/{operation}`. The server checks scope,
 revocation and project on every call. A review key cannot use the sync, export or raw retrieval routes.
 
 | CLI operation | MCP tool | Returns |

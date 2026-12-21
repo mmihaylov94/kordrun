@@ -2,6 +2,8 @@
 // Path rules and hashes come from the shared root module so the runtime and the service agree.
 import { createHash } from 'node:crypto';
 import { isTransientAuditFile, isUtf8, pathOK, sha256Raw, sha256Utf8Lf } from '../../tools/workflow/audit-hash.mjs';
+import { documentKind } from '../../tools/cli/audit-view.mjs';
+export { documentKind };
 import { HttpError } from './errors.mjs';
 
 export { pathOK, isTransientAuditFile };
@@ -48,27 +50,6 @@ function exactKeys(value, allowed, required, where, code = 'invalid-batch') {
   if (unknown.length) throw invalid(code, where + ' has unknown fields.', { fields: unknown.slice(0, 20) });
   const missing = required.filter(key => !Object.hasOwn(value, key));
   if (missing.length) throw invalid(code, where + ' is missing fields.', { fields: missing });
-}
-
-/** Advisory document kind and follow-up link for a task-relative path; the path stays authoritative. */
-export function documentKind(path) {
-  let rest = path, followUp = null;
-  const match = /^follow-ups\/(F[0-9]{3,6})\/(.+)$/.exec(path);
-  if (match) { followUp = match[1]; rest = match[2]; }
-  let kind = 'other';
-  if (rest.startsWith('prompts/')) kind = 'prompt';
-  else if (rest.startsWith('clarifications/')) kind = 'clarification';
-  else if (rest.startsWith('plan/')) kind = 'plan';
-  else if (rest.startsWith('decisions/')) kind = 'decision';
-  else if (/^agents\/[^/]+-prompt\.md$/.test(rest)) kind = 'agent-prompt';
-  else if (/^agents\/[^/]+-result\.md$/.test(rest)) kind = 'agent-result';
-  else if (rest.startsWith('reviews/') || rest.startsWith('critiques/')) kind = 'review';
-  else if (rest.startsWith('evidence/')) kind = 'verification';
-  else if (rest.startsWith('config/')) kind = 'config-provenance';
-  else if (rest.startsWith('outcomes/')) kind = 'outcome';
-  else if (rest.startsWith('records/')) kind = 'record';
-  else if (rest === 'status.md' || rest === 'agents/execution.md') kind = 'view';
-  return { kind, followUp };
 }
 
 /** A task-relative document path accepted by the service: the shared pathOK rule, and not a lock/temporary file. */

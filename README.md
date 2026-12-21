@@ -33,6 +33,11 @@ It runs separately from the packaged CLI and has no access to agent keys.
 
 ## Read a central audit
 
+For a task that never uploaded, [review this user's local evidence](docs/AUDIT_REVIEW.md#offline-pr-review)
+with `kordrun audit find --local --project example --repo owner/repo --pr 42`.
+This works outside a checkout on Windows or WSL with the configured sync store.
+Central history remains authoritative. Local review never contacts the service.
+
 Owners can [enable review access once per project](docs/AUDIT_REVIEW.md#manage-review-access-from-windows)
 and use `kordrun audit access grant`, `list` and `revoke` from Windows without a database login.
 Keep the management file separate from agent credentials.

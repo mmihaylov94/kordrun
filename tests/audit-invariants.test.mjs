@@ -188,15 +188,15 @@ test('no file of the root tarball imports pg, and only the test harness creates 
   assert.deepEqual(loaders, ['tests/pg-harness.mjs']);
 });
 
-test('the service package imports pg only in lib/db.mjs and only shared audit helpers and portable monitor projections from outside itself', () => {
+test('the service package imports pg only in lib/db.mjs and only shared audit helpers and portable review projections from outside itself', () => {
   assert.ok(existsSync(join(root, 'service', 'lib', 'db.mjs')), 'service/lib/db.mjs exists');
   const files = walk(join(root, 'service'), path => /\.(?:mjs|js|cjs)$/.test(path));
   const importers = files.filter(path => PG_IMPORTS.some(pattern => pattern.test(readFileSync(path, 'utf8')))).map(rel);
   assert.deepEqual(importers, ['service/lib/db.mjs']);
   const allowedRoot = new Set(['tools/workflow/audit-hash.mjs', 'tools/workflow/audit-central-config.mjs',
-    'tools/cli/monitor-core.mjs', 'tools/cli/monitor-usage.mjs']);
+    'tools/cli/monitor-core.mjs', 'tools/cli/monitor-usage.mjs', 'tools/cli/audit-view.mjs']);
   // A dashboard projection must never pull in the CLI's filesystem, credentials or local queue adapter.
-  for (const name of ['tools/cli/monitor-core.mjs', 'tools/cli/monitor-usage.mjs']) {
+  for (const name of ['tools/cli/monitor-core.mjs', 'tools/cli/monitor-usage.mjs', 'tools/cli/audit-view.mjs']) {
     for (const [, specifier] of read(name).matchAll(/(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]/g)) {
       assert.ok(['../workflow/audit-hash.mjs', './monitor-usage.mjs'].includes(specifier), name + ' imports ' + specifier);
     }

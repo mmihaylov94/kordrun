@@ -2,6 +2,7 @@
 // bookkeeping, every crash window, A to B to A, request acks, rejection handling, blocked files, the summary, status gating and the
 // precondition exits. The runtime runs as real child processes; the fake service answers in this process. No PostgreSQL.
 import test from 'node:test';
+import { main } from '../tools/cli/main.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -160,6 +161,15 @@ test('a task starts, records and resumes with the service down: exit 0, a pendin
   assert.ok(w.outbox().length >= 1, 'a batch is waiting');
   assert.ok(w.state().backoff_until, 'the failure set a backoff');
   const before = w.service.attempts;
+  // Read a runtime-created config-resolution and task hash while the first batch is still offline.
+  let local;
+  assert.equal(await main(['audit', 'summary', '--local', '--project', PROJECT, '--id', started.audit.audit_id], {
+    env: w.env, out: line => { local = JSON.parse(line); },
+  }), 0, JSON.stringify(local));
+  assert.equal(local.task.checkpoint.event.stage, 'implement');
+  assert.equal(local.sync.outbox_batches, w.outbox().length);
+  assert.ok(local.sync.pending_revisions > 0);
+  assert.equal(w.service.attempts, before);
   assert.equal((await w.record()).status, 0);
   assert.equal(w.service.attempts, before, 'automatic sync is skipped while in backoff');
   assert.deepEqual(w.gitStatus(), [], 'the checkout is clean');
