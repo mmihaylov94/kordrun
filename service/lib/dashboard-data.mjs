@@ -25,6 +25,7 @@ const required = {
   documents: ['id', 'task_id', 'follow_up_id', 'path', 'kind'],
   document_revisions: ['id', 'document_id', 'revision', 'size', 'sha256_raw', 'sha256_utf8_lf', 'ingested_at', 'content'],
   requests: ['task_id', ...TOKEN_FIELDS],
+  claude_request_usage: ['project_id', 'task_id', 'scope', 'role', 'model', 'effort', ...TOKEN_FIELDS],
 };
 
 export async function checkDashboardRole(pool, schema) {

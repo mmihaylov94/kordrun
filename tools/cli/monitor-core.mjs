@@ -257,8 +257,11 @@ export function createMonitor({ project, repo, call, localStatus = () => null })
       if (timeline.some(entry => entry.type === 'dispatch' && entry.at > codex.captured_at)) issues.add('dispatch-after-snapshot');
       codex = { ...codex, status: codex.status === 'observed' && issues.size ? 'partial' : codex.status, issues: [...issues] };
     }
-    try { claude = claudeUsage((await read('activity', { id, limit: 1 })).requests); }
-    catch (error) { gap(error, gaps, 'Request data unavailable.'); }
+    try {
+      const activity = await read('activity', { id, limit: 1 });
+      claude = claudeUsage(activity.requests, activity.claude_usage);
+      if (claude && activity.claude_usage && !claude.breakdown) gaps.add('Claude breakdown could not be verified.');
+    } catch (error) { gap(error, gaps, 'Request data unavailable.'); }
 
     for (const ref of latest.values()) {
       try {

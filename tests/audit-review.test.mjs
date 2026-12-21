@@ -12,6 +12,7 @@ import { Readable, Writable } from 'node:stream';
 import { main } from '../tools/cli/main.mjs';
 import { reviewer } from '../tools/cli/audit-review.mjs';
 import { localStatus } from '../tools/cli/monitor-local.mjs';
+import { assertUsage, expectedActivity } from './claude-usage-fixture.mjs';
 
 const project = 'example';
 const credential = 'kordrun-ar1.' + 'a'.repeat(16) + '.' + 'b'.repeat(43);
@@ -162,6 +163,32 @@ test('HTTPS requires a trusted certificate and supports an explicit private CA',
   assert.equal((await call('doctor')).error, 'tls-failed');
   configure(url, { ca_file: cert });
   assert.equal((await call('doctor')).ok, true);
+});
+
+test('CLI and existing MCP activity tool preserve task-wide groups on a one-event page', async t => {
+  const { configure, env } = fixture(t);
+  const id = 'aaaaaaaa-abcd-4123-a567-000000000001';
+  const reply = { ...serverReply, task: { audit_id: id }, ...expectedActivity(), items: [{ sequence: 1 }], next_after: 1 };
+  for (const key of Object.keys(reply.requests)) reply.requests[key] = Number(reply.requests[key]);
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    assert.equal(url.pathname, '/v1/projects/example/review/activity');
+    assert.equal(url.searchParams.get('id'), id);
+    assert.equal(url.searchParams.get('limit'), '1');
+    res.end(JSON.stringify(reply));
+  });
+  configure('http://' + await start(t, server));
+  let cli, mcp;
+  assert.equal(await main(['audit', 'activity', '--project', project, '--id', id, '--limit', '1'],
+    { env, out: text => { cli = JSON.parse(text); } }), 0);
+  assertUsage(cli, 'api');
+  const params = { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientInfo': { name: 'fixture', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} },
+    name: 'get_agent_activity', arguments: { id, limit: 1 } };
+  const input = Readable.from([JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }) + '\n']);
+  const output = new Writable({ write(chunk, _, done) { mcp = JSON.parse(chunk.toString()); done(); } });
+  assert.equal(await main(['mcp', 'serve', '--project', project], { env, input, output }), 0);
+  assert.deepEqual(JSON.parse(mcp.result.content[0].text), cli);
 });
 
 test('isolated MCP sessions expose read tools and sanitized errors even without any service access', async () => {

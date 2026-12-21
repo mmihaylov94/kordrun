@@ -382,6 +382,24 @@ source label. The official docs give only example `query_source` values (such as
 undocumented internals. They were checked against Claude Code 2.1.334 (CLI) and 2.1.336 (VS Code
 bundled binary) on 2026-12-04; unknown or future labels stay unattributed.
 
+**Central Claude activity.** The [task dashboard](DASHBOARD.md#claude-usage) reads only
+stored requests. Normal sync selects explicitly bound Claude sessions, filters out Codex
+and sends `dispatch_key: null`. A request can have an agent ID without an agent type.
+The session binding file stays local. Ingestion creates a project session from the upload
+and keeps its first task association. Coordinator attribution therefore requires a matching
+session row, task, project and raw session ID plus a main-thread source and no worker evidence.
+This trusts the bound-only uploader. PostgreSQL cannot independently authenticate a local
+binding in a forged upload. A missing or contradictory association cannot establish coordinator use.
+
+An agent ID, matching dispatch link or Kordrun agent type can establish worker scope.
+Only recognized built-in roles appear by name. Conflicting evidence or an unrecognized role
+leaves the worker’s role unknown.
+The projection checks task dispatch and result records because the runtime ID may first
+appear on a result. Consistent resumes can establish one role but cannot partition costs
+between activations. A worker with ambiguous role evidence stays in the worker total.
+Ingestion deduplicates by project and source key. The report counts each stored row once
+and never deduplicates by guessed identity or timing. Unseen requests remain unmeasurable.
+
 Unidentified stop-only agent observations are shown separately in Markdown. The derived
 observation_kind is unidentified_lifecycle only for a stopped agent row with no role, start,
 completed-call evidence or captured API requests. JSON/CSV preserve the original scope, rows and

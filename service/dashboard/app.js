@@ -252,6 +252,117 @@ function timeline(r) {
   if (r.documents.length) docs.append(table('Evidence revisions', ['Document', 'Received'], r.documents.map(d => [revision(d), time(d.ingested_at)])));
   return el('section', 'panel pad', el('div', 'bar', el('h2', '', 'Timeline'), el('label', '', failed, ' Failures only')), docs, rows);
 }
+const dimensions = new Map([
+  ['by_scope', 'Scope'], ['by_role', 'Agent role'], ['by_model', 'Observed model'], ['by_effort', 'Observed effort'],
+]);
+const metrics = new Map([
+  ['known_tokens', 'Tokens'], ['share_percent', 'Share'], ['requests', 'Requests'], ['duration_ms', 'Summed time'],
+  ['input_tokens', 'Input'], ['output_tokens', 'Output'], ['cache_read_tokens', 'Cache read'], ['cache_write_tokens', 'Cache write'],
+]);
+function groupName(label) {
+  if (label === 'worker') return 'Workers';
+  if (label === 'unknown_worker') return 'Worker · unknown role';
+  if (label === 'other') return 'Other models';
+  if (label.startsWith('claude-')) return label;
+  const name = label.replace('kordrun:', '').replaceAll('-', ' ');
+  return name[0].toUpperCase() + name.slice(1);
+}
+function measure(row, key) {
+  const value = row[key];
+  if (key === 'share_percent') {
+    if (value === null) return '—';
+    const bar = el('progress');
+    bar.setAttribute('aria-hidden', 'true');
+    bar.max = 100;
+    bar.value = value;
+    const percent = value > 0 && value < 0.1 ? '<0.1' : value < 100 && value > 99.9 ? '>99.9' :
+      value.toLocaleString('en-US', { maximumFractionDigits: 1 });
+    return el('span', 'share', bar, percent + '%');
+  }
+  const missing = row[key + '_unknown'];
+  const note = missing ? num(missing) + ' missing' :
+    key === 'known_tokens' && value !== null && row.total_tokens === null ? 'Known only' : null;
+  const text = key === 'duration_ms' && value !== null ? num(value) + ' ms' : num(value);
+  return el('span', '', text, note && el('small', 'amber', note));
+}
+
+function claudePanel(a) {
+  const section = el('section', 'panel pad');
+  section.id = 'claude-usage';
+  const picker = el('select'), sort = el('select');
+  picker.id = 'claude-dimension';
+  sort.id = 'claude-sort';
+  for (const [value, title] of dimensions) picker.add(new Option(title, value));
+  for (const [key, title] of metrics) sort.add(new Option(title, key));
+  // Retain the reader's view across refreshes in the same task.
+  picker.value = $('#claude-dimension')?.value ?? 'by_scope';
+  sort.value = $('#claude-sort')?.value ?? 'known_tokens';
+  let ascending = $('#claude-usage [aria-sort]')?.getAttribute('aria-sort') === 'ascending';
+  const order = button('', () => changeSort(sort.value));
+  order.id = 'claude-order';
+  const heading = el('h2', '', 'Claude usage ', el('span', 'count',
+    a.known_tokens === null ? 'Tokens unknown' : num(a.known_tokens) + (a.total_tokens === null ? ' known tokens' : ' tokens')));
+  const controls = el('div', 'actions', el('label', '', 'Group by ', picker),
+    el('div', 'mobile-sort', el('label', '', 'Sort by ', sort), order));
+  section.append(el('div', 'bar', heading, controls));
+  const requests = (dimension, label) => a.breakdown[dimension].find(row => row.label === label)?.requests ?? 0;
+  const workers = requests('by_scope', 'worker');
+  section.append(sub(num(a.requests - requests('by_scope', 'unattributed')) + ' of ' + num(a.requests) +
+    ' requests attributed' + (workers ? ' · Role known for ' +
+      num(workers - requests('by_role', 'unknown_worker')) + ' of ' + num(workers) + ' worker requests' : '') +
+    ' · Request times are summed and can overlap.'));
+  if (a.status === 'partial') section.append(el('p', 'note',
+    'Partial measurements. Missing counts refer to requests. ' + (a.total_tokens === null
+      ? 'Task tokens are incomplete, so shares are unavailable.' : 'Summed time includes measured durations only.')));
+  if (a.total_tokens === 0) section.append(sub('Shares are unavailable for a zero token total.'));
+
+  const head = el('tr'), body = el('tbody'), foot = el('tfoot');
+  const grid = el('table', '', el('thead', '', head), body, foot);
+  grid.setAttribute('aria-label', 'Claude usage');
+  section.append(el('div', 'scroll', grid));
+  const name = el('th');
+  head.append(name);
+  for (const [key, title] of metrics) {
+    const control = button(title, () => changeSort(key));
+    control.id = 'sort-' + key;
+    head.append(el('th', '', control));
+  }
+  function line(row, title) {
+    const label = el('th', '', title);
+    label.scope = 'row';
+    const tr = el('tr', '', label);
+    for (const [key, text] of metrics) {
+      const cell = el('td', '', measure(row, key));
+      cell.dataset.metric = text;
+      tr.append(cell);
+    }
+    return tr;
+  }
+  foot.append(line({ ...a, share_percent: a.total_tokens ? 100 : null }, 'All requests'));
+  function changeSort(key) {
+    ascending = key === sort.value && !ascending;
+    sort.value = key;
+    render();
+  }
+  function render() {
+    const key = sort.value;
+    name.textContent = dimensions.get(picker.value);
+    order.textContent = ascending ? '↑' : '↓';
+    order.setAttribute('aria-label', ascending ? 'Sort descending' : 'Sort ascending');
+    head.querySelector('[aria-sort]')?.removeAttribute('aria-sort');
+    head.querySelector('#sort-' + key).parentElement.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+    const rows = [...a.breakdown[picker.value]].sort((x, y) => {
+      if ((x[key] === null) !== (y[key] === null)) return x[key] === null ? 1 : -1;
+      return (ascending ? x[key] - y[key] : y[key] - x[key]) || x.label.localeCompare(y.label);
+    });
+    body.replaceChildren(...rows.map(row => line(row, groupName(row.label))));
+  }
+  picker.onchange = render;
+  sort.onchange = () => { ascending = false; render(); };
+  render();
+  return section;
+}
+
 function usage(c, a) {
   const panel = el('section', 'panel pad', el('h2', '', 'Provider usage'));
   panel.append(el('h3', '', 'Codex · ' + (c?.status ?? 'unknown')));
@@ -271,6 +382,7 @@ function usage(c, a) {
     settings.open = Boolean($('.settings')?.open);
     panel.append(settings);
   } else panel.append(sub('No valid scoped snapshot available.'));
+  if (a?.breakdown) return panel;
   panel.append(el('h3', '', 'Claude · ' + (a?.status ?? 'unknown')));
   if (a) panel.append(el('b', '', num(a.total_tokens) + ' tokens · ' + num(a.requests) + ' requests'),
     sub('Input ' + num(a.input_tokens) + ' · Output ' + num(a.output_tokens)),
@@ -300,7 +412,10 @@ function renderReport(r) {
     table('Executed checks', ['Command', 'Runs', 'Failed', 'Time'], r.checks.map(c =>
       [c.command_id, c.runs, el('span', c.failed ? 'bad' : '', c.failed), duration(c.duration_ms)])) :
     sub('No execution details available.'));
-  content.replaceChildren(info, el('div', 'columns', timeline(r), el('aside', '', checks, usage(r.codex, r.claude))));
+  const columns = el('div', 'columns', timeline(r), el('aside', '', checks, usage(r.codex, r.claude)));
+  const analytics = r.claude?.breakdown && claudePanel(r.claude);
+  content.replaceChildren(info, columns);
+  if (analytics) columns.before(analytics);
 }
 
 async function get(name, params, controller) {

@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from 'node:path';
 import { requestSourceKey, sha256Raw, sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
 import { fetchRetrySocket, setupPostgres, REPO_ROOT } from './pg-harness.mjs';
+import { assertUsage, dispatch, events, requestRow, usageRequests } from './claude-usage-fixture.mjs';
 
 const pg = await setupPostgres();
 const skip = pg.skip ? pg.skip : false;
@@ -215,6 +216,129 @@ test('review credentials cannot upload, export, change projects or survive revoc
   refused(await http('GET', base + 'review/summary?id=' + foreign.audit_id, { token }), 404, 'not-found');
   assert.equal(pg.cli(['credential', 'revoke', '--key-id', key.keyId, '--reason', 'fixture']).status, 0);
   refused(await http('GET', base + 'review/doctor', { token }), 401, 'credential-revoked');
+});
+
+test('Claude activity counts each synced request once across pages, resumes, replays and projects', { skip }, async () => {
+  const token = issue('usage', 'reader', 'audit:read').token;
+  const upload = issue('usage', 'sync').token;
+  const send = batch => post('usage', upload, batch).then(response => ok(response));
+  const read = (task, after = 0) => http('GET', '/v1/projects/usage/review/activity?id=' +
+    task.audit_id + '&limit=1&after=' + after, { token }).then(response => ok(response));
+  const task = taskOf('analytics');
+  const batch = batchOf(task, events.map((e, i) => record(i + 1, e)), usageRequests());
+  assert.deepEqual((await send(batch)).requests, { inserted: 6, existing: 0 });
+  assert.equal((await send(batch)).status, 'replayed');
+  assert.deepEqual((await send({ ...batch, idempotency_key: hex64() })).requests, { inserted: 0, existing: 6 });
+
+  // Even identical session, source and runtime IDs in a different project cannot affect the task.
+  const foreign = taskOf(task.slug);
+  ok(await post('proj-a', creds.a.token, batchOf(foreign, [
+    record(1, dispatch('D001', 'W-plan', 'plan-critic', 'private-plan')),
+  ], usageRequests().slice(0, 2))));
+  const route = '/v1/projects/usage/review/activity?id=';
+  refused(await http('GET', route + foreign.audit_id, { token }), 404, 'not-found');
+  refused(await http('GET', route + task.audit_id, { token: upload }), 403, 'scope-denied');
+  refused(await http('GET', route + task.audit_id, { token: creds.b.token }), 403, 'project-mismatch');
+  const first = await read(task);
+  assert.equal(first.next_after, 1);
+  assert.equal(first.items.length, 1);
+  assertUsage(first, 'api');
+  const last = await read(task, events.length - 1);
+  assert.equal(last.next_after, null);
+  assert.equal(last.items[0].sequence, events.length);
+  assert.deepEqual(last.claude_usage, first.claude_usage);
+  assert.deepEqual(last.requests, first.requests);
+  assert.doesNotMatch(JSON.stringify(first), /private-|session_id|agent_id|runtime_id/);
+
+  const conflict = taskOf('conflicting-evidence');
+  const evidence = [
+    dispatch('D001', 'W-one', 'planner', 'one'),
+    { type: 'result', dispatch_id: 'D001', runtime_id: 'two' }, // each runtime otherwise unique
+    dispatch('D002', 'W-two', 'plan-critic', 'shared'),
+    dispatch('D003', 'W-three', 'planner', 'shared'),
+    dispatch('D004', 'W-four', 'planner', 'linked'),
+    dispatch('D005', 'W-five', 'plan-critic', 'other'),
+    dispatch('D006', 'W-six', '<script>private-secret</script>', 'unsafe'),
+    dispatch('D007', 'W-seven', 'planner', 'repeated'),
+    dispatch('D007', 'W-seven', 'implementer', 'repeated'),
+    dispatch('D008', 'W-eight', 'planner', 'role-mismatch'),
+  ];
+  const workers = ['one', 'two', 'shared', 'linked', 'unsafe', 'repeated', 'role-mismatch'].map(agent_id =>
+    requestRow(agent_id, { agent_id, session_id: 'conflict' }));
+  workers[3].dispatch_key = 'D005'; // explicit link contradicts runtime
+  workers[6].agent_type = workers[6].raw.agent_type = 'kordrun:implementer';
+  await send(batchOf(conflict, evidence.map((e, i) => record(i + 1, e)), workers));
+  const ambiguous = await read(conflict);
+  assert.deepEqual(ambiguous.claude_usage.by_role.map(r => [r.label, r.total]), [['unknown_worker', '7']]);
+  assert.equal(ambiguous.claude_usage.by_scope[0].label, 'worker');
+
+  const invalid = taskOf('binding-evidence');
+  const mismatched = requestRow('mismatch', { session_id: 'valid-binding' });
+  mismatched.raw.session_id = 'different';
+  await send(batchOf(invalid, [], [
+    requestRow('cross-task'), // private-session already belongs to task
+    mismatched, requestRow('absent', { session_id: null }),
+    requestRow('codex', { session_id: 'codex.synthetic' }),
+    requestRow('bad-id', { session_id: 'valid-binding', agent_id: 17 }),
+    requestRow('no-source', { session_id: 'valid-binding', query_source: null }),
+    requestRow('bound', { session_id: 'valid-binding', query_source: 'repl_main_thread' }),
+  ]));
+  const scopes = (await read(invalid)).claude_usage.by_scope;
+  assert.deepEqual(Object.fromEntries(scopes.map(r => [r.label, r.total])), { coordinator: '1', unattributed: '6' });
+});
+
+test('Claude activity preserves partial counters, zero totals, duration gaps and bounded safe labels', { skip }, async () => {
+  const token = issue('counters', 'reader', 'audit:read').token;
+  const upload = issue('counters', 'sync').token;
+  async function measure(slug, rows) {
+    const task = taskOf(slug);
+    ok(await post('counters', upload, batchOf(task, [record(1)], rows)));
+    return ok(await http('GET', '/v1/projects/counters/review/activity?id=' + task.audit_id, { token }));
+  }
+  const empty = await measure('empty', []);
+  assert.equal(empty.requests.total, 0);
+  assert.deepEqual(empty.claude_usage, { by_scope: [], by_role: [], by_model: [], by_effort: [] });
+  const zero = await measure('zero', [requestRow('zero')]);
+  for (const [r] of Object.values(zero.claude_usage)) {
+    assert.equal(r.total_tokens, '0');
+    assert.equal(r.share_percent, null);
+  }
+  const partial = await measure('partial', [
+    requestRow('missing', { session_id: 'partial', counts: [null, 1, 0, null, 2] }),
+    requestRow('known', { session_id: 'partial', counts: [2, 0, 3, null, 0] }),
+    requestRow('complete', { session_id: 'partial', query_source: 'compact', counts: [1, 0, 0, 0, 0] }),
+  ]);
+  assert.equal(partial.requests.input_tokens, 3);
+  assert.equal(partial.requests.input_tokens_unknown, 1);
+  const c = partial.claude_usage.by_scope.find(r => r.label === 'coordinator');
+  assert.deepEqual([c.input_tokens, c.input_tokens_unknown, c.cache_write_tokens, c.cache_write_tokens_unknown,
+    c.total_tokens], ['2', '1', null, '2', null]);
+  for (const rows of Object.values(partial.claude_usage)) {
+    assert.ok(rows.every(r => r.share_percent === null));
+    assert.equal(rows.reduce((sum, r) => sum + Number(r.cache_write_tokens_unknown), 0), 2);
+    assert.equal(rows.reduce((sum, r) => sum + Number(r.input_tokens), 0), 3);
+  }
+  const unsafe = requestRow('unsafe', { session_id: 'duration', counts: [0, 4, 0, 0, null],
+    observed_model: '<img src=x onerror=alert(1)>', observed_effort: 'private-secret' });
+  const missing = requestRow('unobserved', { session_id: 'duration', counts: [0, 0, 0, 1, 0] });
+  Object.assign(missing, { configured_model: 'opus', requested_model: 'sonnet', configured_effort: 'low', requested_effort: 'high' });
+  const duration = await measure('duration', [unsafe, missing]);
+  for (const rows of Object.values(duration.claude_usage)) {
+    assert.equal(rows.length, 1);
+    const [r] = rows;
+    assert.deepEqual([r.duration_ms, r.duration_ms_unknown, r.total_tokens, r.share_percent], ['0', '1', '5', 100]);
+  }
+  assert.equal(duration.claude_usage.by_model[0].label, 'unknown');
+  assert.equal(duration.claude_usage.by_effort[0].label, 'unknown');
+  assert.doesNotMatch(JSON.stringify(duration), /onerror|private-|opus|sonnet/);
+
+  const many = await measure('overflow', Array.from({ length: 100 }, (_, i) =>
+    requestRow('model-' + i, { session_id: 'many', observed_model: 'claude-sonnet-4-' + i, counts: [1, 0, 0, 0, 0] })));
+  const models = many.claude_usage.by_model;
+  assert.ok(models.length <= 66 && models.some(r => r.label === 'other'));
+  assert.equal(models.reduce((sum, r) => sum + Number(r.total_tokens), 0), 100);
+  assert.equal(models.reduce((sum, r) => sum + Number(r.total), 0), 100);
+  assert.ok(Buffer.byteLength(JSON.stringify(many)) < 2 * 1024 * 1024);
 });
 
 test('review resolves deliveries, reports ambiguity and gaps, pins evidence and redacts before paging', { skip }, async () => {

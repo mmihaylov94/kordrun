@@ -24,18 +24,81 @@ function sum(values) {
   return known.length && count(result) ? result : null;
 }
 
-// The review activity endpoint contains only Claude request columns. These
-// four token categories are additive under audit-report.mjs's definition.
-export function claudeUsage(activity) {
+// The four Claude counters are additive. Keep measured subtotals separate
+// from complete totals and their percentages. Duration can be partial alone.
+const tokenFields = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens'];
+const measurements = [...tokenFields, 'duration_ms'];
+const labels = {
+  by_scope: /^(coordinator|worker|compaction|unattributed)$/,
+  by_role: /^(coordinator|compaction|unattributed|unknown_worker|kordrun:(planner|plan-critic|implementer|test-writer|code-reviewer|docs-updater|bug-investigator))$/,
+  by_model: /^(unknown|other|opus|sonnet|haiku|fable|claude-([0-9]{1,2}([.-][0-9]{1,2})?-)?(opus|sonnet|haiku|fable)([.-][0-9]{1,2}){0,2}(-[0-9]{8})?)$/,
+  by_effort: /^(unknown|low|medium|high|xhigh|max)$/,
+};
+
+function measured(row) {
+  const requests = decimal(row?.total);
+  if (!requests) return null;
+  const result = { requests };
+  for (const key of measurements) {
+    const value = decimal(row[key]), missing = decimal(row[key + '_unknown']);
+    if (missing === null || missing > requests ||
+        (missing === requests ? row[key] !== null : value === null)) return null;
+    result[key] = value;
+    result[key + '_unknown'] = missing;
+  }
+  result.known_tokens = sum(tokenFields.map(key => result[key]));
+  result.total_tokens = tokenFields.every(key => result[key + '_unknown'] === 0) ? result.known_tokens : null;
+  return result;
+}
+
+// Never forward an untrusted label or arbitrary response fields into downloads.
+// Each dimension must describe exactly the same population as the task totals.
+function breakdown(data, totals) {
+  const groups = {};
+  for (const [dimension, allowed] of Object.entries(labels)) {
+    const rows = data[dimension];
+    if (!Array.isArray(rows) || !rows.length || rows.length > 66) return null;
+    const seen = new Set(), projected = [];
+    for (const row of rows) {
+      const label = row?.label;
+      const stats = measured(row);
+      if (!stats || typeof label !== 'string' || !allowed.test(label) || seen.has(label)) return null;
+      seen.add(label);
+      const share_percent = totals.total_tokens && stats.total_tokens !== null
+        ? 100 * stats.total_tokens / totals.total_tokens : null;
+      projected.push({ label, ...stats, share_percent });
+    }
+    const matches = key => sum(projected.map(row => row[key])) === totals[key];
+    if (!matches('requests') || measurements.some(key => !matches(key) || !matches(key + '_unknown'))) return null;
+    groups[dimension] = projected;
+  }
+  // A role is a subdivision of worker requests. Non-worker buckets must
+  // carry through unchanged or the displayed role coverage would be false.
+  for (const label of ['coordinator', 'compaction', 'unattributed']) {
+    const scope = groups.by_scope.find(row => row.label === label);
+    const role = groups.by_role.find(row => row.label === label);
+    if (scope?.requests !== role?.requests || scope && measurements.some(key =>
+      scope[key] !== role[key] || scope[key + '_unknown'] !== role[key + '_unknown'])) return null;
+  }
+  return groups;
+}
+
+export function claudeUsage(activity, details) {
+  const totals = details && measured(activity);
+  const groups = totals && breakdown(details, totals);
+  if (groups) {
+    const status = totals.total_tokens === null || totals.duration_ms_unknown ? 'partial' : 'observed';
+    return { status, ...totals, breakdown: groups };
+  }
+  // Older servers and invalid breakdowns still provide independent totals.
   const requests = decimal(activity?.total);
   if (!requests) return null;
-  const fields = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens'];
   const observed = key => decimal(activity[key + '_unknown']) === 0 && decimal(activity[key]) !== null;
-  const total_tokens = fields.every(observed) ? sum(fields.map(key => decimal(activity[key]))) : null;
+  const total_tokens = tokenFields.every(observed) ? sum(tokenFields.map(key => decimal(activity[key]))) : null;
   return {
     status: total_tokens === null || !observed('duration_ms') ? 'partial' : 'observed',
     requests, total_tokens,
-    ...Object.fromEntries([...fields, 'duration_ms'].map(key => [key, decimal(activity[key])])),
+    ...Object.fromEntries(measurements.map(key => [key, decimal(activity[key])])),
   };
 }
 

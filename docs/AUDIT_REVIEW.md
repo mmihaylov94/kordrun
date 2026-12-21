@@ -13,8 +13,9 @@ clients below retain their existing key requirements, including the [temporary W
 
 The following commands are operator actions. Make a verified backup and stop the old service before migration.
 Use the private service checkout on the trusted service host, with its existing migrator and application settings.
-Inspect `migrate --status` for unexpected drift. The expected pending versions are 2 and 3 for an existing v1 schema,
-and 3 for a v2 schema (3 adds [search](#search-the-audit)).
+Inspect `migrate --status` for unexpected drift. Expect all later versions through 4, such as 3 and 4 for
+a v2 schema or just 4 for a v3 schema. Stop the owner dashboard too if installed and follow the
+[grant and downgrade procedure](AUDIT_BACKEND.md#claude-usage-upgrade-and-rollback).
 On a fresh installation use the [backend setup](AUDIT_BACKEND.md) first.
 
 ```sh
@@ -26,8 +27,8 @@ node service/bin/kordrun-audit.mjs migrate --status
 Check for no pending versions or problems. Start the updated service through the existing deployment procedure
 (`node service/bin/kordrun-audit.mjs serve` in the foreground). Migration 0002 adds a scope column and delivery
 indexes. Migration 0003 adds the derived search tables; the service indexes existing history in the background after
-start ([Search index](AUDIT_BACKEND.md#search-index)). Existing keys retain the sync routes. The old service refuses the new schema at startup. For rollback
-use the verified pre-upgrade backup and account for any intervening uploads before restoring it.
+start ([Search index](AUDIT_BACKEND.md#search-index)). Existing keys retain the sync routes. The old service refuses the new schema at startup. Migration 0004 adds the Claude usage view.
+For recovery from backup, account for intervening uploads before restoring.
 
 For routine grants use [the owner command](#manage-review-access-from-windows). The original direct
 issuance procedure is also available to database operators.
@@ -135,8 +136,15 @@ it can verify. A reconciled snapshot replaces the previous subtotal on refresh. 
 and gaps before interpreting the coordinator's share of known tokens. Cached input and reasoning
 are included in input and output respectively. Requested dispatch settings are separate from
 observed thread settings. Claude totals come from request counters. An empty feed says nothing
-about Codex usage. The smallest follow-up for Claude attribution is a project-scoped breakdown
-by role, model and effort in `activity`, including unattributed requests.
+about Codex usage. The project-scoped `activity` response keeps `requests` and the event page.
+It adds `claude_usage` with `by_scope`, `by_role`, `by_model` and `by_effort` arrays covering
+the entire task even at `limit=1`. Each group gives a safe label, request count (`total`),
+four token sums, summed `duration_ms`, a missing count (`*_unknown`) per measurement,
+`total_tokens` and `share_percent`. Treat decimal strings as exact counts. A missing sum is null.
+The shared monitor checks each dimension against the totals before exposing `claude.breakdown`
+in the JSON report. It converts safe counts to numbers and names the request count `requests`.
+An older server or invalid grouping leaves the legacy totals available without a breakdown.
+See [scope and coverage](DASHBOARD.md#claude-usage).
 
 The review API omits the task root. Local matching and Codex snapshot identity assume
 `docs/tasks` for these projects. A future response could supply the recorded root.
@@ -228,7 +236,7 @@ revocation and project on every call. A review key cannot use the sync, export o
 | `findings` | `get_review_findings` | Review and worker result references |
 | `followups` | `get_followups` | Numbered follow-ups and last actions |
 | `verification` | `get_verification` | Verification and delivery evidence references |
-| `activity` | `get_agent_activity` | Worker events and observed request totals with unknown counts |
+| `activity` | `get_agent_activity` | Worker events, task-wide Claude totals, breakdowns and missing counts |
 | `documents` | `list_documents` | Available document paths, revisions, hashes and follow-up IDs |
 | `document` | `get_document` | Redacted text from one document revision |
 | `sync` | `get_sync_status` | Server receipt time and observed gaps |

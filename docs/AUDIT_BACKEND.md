@@ -79,6 +79,8 @@ central settings live in a separate file (below).
 - Migration `0003_audit_search.sql` adds the derived search tables and the `kordrun_search` text-search configuration. It
   changes no evidence table, trigger or grant. Unlike the evidence tables, the search tables are **not append-only**
   (see [Search index](#search-index)). The new tables start empty, so the migration is instant on a populated database.
+- Migration `0004_claude_usage.sql` adds a read-only projection of Claude request history for
+  [task usage](DASHBOARD.md#claude-usage). See [upgrade and rollback](#claude-usage-upgrade-and-rollback).
 - The migration lock key is derived from the schema name, so migrations into different schemas do not block each other.
 - `migrate --status` is read-only and prints `role_checks`, each `pass` or `fail` with a label only:
   `server-version`, `connection-encrypted`, `migrator-create-database`, `app-role-exists`, `app-not-superuser`,
@@ -194,7 +196,7 @@ document; stderr carries JSON-line logs. `--schema <name>` is accepted by every 
   `out-write-failed`), exits 1 and reports only the key ID. `credential revoke --key-id <id> --reason <text>` appends a
   revocation. `credential list --project <key>` shows key IDs, labels and dates.
 - `credential enable-review --project <key> --service-url <url> --out <absolute file>` is an explicit,
-  one-time operator action for an existing project. It checks v3 migration history and installs the optional
+  one-time operator action for an existing project. It checks the bundled migration history and installs the optional
   `service/lib/review-access-v1.sql` objects in the same transaction as the manager verifier. These optional
   objects are outside the numbered migration history. Include them in backups. Deploy the SQL file with the service.
   The app has no direct rights on the two management tables and retains read-only access to the credential tables.
@@ -1098,7 +1100,7 @@ node service/bin/kordrun-audit.mjs search-index prune
 
 ### Install, upgrade and rebuild
 
-- **Fresh installation:** `migrate` applies 0001 to 0003. Start `serve`. New records are indexed as they arrive.
+- **Fresh installation:** `migrate` applies 0001 to 0004. Start `serve`. New records are indexed as they arrive.
 - **Upgrade from schema version 2:**
   1. Make a verified backup and stop the service.
   2. `migrate --status`, then `migrate`, then `migrate --status` (nothing pending).
@@ -1129,11 +1131,11 @@ node service/bin/kordrun-audit.mjs search-index prune
 - **After a PostgreSQL major upgrade or a change to a text-search dictionary,** the stored `tsvector` values may no longer
   match what the server produces for queries: run `reset --all`, then `run`. The fingerprint does not cover server
   or Unicode tables.
-- **Rollback:** stop the service (the indexer must not run), run `search-index uninstall --confirm-schema <name>` **with
-  the new code**, then deploy the old code. Under the migration lock it drops the three search tables and the
-  configuration and removes `schema_migrations` version 3, and it refuses (`search-uninstall-refused`) if a later
-  migration is applied. The old service refuses a schema that still has version 3. Running `migrate` again with the new
-  code re-applies 0003, and a `run` then rebuilds the index.
+- **Rollback to schema 2.** Stop ingestion and the dashboard. If migration 0004 is present,
+  [roll it back first](#claude-usage-upgrade-and-rollback). With the current release, run
+  `search-index uninstall --confirm-schema <name>` to remove only the derived search objects and version 3 marker
+  under the migration lock. Verify schema 2 before starting the older release. A later upgrade must
+  reapply migrations 0003 and 0004 and the dashboard grants.
 
 ### Limits
 
@@ -1209,10 +1211,37 @@ The script runs against real PostgreSQL through `tests/pg-harness.mjs` (a throwa
 
 Results are not recorded in this document: they live in the task audit and the pull request.
 
+## Claude usage upgrade and rollback
+
+The service and owner dashboard share the `claude_request_usage` view. The schema owner creates
+it with migration 0004 and grants the application SELECT. The dashboard uses a separate login
+and the explicit column list in [dashboard-grants.sql](../service/dashboard-grants.sql).
+History is read in place. There is no new collector, data copy, backfill or workflow setting.
+
+1. Verify a restorable backup, the target database and schema, and the previous release. Stop
+   ingestion and the dashboard for the upgrade. Stage matching service and tools sources.
+2. As the migration operator, use `node service/bin/kordrun-audit.mjs` with the existing
+   private settings. Run `migrate --status`, inspect checksums and pending versions, then
+   `migrate` and `migrate --status`. Require versions 1 through 4 with no drift or pending work.
+3. For an owner dashboard, have the schema owner reapply the
+   [rendered grants](DASHBOARD.md#one-time-deployment-after-approval) in one transaction.
+   Keep the exact privilege check enabled. Start the matching binaries and check service health,
+   project access and a task report against its download. Existing clients can ignore new fields.
+4. To return to schema 3, stop both processes. Check for an intact migration history through
+   0004 only with the current release. As schema owner, copy
+   [rollback-claude-usage.sql](../service/rollback-claude-usage.sql), replace every `{{schema}}`
+   with the double-quoted schema identifier, inspect and run against the verified target with
+   `psql -X -v ON_ERROR_STOP=1 -1 -f <rendered-file>`. Under the migration lock it drops only
+   the view (including its grants) and removes the version 4 marker. No evidence is deleted.
+   Check the previous release's `migrate --status` and dashboard grants before restarting it.
+   Older services refuse unknown migrations. The search uninstall command also refuses versions
+   above 3. Use its separate procedure only for a further downgrade. Reapply the migration and
+   dashboard grants on a later upgrade.
+
 ## Retention, backup and deployment (not delivered)
 
 See the [owner dashboard guide](DASHBOARD.md) for private HTTPS hosting on Lenovo, least-privilege
-grants and rollback. It requires no API or collector change. No live deployment is included.
+grants and rollback. Claude analytics require the projection above. No live deployment is included.
 
 Hosting, production TLS certificates, backups with restore tests, retention, monitoring and upgrade procedures are
 roadmap step 15. `serve` itself runs in the foreground. Running it as a machine service is deployment, not part of the shipped

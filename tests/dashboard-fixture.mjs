@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { freePort, SERVICE_DIR, setupPostgres } from './pg-harness.mjs';
 import { at, snapshot } from './monitor-fixtures.mjs';
+import { events, usageRequests } from './claude-usage-fixture.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 
@@ -90,7 +91,15 @@ async function seed(ctx) {
       evidence_revision_id: sequence === 1 ? evidence : null });
     await record(1, 'checkpoint', { stage: 'review', next_action: 'private-action' }, 1);
     if (failed) {
-      await record(2, 'result', { status: 'failed', dispatch_id: 'D001' }, 10);
+      // Existing history without precomputed dispatch links. Keep the final failure
+      // and its original time so activity ordering and state remain independently tested.
+      for (const [i, event] of events.entries()) {
+        const last = i === events.length - 1;
+        await record(i + 2, event.type, last ? { ...event, status: 'failed' } : event, last ? 10 : i + 2);
+      }
+      const requests = usageRequests();
+      const session_id = await insert('sessions', { project_id, task_id, batch_id, session_key: requests[0].session_id });
+      for (const request of requests) await insert('requests', { ...request, project_id, task_id, batch_id, session_id });
       await ctx.query(`INSERT INTO ${q}.tasks(id, project_id, slug, workflow, tasks_root)
         SELECT gen_random_uuid(), $1, 'unknown-' || n, 'bug', 'docs/tasks/' FROM generate_series(1,11) n`, [project_id]);
       continue;

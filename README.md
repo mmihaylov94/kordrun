@@ -23,7 +23,11 @@ file, the `KORDRUN_*` variables (with `DAYFLOW_*` fallback) and the store select
 
 After [one-time setup on the database host](docs/DASHBOARD.md), open the bookmarked private HTTPS URL
 with the owner browser certificate. **All projects** shows stored activity across the audit database.
-Select a task to inspect its timeline, evidence revisions and report. This works while the laptop and
+Select a task to inspect its timeline, evidence revisions and report. The sortable
+[Claude usage breakdown](docs/DASHBOARD.md#claude-usage) shows coordinator and worker shares,
+roles, observed models and effort, compaction, unassigned requests and gaps. It requires
+[migration 0004 and updated dashboard grants](docs/AUDIT_BACKEND.md#claude-usage-upgrade-and-rollback).
+This works while the laptop and
 WSL are offline. New uploads still require ingestion. The service is implemented here and awaits deployment.
 It runs separately from the packaged CLI and has no access to agent keys.
 

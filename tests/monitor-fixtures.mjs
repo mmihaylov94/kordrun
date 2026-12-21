@@ -54,7 +54,8 @@ export function review(tasks) {
     meta.task = item.status();
     if (op === 'sync') return meta;
     if (op === 'records') return page(item.records);
-    if (op === 'activity') return { ...page([]), requests: item.requests };
+    if (op === 'activity') return { ...page([]), requests: item.requests,
+      ...(item.claude_usage ? { claude_usage: item.claude_usage } : {}) };
     if (op === 'documents') return page(item.documents.map(d => d.ref)
       .sort((a, b) => a.path.localeCompare(b.path) || b.revision - a.revision));
     if (op === 'document') {

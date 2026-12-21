@@ -142,7 +142,54 @@ async function document(client, q, args) {
   return { ...ref, text: text.slice(args.after, end), next_after: end < text.length ? end : null };
 }
 
-async function details(client, q, operation, args, task) {
+// The view emits exactly one safe row per stored request. Keep the aggregate
+// independent of the event cursor. A long tail of model versions must not
+// exhaust the review client's response budget or disappear from totals.
+async function activity(client, q, projectId, taskId) {
+  const tokens = TOKEN_FIELDS.filter(key => key !== 'duration_ms');
+  const sums = TOKEN_FIELDS.map(key => `sum(${key}) AS ${key}, count(*) - count(${key}) AS ${key}_unknown`);
+  const observed = tokens.map(key => `coalesce(sum(${key}), 0)`).join(' + ');
+  const { rows } = await client.query(`WITH usage AS MATERIALIZED (
+      SELECT * FROM ${q}.claude_request_usage WHERE project_id = $1 AND task_id = $2
+    ), top_models AS (
+      SELECT model FROM usage WHERE model <> 'unknown'
+      GROUP BY model ORDER BY ${observed} DESC, model LIMIT 64
+    ), labeled AS (
+      SELECT u.*, CASE WHEN u.model = 'unknown' OR m.model IS NOT NULL THEN u.model ELSE 'other' END AS model_label
+      FROM usage u LEFT JOIN top_models m USING (model)
+    )
+    SELECT scope, role, model_label, effort, count(*) AS total, ${sums.join(', ')}
+    FROM labeled GROUP BY GROUPING SETS ((), (scope), (role), (model_label), (effort))
+    ORDER BY ${observed} DESC, scope, role, model_label, effort`, [projectId, taskId]);
+
+  // Keep the original totals and driver types. The additive groups use
+  // decimal text for exact counts even when a sum exceeds JS safe integers.
+  const claude_usage = { by_scope: [], by_role: [], by_model: [], by_effort: [] };
+  function totalTokens(row) {
+    if (tokens.some(key => row[key] == null || Number(row[key + '_unknown']) !== 0)) return null;
+    return tokens.reduce((sum, key) => sum + BigInt(row[key]), 0n).toString();
+  }
+  let requests;
+  for (const { scope, role, model_label, effort, ...counts } of rows) {
+    const label = scope ?? role ?? model_label ?? effort;
+    if (label === null) {
+      requests = counts;
+      continue;
+    }
+    const group = scope ? 'by_scope' : role ? 'by_role' : model_label ? 'by_model' : 'by_effort';
+    const values = Object.fromEntries(Object.entries(counts).map(([key, n]) => [key, n === null ? null : String(n)]));
+    claude_usage[group].push({ label, ...values, total_tokens: totalTokens(counts) });
+  }
+  const denominator = Number(totalTokens(requests));
+  for (const group of Object.values(claude_usage)) {
+    for (const row of group) {
+      row.share_percent = denominator > 0 && row.total_tokens !== null ? 100 * Number(row.total_tokens) / denominator : null;
+    }
+  }
+  return { requests, claude_usage };
+}
+
+async function details(client, q, operation, args, task, projectId) {
   if (operation === 'sync') return {};
   if (operation === 'document') return document(client, q, args);
   if (operation === 'records') return records(client, q, args, args.type ? [args.type] : null);
@@ -153,9 +200,7 @@ async function details(client, q, operation, args, task) {
     return { ...coverage(task.delivery, args.head), kinds, followups };
   }
   if (operation === 'activity') {
-    const totals = TOKEN_FIELDS.map(key => `sum(${key}) AS ${key}, count(*) - count(${key}) AS ${key}_unknown`).join(', ');
-    const requests = (await client.query(`SELECT count(*) AS total, ${totals} FROM ${q}.requests WHERE task_id = $1`, [args.id])).rows[0];
-    return { requests, ...await records(client, q, args, ['dispatch', 'result', 'progress', 'progress-state']) };
+    return { ...await activity(client, q, projectId, args.id), ...await records(client, q, args, ['dispatch', 'result', 'progress', 'progress-state']) };
   }
   if (operation === 'followups') {
     const rows = (await client.query(`SELECT f.key AS follow_up, f.opened_at, last.sequence, last.event->>'action' AS action,
@@ -181,6 +226,6 @@ export async function review(pool, schema, auth, operation, params) {
     if (operation === 'find') return { ...meta, ...await find(client, q, auth.projectId, args) };
     if (operation === 'search') return { ...meta, ...await search(client, q, auth, request) };
     const task = await status(client, q, auth.projectId, args.id);
-    return { ...meta, task, ...await details(client, q, operation, args, task) };
+    return { ...meta, task, ...await details(client, q, operation, args, task, auth.projectId) };
   }, { readOnly: true });
 }

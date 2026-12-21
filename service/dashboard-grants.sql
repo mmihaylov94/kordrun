@@ -12,3 +12,6 @@ GRANT SELECT (id, document_id, revision, size, sha256_raw, sha256_utf8_lf, inges
   ON {{schema}}.document_revisions TO {{dashboard_role}};
 GRANT SELECT (task_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, duration_ms)
   ON {{schema}}.requests TO {{dashboard_role}};
+GRANT SELECT (project_id, task_id, scope, role, model, effort,
+              input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, duration_ms)
+  ON {{schema}}.claude_request_usage TO {{dashboard_role}};

@@ -36,6 +36,37 @@ for this origin. There is no Kordrun client or repository selection.
 
 ![A redacted synthetic revision](images/dashboard-evidence.png)
 
+## Claude usage
+
+Open a task and choose a breakdown to see the largest consumers first. Sort the rows to
+find, for example, which role has the most cache writes or the longest summed request duration.
+The four breakdowns describe the same requests. Adding across breakdowns would count them again.
+
+- **Scope** separates coordinator, workers, compaction and unattributed requests. **Role**
+  splits workers into recognized roles and unknown workers. A shared runtime can support
+  one consistent role without identifying which resume consumed a request.
+  [Attribution rules](AGENT_AUDIT.md#agent-execution-and-token-audit) describe the session evidence.
+- **Model and effort** use observations on the request. Configured defaults, dispatch requests
+  and stop-hook settings never fill gaps. Unrecognized or unsafe labels become unknown.
+  The 64 recognized models with the most measured tokens appear individually.
+  Other recognized models share the **Other models** row.
+- **Tokens** add input, output, cache read and cache write once. The known subtotal omits
+  missing values. A measured zero counts as data. A missing token counter makes the complete
+  total unknown. Shares use the complete positive task total, including compaction and
+  unattributed usage. Missing duration alone leaves shares available. Summed request durations
+  can overlap and exceed elapsed time.
+- **Coverage** describes stored data only. No requests means usage is unavailable. The report
+  cannot count events that never arrived. Download JSON for exact missing counts and the same
+  [task-wide groups](AUDIT_REVIEW.md#coverage-and-limits). Older servers can supply totals alone.
+  Codex observations remain separate.
+
+The synthetic task below has 100 tokens. Workers account for 65, including 10 with
+unknown role. The coordinator used 20, compaction used 5 and 10 remain unattributed.
+
+![Claude usage on desktop](images/dashboard-usage-desktop.png)
+
+[View the same task on mobile](images/dashboard-usage-mobile.png)
+
 ## Reproduce the synthetic checks
 
 Use a development checkout with Node 22+, OpenSSL, PostgreSQL server binaries and the private
@@ -60,8 +91,8 @@ tests verify the server certificate. No ingestion process is needed.
 Before installation choose the server OS and supervisor, deployment and secret directories,
 private network route and firewall rules, DNS name, listener address and port, certificate
 issuer, renewal procedure and PostgreSQL connection settings. Confirm backups and a restore
-procedure with the database operator. The dashboard adds no schema migration, data copy or
-new retention policy. Its operator explicitly authorizes **every current and future project**
+procedure with the database operator. [Migration 0004](AUDIT_BACKEND.md#claude-usage-upgrade-and-rollback) reads history in place
+without changing retention. Its operator explicitly authorizes **every current and future project**
 in this database. Do not deploy it for a narrower audience.
 
 ## One-time deployment after approval
@@ -74,7 +105,7 @@ in this database. Do not deploy it for a narrower audience.
    distribution root. Make code and settings read-only to the process. Keep ingestion credentials,
    audit client files and migration tools' settings inaccessible to this account.
 
-2. **Provision a database reader.** Use an existing migrated audit schema with review support.
+2. **Provision a database reader.** Use an audit schema migrated through 0004.
    In an administrative psql session connected to the intended database, choose a fresh role
    name. The following example uses `dashboard_reader`. Set its random password interactively
    and save it in the server's private password file. Restrict PostgreSQL connection policy
@@ -168,7 +199,9 @@ in this database. Do not deploy it for a narrower audience.
   browser. Existing downloads and displayed data require separate cleanup. For rotation,
   enroll the new certificate, replace the pin atomically and retest old and new access.
   Restart for trust chain, server key or settings changes.
-- For an upgrade, stage a fresh distribution, review grants, stop the old instance, switch
+- For a schema change, follow the [coordinated upgrade and rollback](AUDIT_BACKEND.md#claude-usage-upgrade-and-rollback)
+  first. Older dashboard versions refuse unexpected grants.
+- For a dashboard-only upgrade, stage a fresh distribution, review grants, stop the old instance, switch
   the supervisor to the new version and repeat acceptance. On failure restore the previous
   version and compatible settings. Keep revoked identities disabled.
 - For removal, stop and disable only this dashboard unit, close its firewall rule and remove
