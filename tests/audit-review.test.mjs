@@ -640,3 +640,193 @@ test('local reads reject an in-flight evidence change before returning projected
     syncBuiltinESMExports();
   }
 });
+
+function assertPartial(result, count) {
+  assert.equal(result.incomplete, true);
+  assert.ok(Array.isArray(result.warnings));
+  const codes = new Set();
+  for (const warning of result.warnings) {
+    assert.deepEqual(Object.keys(warning).sort(), ['code', 'count']);
+    assert.match(warning.code, /^[a-z][a-z0-9-]{0,63}$/);
+    assert.ok(Number.isSafeInteger(warning.count) && warning.count > 0);
+    codes.add(warning.code);
+  }
+  assert.equal(codes.size, result.warnings.length, 'aggregate warnings by code');
+  assert.equal(result.warnings.reduce((sum, item) => sum + item.count, 0), count);
+}
+
+test('offline reliability reports a complete clean lookup and a definite clean miss', async t => {
+  const { task, run } = localFixture(t);
+  publish(task, 1, current);
+  for (const number of [27, 28]) {
+    const page = await run('find', { repo, pr: number });
+    assert.equal(page.incomplete, false);
+    assert.deepEqual(page.warnings, []);
+    assert.equal(page.ambiguous, false);
+    assert.equal(page.items.length, number === 27 ? 1 : 0);
+  }
+  assert.equal((await run('summary', { id: otherId }, false)).error, 'not-found');
+});
+
+test('offline reliability keeps PR, UUID and pinned evidence readable beside an orphan and malformed indexes', async t => {
+  const { base, task, run } = localFixture(t);
+  publish(task, 1, current);
+  put(join(base, 'index', '--help.json'), { task_path: '--help', audit_id: otherId, created_at });
+  const copies = 32;
+  for (let i = 0; i < copies; i++) put(join(base, 'index', privateText + '-' + i + '.json'), '{' + privateText);
+  const read = async (operation, args) => {
+    const result = await run(operation, args);
+    assertPartial(result, copies + 1);
+    assert.ok(!JSON.stringify(result).includes('--help'));
+    return result;
+  };
+  for (const query of [pr, { id: localId }]) {
+    const page = await read('find', { ...query, head: current });
+    assert.equal(page.ambiguous, null);
+    assert.deepEqual(page.items.map(row => [row.audit_id, row.delivery_head]), [[localId, 'match']]);
+  }
+  const empty = await read('find', { repo, pr: 28 });
+  assert.equal(empty.ambiguous, null);
+  assert.deepEqual(empty.items, []);
+  assert.equal((await read('summary')).task.delivery.evidence_status, 'verified');
+  assert.equal((await read('records')).items[0].evidence_status, 'verified');
+  const doc = (await read('verification')).items.find(item => item.path === 'evidence/1.md');
+  assert.ok(doc);
+  assert.equal((await read('document', { path: doc.path, pin: doc.sha256 })).text, 'Delivered ' + current + '\n');
+  await read('sync');
+  assert.notEqual((await run('summary', { id: otherId }, false)).error, 'not-found');
+});
+
+for (const damage of ['missing task root', 'linked task root', 'malformed record']) {
+  test('offline reliability isolates an unrelated ' + damage + ' and refuses direct selection', async t => {
+    const { dir, base, tree, task, addTask, run } = localFixture(t);
+    publish(task, 1, previous);
+    const id = '2026-01-03-damaged';
+    const task_path = 'custom/reviews/' + id;
+    if (damage === 'malformed record') {
+      const bad = addTask(id, otherId);
+      put(join(bad, 'records', '000001.json'), '{' + privateText);
+    } else {
+      put(join(base, 'index', id + '.json'), { task_path, audit_id: otherId, created_at });
+      if (damage === 'linked task root') {
+        const outside = join(dir, privateText);
+        put(join(outside, 'task.json'), { id, created_at, workflow: 'feature' });
+        publish(outside, 1, current);
+        symlinkSync(outside, join(tree, task_path), process.platform === 'win32' ? 'junction' : 'dir');
+      }
+    }
+    const page = await run('find', pr);
+    assertPartial(page, 1);
+    assert.equal(page.ambiguous, null);
+    assert.deepEqual(page.items.map(item => item.audit_id), [localId]);
+    assert.equal((await run('document', { path: 'evidence/1.md' })).text, 'Delivered ' + previous + '\n');
+    for (const [operation, args] of [['summary', { id: otherId }], ['find', { id: otherId }], ['find', { task: id }]]) {
+      const failure = await run(operation, args, false);
+      assert.notEqual(failure.error, 'not-found');
+      assert.ok(!failure.items && !failure.task);
+    }
+  });
+}
+
+test('offline reliability keeps ambiguity and rejects a changed excluded entry between pages', async t => {
+  const { base, task, addTask, run } = localFixture(t);
+  publish(task, 1, previous);
+  publish(addTask('2026-01-03-other', otherId), 1, current);
+  const bad = join(base, 'index', 'broken.json');
+  put(bad, '{' + privateText + '1');
+  const query = { ...pr, limit: 1 };
+  const page = await run('find', query);
+  assertPartial(page, 1);
+  assert.equal(page.ambiguous, true);
+  assert.equal(page.next_after, 1);
+  const next = { ...query, pin: page.pin, after: page.next_after };
+  assert.equal((await run('find', next)).items[0].audit_id, otherId);
+  put(bad, '{' + privateText + '2');
+  assert.equal((await run('find', next, false)).error, 'concurrent-change');
+});
+
+test('offline reliability refuses duplicate UUIDs and invalid store boundaries even with unrelated damage', async t => {
+  const { root, base, tree, task, run } = localFixture(t);
+  publish(task, 1, current);
+  put(join(base, 'index', 'broken.json'), '{' + privateText);
+  for (const marker of [join(root, 'layout.json'), join(base, 'project.json'), join(tree, 'kordrun-audit-tree.json')]) {
+    const saved = readFileSync(marker);
+    put(marker, { project: 'elsewhere', kind: privateText });
+    await run('find', pr, false);
+    await run('summary', {}, false);
+    put(marker, saved);
+  }
+  put(join(base, 'index', 'duplicate.json'), { task_path: 'custom/reviews/duplicate', audit_id: localId, created_at });
+  await run('find', pr, false);
+  await run('summary', {}, false);
+});
+
+for (const damage of ['oversized', 'linked']) {
+  test('offline reliability skips an unrelated ' + damage + ' index without opening it', async t => {
+    const { dir, base, task, run } = localFixture(t);
+    publish(task, 1, current);
+    const bad = join(base, 'index', damage + '.json');
+    const target = join(dir, 'outside.json');
+    if (damage === 'oversized') put(bad, privateText.padEnd(65537));
+    else {
+      put(target, { task_path: 'custom/reviews/linked', audit_id: localId, created_at });
+      linkSync(target, bad);
+    }
+    const attempts = [];
+    try {
+      for (const method of ['openSync', 'readFileSync']) {
+        const original = fs[method];
+        t.mock.method(fs, method, (path, ...args) => {
+          if (path === bad || path === target) attempts.push(path);
+          return original(path, ...args);
+        });
+      }
+      syncBuiltinESMExports();
+      const page = await run('find', pr);
+      assert.deepEqual(page.items.map(row => row.audit_id), [localId]);
+      assertPartial(page, 1);
+      assert.deepEqual(page.warnings, [{ code: 'invalid-index-entry', count: 1 }]);
+      assertPartial(await run('summary'), 1);
+      assert.equal((await run('find', { task: damage }, false)).error, 'local-unavailable');
+      assert.deepEqual(attempts, []);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test('offline reliability refuses a duplicate UUID even under an invalid index filename', async t => {
+  const { base, task, run } = localFixture(t);
+  publish(task, 1, current);
+  put(join(base, 'index', '--help.json'), { task_path: '--help', audit_id: localId, created_at });
+  await run('find', pr, false);
+  await run('summary', {}, false);
+});
+
+test('offline reliability isolates ENAMETOOLONG during task lookup and refuses the affected UUID', async t => {
+  const { task, addTask, run } = localFixture(t);
+  const damaged = addTask('2026-01-03-damaged', otherId);
+  publish(damaged, 1, previous);
+  publish(task, 1, current);
+  const lstat = fs.lstatSync;
+  let injected = false;
+  try {
+    t.mock.method(fs, 'lstatSync', (path, ...args) => {
+      if (path !== damaged) return lstat(path, ...args);
+      injected = true;
+      throw Object.assign(new Error(privateText), { code: 'ENAMETOOLONG' });
+    });
+    syncBuiltinESMExports();
+    const page = await run('find', pr);
+    assert.ok(injected);
+    assertPartial(page, 1);
+    assert.deepEqual(page.warnings, [{ code: 'unreadable-task', count: 1 }]);
+    assert.equal(page.ambiguous, null);
+    assert.deepEqual(page.items.map(row => row.audit_id), [localId]);
+    assert.equal((await run('summary', { id: otherId }, false)).error, 'local-unavailable');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});

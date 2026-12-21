@@ -127,7 +127,7 @@ function projectContext(root) {
 // after one raw read of kordrun.config.json (no loader, no sync store); an opted-in project (version 3, audit.storage
 // central) is validated by the loader and gets the central tree (audit-sync centralTaskFiles), memoized per configuration.
 const centralFilesCache = new Map();
-export function filesFor(root) {
+export function filesFor(root, { create = true } = {}) {
   const bytes = auditSync.centralOptInBytes(root);
   if (!bytes) return repositoryTaskFiles(root);
   const key = root + '\0' + sha256Raw(bytes);
@@ -140,7 +140,7 @@ export function filesFor(root) {
       { code: 'ERR_KORDRUN_PRECONDITION', precondition: result.machineLocal ? 'machine-local-invalid' : 'config-invalid', details: { diagnostics: ctx.diagnosticLines(result) } });
   }
   const files = auditSync.centralTaskFiles(root, { id: result.config.project.id, tasksRoot: result.config.tasks.root, repositorySlug: result.config.repository.slug,
-    summary: result.config.audit?.summary === true });
+    summary: result.config.audit?.summary === true }, { create });
   centralFilesCache.set(key, files);
   return files;
 }
@@ -730,9 +730,8 @@ function fingerprintExclude(root) {
  * The injected dependencies of the step 5 consumers, verify run and ci wait (exported so tests can call verifyRunMain and
  * ciWaitMain with fakes for runLine/resolveShell, ghRead, now and sleep). File writes go through writeTaskFile/makeTaskDir.
  */
-export function consumerDeps(root, cwd = root, command = null) {
+export function consumerDeps(root, cwd = root, command = null, files = filesFor(root)) {
   // deps.root stays the repository (Git, command working directory, manifests); task files use the task-file root.
-  const files = filesFor(root);
   const deps = {
     root, cwd, git, gitBytes, preconditionError, files,
     taskConfiguration: (repoRoot, taskPath, options = {}) => taskConfiguration(repoRoot, taskPath, { ...options, files }),
@@ -849,23 +848,38 @@ function testRecordHold(cwd) {
 }
 async function consumer(command, args, root, cwd) {
   try {
-    const deps = consumerDeps(root, cwd, command);
-    if ((command === 'verify' && ['run', 'focused'].includes(args[0])) || (command === 'ci' && args[0] === 'wait')) {
-      // Check before starting a process, then recheck under lock at each evidence write.
-      const configure = deps.taskConfiguration;
-      deps.taskConfiguration = (repo, taskPath, options) => {
-        const result = configure(repo, taskPath, options);
-        codexSession(deps.files, taskPath);
-        return result;
-      };
+    const verifying = command === 'verify' && args[0] === 'run';
+    function dependencies() {
+      const deps = consumerDeps(root, cwd, command, filesFor(root, { create: !verifying }));
+      if (verifying || (command === 'verify' && args[0] === 'focused') || (command === 'ci' && args[0] === 'wait')) {
+        // Check before starting a process, then recheck under lock at each evidence write.
+        const configure = deps.taskConfiguration;
+        deps.taskConfiguration = (repo, taskPath, options) => {
+          const result = configure(repo, taskPath, options);
+          codexSession(deps.files, taskPath);
+          return result;
+        };
+      }
+      return deps;
     }
+    // Parse verify run options before resolving the project or opening any store.
+    const deps = verifying ? null : dependencies();
     let result;
     // verify run and ci wait are the only commands that start processes, through process-runner.mjs (imported only here).
-    if (command === 'verify' && args[0] === 'run') {
+    if (verifying) {
       const runner = await import('./process-runner.mjs');
-      result = await (await import('./verify-run.mjs')).verifyRunMain(args.slice(1), { ...deps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell),
-        processAlive: (pid, options) => runner.processAlive(pid, options), admissionHold: testAdmissionHold(cwd),
-        publishHold: testAdmissionHold(cwd, 'KORDRUN_TEST_VERIFY_PUBLISH_HOLD'), resourceLockDir: resourceLockDir(root) });
+      let files;
+      result = await (await import('./verify-run.mjs')).verifyRunMain(args.slice(1), () => {
+        const runDeps = dependencies();
+        files = runDeps.files;
+        return { ...runDeps, runLine: runner.runLine, resolveShell: shell => runner.resolveShell(shell),
+          processAlive: (pid, options) => runner.processAlive(pid, options), admissionHold: testAdmissionHold(cwd),
+          publishHold: testAdmissionHold(cwd, 'KORDRUN_TEST_VERIFY_PUBLISH_HOLD'), resourceLockDir: resourceLockDir(root) };
+      });
+      if (result.sync) {
+        const sync = await autoSyncFor(files, result.sync);
+        if (sync) result.output = { ...result.output, audit_sync: sync };
+      }
     } else if (command === 'verify' && args[0] === 'focused') {
       // verify focused (issue #22): one configured command under its exclusive_group lock; never evidence, never a gate.
       const runner = await import('./process-runner.mjs');
@@ -885,11 +899,6 @@ async function consumer(command, args, root, cwd) {
     else if (command === 'routing') result = await routing.routingMain(args, deps);
     else if (command === 'delivery-context') result = await (await import('./delivery.mjs')).deliveryContextMain(args, deps);
     else result = await (await import('./ci-readiness.mjs')).ciReadinessMain(args, deps);
-    // Opted-in projects: verify run evidence goes to the store; a bounded automatic sync adds the audit_sync field.
-    if (deps.files.central && command === 'verify' && args[0] === 'run' && result.output && typeof result.output === 'object' && typeof args[1] === 'string') {
-      const sync = await autoSyncFor(deps.files, args[1]);
-      if (sync) result.output = { ...result.output, audit_sync: sync };
-    }
     console.log(JSON.stringify(result.output, null, 2));
     return result.exitCode;
   } catch (error) {

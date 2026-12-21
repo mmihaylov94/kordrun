@@ -3,7 +3,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync } from 'node:fs';
 import { join, parse, sep } from 'node:path';
 import { centralFileLocation, resolveAuditCentral } from '../workflow/audit-central-config.mjs';
-import { EVIDENCE_ALGORITHM, isTransientAuditFile, pathOK, sha256Utf8Lf } from '../workflow/audit-hash.mjs';
+import { EVIDENCE_ALGORITHM, isTransientAuditFile, pathOK, sha256Raw, sha256Utf8Lf } from '../workflow/audit-hash.mjs';
 import { STORE_KIND, TREE_KIND } from '../workflow/audit-sync.mjs';
 import { parseJson } from '../workflow/config-json.mjs';
 import { AUDIT_TREE_MARKER } from '../workflow/task-record.mjs';
@@ -49,11 +49,21 @@ function same(a, b) {
 function observation() {
   let remaining = 64 * 1024 * 1024, entries = 50000;
   const watched = new Map();
-  function inspect(path) {
+  // Keep the bytes of a rejected candidate bound to list offsets, even if a
+  // same-size edit leaves the same warning count. Never output this trace.
+  let trace;
+  function beginEntry(name) { trace = name ? [name] : null; }
+  function entryPin() { return sha256Raw(JSON.stringify(trace)); }
+  function observe(path) {
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (watched.has(path) && !same(watched.get(path), stat)) fail('concurrent-change');
-    requireValid(!stat || stat.isDirectory() || (stat.isFile() && stat.nlink === 1n));
     watched.set(path, stat);
+    return stat;
+  }
+  function inspect(path) {
+    const stat = observe(path);
+    if (trace && stat && !stat.isDirectory()) trace.push([String(stat.ino), String(stat.size), String(stat.ctimeNs), String(stat.mtimeNs)]);
+    requireValid(!stat || stat.isDirectory() || (stat.isFile() && stat.nlink === 1n));
     return stat;
   }
   function dir(base, relative, optional = false) {
@@ -77,13 +87,16 @@ function observation() {
         result.push(entry.name);
       }
     } finally { stream.closeSync(); }
-    return result.sort();
+    result.sort();
+    trace?.push(result);
+    return result;
   }
-  function read(path, limit = MAX_FILE) {
+  function read(path, limit = MAX_FILE, oversize = 'local-limit') {
     const stat = inspect(path);
     requireValid(stat?.isFile());
     const size = Number(stat.size);
-    if (size > limit || (remaining -= size) < 0) fail('local-limit');
+    if (size > limit) fail(oversize);
+    if ((remaining -= size) < 0) fail('local-limit');
     const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       if (!same(stat, fstatSync(fd, { bigint: true }))) fail('concurrent-change');
@@ -94,13 +107,16 @@ function observation() {
         offset += n;
       }
       if (!same(stat, fstatSync(fd, { bigint: true }))) fail('concurrent-change');
+      trace?.push(sha256Raw(bytes));
       return bytes;
     } finally { closeSync(fd); }
   }
   function check() {
-    for (const path of watched.keys()) inspect(path);
+    // A stable link rejected during discovery must remain rejected. Compare
+    // lstat observations without trying to open or follow the link.
+    for (const path of watched.keys()) observe(path);
   }
-  return { dir, inspect, names, read, check };
+  return { dir, inspect, names, read, check, beginEntry, entryPin };
 }
 
 const journal = /^\d{12}-[a-f0-9]{12}-[a-f0-9]{16}-[a-f0-9]{8}\.json$/;
@@ -167,10 +183,12 @@ function verifyResolution(io, folder, { event, evidence }, project, repo, index,
   const bytes = io.read(join(io.dir(folder, 'config'), event.resolution_path.slice(7)));
   requireValid(sha256Utf8Lf(bytes) === evidence.sha256);
   const { kind, resolution: r } = metadata(bytes);
-  const source = r?.sources?.find(item => item.layer === 'task' && item.label === index.task_path + '/task.json');
+  requireValid(Array.isArray(r?.sources));
+  const source = r.sources.find(item => item?.layer === 'task' && item.label === index.task_path + '/task.json');
   requireValid(kind === 'kordrun-config-resolution' && r?.project_id === project && r.task_id === index.task_id &&
-    r.repository_slug?.toLowerCase() === repo && r.effective?.tasks?.root === root &&
-    r.effective.project?.id === project && r.effective.repository?.slug?.toLowerCase() === repo &&
+    typeof r.repository_slug === 'string' && r.repository_slug.toLowerCase() === repo && r.effective?.tasks?.root === root &&
+    r.effective.project?.id === project && typeof r.effective.repository?.slug === 'string' &&
+    r.effective.repository.slug.toLowerCase() === repo &&
     source?.algorithm === EVIDENCE_ALGORITHM && source.sha256 === taskHash);
 }
 
@@ -252,17 +270,47 @@ export function readLocalStore({ env = process.env, project, id, task, repo, vis
   requireValid(identity.project === project && identity.kind === TREE_KIND);
 
   const directory = io.dir(base, 'index');
-  const ids = new Set(), tasks = [];
+  const ids = new Set(), tasks = [], exclusions = [];
+  const counts = new Map();
+  const recoverable = new Set(['invalid-store', 'ERR_ENCODING_INVALID_ENCODED_DATA',
+    'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'ENAMETOOLONG']);
   for (const name of io.names(directory)) {
     if (isTransientAuditFile(name)) continue;
-    requireValid(validName(name) && /^[a-z0-9][a-z0-9-]{0,199}\.json$/.test(name));
-    const task_id = name.slice(0, -5);
+    const task_id = name.replace(/\.json$/, '');
     const slug = task_id.replace(/^\d{4}-\d\d-\d\d-/, '');
-    const { task_path, audit_id, created_at } = marker(directory, name);
-    requireValid(uuid(audit_id) && !ids.has(audit_id) && validName(task_path) && task_path.endsWith('/' + task_id));
-    ids.add(audit_id);
-    if ((repo && repo.toLowerCase() !== recorded) || (id && id !== audit_id) || (task && task !== task_id && task !== slug)) continue;
-    tasks.push(readTask(io, base, tree, project, recorded, { task_id, slug, task_path, audit_id, created_at }, visible, operation === 'find'));
+    const byName = task && (task === task_id || task === slug);
+    let byId = false, code = 'invalid-index-entry';
+    io.beginEntry(name);
+    try {
+      // A safe-to-read file can claim a UUID even when its task name,
+      // schema or path is invalid. Never choose between conflicting claims.
+      requireValid(validName(name) && /\.json$/i.test(name));
+      // An oversized index entry is invalid before opening it. The shared
+      // read budget still applies to every byte read across all candidates.
+      const parsed = parseJson(decode(io.read(join(directory, name), 65536, 'invalid-store')));
+      requireValid(parsed.ok);
+      const entry = parsed.value;
+      const claim = typeof entry?.audit_id === 'string' && entry.audit_id.toLowerCase();
+      if (uuid(claim)) {
+        if (ids.has(claim)) fail('identity-conflict');
+        ids.add(claim);
+        byId = id === claim;
+      }
+      requireValid(entry?.schema_version === 1 && uuid(entry.audit_id) &&
+        /^[a-z0-9][a-z0-9-]{0,199}\.json$/.test(name) && validName(entry.task_path) && entry.task_path.endsWith('/' + task_id));
+      if ((repo && repo.toLowerCase() !== recorded) || (id && !byId) || (task && !byName)) continue;
+      // Explicitly selected tasks cannot be skipped, so avoid tracing their document and queue reads.
+      if (byId || byName) io.beginEntry(null);
+      code = 'unreadable-task';
+      tasks.push(readTask(io, base, tree, project, recorded, { ...entry, task_id, slug }, visible, operation === 'find'));
+    } catch (error) {
+      // Isolate only candidate damage. Limits, races and identity conflicts
+      // invalidate the observation, as does damage to an explicit selection.
+      if (byId || byName || !recoverable.has(error.code)) throw error;
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+      exclusions.push([code, io.entryPin()]);
+    }
   }
-  return { repo: recorded, tasks, check: io.check };
+  const warnings = Array.from(counts, ([code, count]) => ({ code, count }));
+  return { repo: recorded, tasks, check: io.check, warnings, incomplete: exclusions.length > 0, exclusions };
 }

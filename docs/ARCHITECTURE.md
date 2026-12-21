@@ -20,6 +20,7 @@ flowchart TD
     evidence -->|Central| store["Local sync store outside Git"]
     store -->|Upload| api["Private audit API"]
     offline["Audit CLI with --local"] -->|Read only| store
+    offline -->|Report skipped entries| partial["Incomplete results with warning counts"]
     reader["Review CLI or local MCP"] -->|Read| api
     browser["Local browser"] -->|Loopback| monitor["Temporary monitoring CLI"]
     monitor -->|Review key| api
@@ -83,7 +84,9 @@ pushed commit. A local verification result alone cannot establish CI readiness.
 In central mode, the task path is a handle. The runtime writes prompts, decisions,
 worker results, reviews, verification and [outcomes](../plugin/docs/OUTCOMES.md)
 to the local store. Automatic sync, an explicit sync or a scheduled run can
-upload the evidence. Server review sees only what the service has received.
+upload the evidence. For `verify run`, automatic sync uses the validated task path even
+when options come first. Usage errors do not trigger sync. A failed check still
+produces evidence for that task. Server review sees only what the service has received.
 [Offline review](AUDIT_REVIEW.md#offline-pr-review) reads the current user's local evidence
 without contacting the API. It cannot establish the freshness of central history.
 

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { centralTaskFiles, ensureTaskIndex, syncTask } from '../tools/workflow/audit-sync.mjs';
 import { RUNTIME, createProject } from './runtime-fixtures.mjs';
 import { parsed } from './verification-fixtures.mjs';
 import { decisionsV2, selectV2, checkV2, routeConfig, routeProject, routeProjectFiles, routeById, diagnosticCodes, SHELL } from './verification-v2-fixtures.mjs';
@@ -231,4 +232,127 @@ test('AC19: request entries, the coordination file and join files of a verify ru
   const verified = await w.rt(['sync', 'verify', w.taskPath]);
   assert.equal(verified.code, 0, shown(verified));
   assert.equal(verified.out.status, 'complete');
+});
+
+function syncSnapshot(dir) {
+  return readdirSync(dir, { recursive: true }).sort().map(path => {
+    const file = join(dir, path);
+    return [path, statSync(file).isDirectory() ? null : sha256(readFileSync(file))];
+  });
+}
+
+test('offline reliability rejects help, invalid paths and usage without writing or syncing', { timeout: 120000 }, async t => {
+  const w = await world(t);
+  await t.test('usage does not initialize an absent store', async () => {
+    const home = join(w.syncDir, '..', 'absent-store');
+    const env = { ...w.env, KORDRUN_AUDIT_SYNC_HOME: home };
+    const result = await start(w.p, w.children, ['verify', 'run', '--help'], { env }).done;
+    assert.ok(result.code === 2 || (result.code === 3 && result.out?.code === 'audit-task-not-local'), shown(result));
+    assert.equal(result.out?.audit_sync, undefined);
+    assert.equal(existsSync(home), false);
+  });
+  const attempts = [
+    ['--help'],
+    ['work/audit/nonexistent', '--shell', SHELL],
+    [w.taskPath, '--timeout-minutes', '0'],
+    ['--shell', SHELL, w.taskPath, '--rerun'],
+  ];
+  for (const args of attempts) {
+    await t.test(args.join(' '), async () => {
+      const before = syncSnapshot(w.syncDir);
+      const posts = w.service.posts.length;
+      const result = await w.rt(['verify', 'run', ...args]);
+      assert.ok([2, 3].includes(result.code), shown(result));
+      assert.deepEqual(syncSnapshot(w.syncDir), before);
+      assert.equal(result.out?.audit_sync, undefined, shown(result));
+      assert.equal(w.service.posts.length, posts);
+      assert.deepEqual(startedIds(w.p.root), []);
+    });
+  }
+});
+
+for (const fail of [false, true]) {
+  test('offline reliability syncs only the actual custom-root task after options-first verification ' + (fail ? 'fails' : 'passes'),
+    { timeout: 120000 }, async t => {
+      const w = await world(t);
+      const projectDir = join(w.syncDir, 'projects', PROJECT);
+      const id = w.taskPath.split('/').at(-1);
+      const index = JSON.parse(readFileSync(join(projectDir, 'index', id + '.json'), 'utf8'));
+      assert.equal(w.taskPath, 'work/audit/' + id);
+      const file = scratch(w.p, 'checks.json', decisionsV2(['checks']));
+      if (fail) control(w.p.root, 'fail', 'unit');
+      const posts = w.service.posts.length;
+      const result = await w.rt(['verify', 'run', '--shell', SHELL, '--decisions', file, w.taskPath]);
+      assert.equal(result.code, fail ? 1 : 0, shown(result));
+      assert.ok(startedIds(w.p.root).includes('unit'));
+      assert.equal(result.out.evidence_path, 'evidence/001-verification.json');
+      assert.deepEqual(readdirSync(join(projectDir, 'index')), [id + '.json']);
+      assert.deepEqual(readdirSync(join(projectDir, 'sync')), [id]);
+      assert.equal(result.out.audit_sync?.status, 'synced', shown(result));
+      const batches = w.service.posts.slice(posts);
+      assert.ok(batches.length > 0);
+      for (const { task } of batches) {
+        assert.equal(task.audit_id, index.audit_id);
+        assert.equal(task.tasks_root, 'work/audit');
+      }
+      const sent = batches.flatMap(batch => batch.documents);
+      for (const path of [result.out.evidence_path, 'evidence/requests/000001.json']) {
+        const document = sent.find(doc => doc.path === path);
+        assert.ok(document, path + ' reached the service without manual sync');
+        assert.deepEqual(Buffer.from(document.content_base64, 'base64'), readFileSync(join(w.tree, path)));
+      }
+    });
+}
+
+test('offline reliability guards direct index and sync calls before creating store entries', async t => {
+  const dir = tempDir(t, 'kordrun-offline-');
+  const root = join(dir, 'repo'), syncDir = join(dir, 'store');
+  mkdirSync(root);
+  const env = { KORDRUN_REQUIRE_OVERRIDES: '1', KORDRUN_AUDIT_SYNC_HOME: syncDir };
+  const files = centralTaskFiles(root, { id: PROJECT, tasksRoot: 'work/audit', repositorySlug: 'owner/rt-demo' }, { env });
+  const id = '2026-01-03-missing';
+  const task = 'work/audit/' + id;
+  const invalid = { code: 'ERR_KORDRUN_PRECONDITION', precondition: 'task-invalid' };
+  const before = syncSnapshot(syncDir);
+  for (const path of ['--help', 'work/audit/--shell', 'work/audit/undated', 'work/audit/../' + id, 'docs/tasks/' + id]) {
+    assert.throws(() => ensureTaskIndex(files, path), invalid);
+    await assert.rejects(syncTask(files, path, { env }), invalid);
+  }
+  await assert.rejects(syncTask(files, task, { env }), { precondition: 'audit-task-not-local' });
+  assert.deepEqual(syncSnapshot(syncDir), before);
+
+  // Start may reserve an ID before task.json exists. That alone cannot authorize a sync.
+  assert.equal(ensureTaskIndex(files, task).task_path, task);
+  mkdirSync(files.path(task), { recursive: true });
+  const reserved = syncSnapshot(syncDir);
+  await assert.rejects(syncTask(files, task, { env }), invalid);
+  assert.deepEqual(syncSnapshot(syncDir), reserved);
+});
+
+test('offline reliability sync --all reports an incomplete reservation and uploads the next task', { timeout: 120000 }, async t => {
+  const w = await world(t);
+  const files = centralTaskFiles(w.p.root, { id: PROJECT, tasksRoot: 'work/audit', repositorySlug: 'owner/rt-demo' },
+    { env: { ...w.p.env, ...w.env } });
+  // An unattempted reservation sorts before the task already synced on start.
+  const id = '2000-01-01-reserved', reserved = 'work/audit/' + id;
+  ensureTaskIndex(files, reserved);
+  mkdirSync(files.path(reserved));
+  const snapshot = () => syncSnapshot(w.syncDir).filter(([path]) => path.includes(id));
+  const before = snapshot();
+  const path = 'evidence/pending.md', proof = 'Synthetic verification evidence\n';
+  mkdirSync(files.path(w.taskPath, 'evidence'), { recursive: true });
+  files.write(w.taskPath, path, proof);
+  const valid = ensureTaskIndex(files, w.taskPath);
+  const posts = w.service.posts.length;
+  const result = await w.rt(['sync', '--all']);
+  assert.equal(result.code, 1, shown(result));
+  const [failed, uploaded] = result.out.tasks;
+  assert.deepEqual([failed.task, failed.status, failed.category, failed.reason], [reserved, 'error', 'error', 'task-invalid']);
+  assert.deepEqual([uploaded.task, uploaded.status], [w.taskPath, 'synced']);
+  assert.deepEqual(snapshot(), before);
+  const batches = w.service.posts.slice(posts);
+  assert.ok(batches.every(batch => batch.task.audit_id === valid.audit_id));
+  const document = batches.flatMap(batch => batch.documents).find(item => item.path === path);
+  assert.ok(document, 'the pending evidence reached the fake service');
+  assert.equal(Buffer.from(document.content_base64, 'base64').toString('utf8'), proof);
 });

@@ -586,9 +586,10 @@ function executionHistory(deps, taskPath, names, skipRunDir) {
 // CLI
 
 /**
- * verify run <task-dir> ... Returns { output, exitCode }. deps: the consumer deps of plugin-runtime (consumerDeps) plus
+ * verify run <task-dir> ... Returns { output, exitCode, sync? }. deps: the consumer deps of plugin-runtime (consumerDeps) plus
  * runLine and resolveShell (process-runner.mjs), optional now() in milliseconds and machine (scrub values for tests),
  * resourceLockDir (exclusive_group locks; without it groups are not locked), hostHash, coordinationPollMs, resourcePollMs.
+ * The CLI supplies a factory so usage errors never need a store.
  */
 export async function verifyRunMain(args, deps) {
   let parsed;
@@ -615,6 +616,7 @@ export async function verifyRunMain(args, deps) {
     return usage('--reason must be 1 to ' + MAX_REASON + ' characters without control characters');
   }
   const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
+  if (typeof deps === 'function') deps = deps();
   const now = deps.now ?? Date.now;
   const callStartedMs = Date.now();
   const startedAtIso = iso(now());
@@ -664,7 +666,8 @@ export async function verifyRunMain(args, deps) {
         rerun_reason: values.reason ?? null, started_at: startedAtIso, finished_at: iso(now()) });
     } catch { coordination.request_path = null; }
     if (out && typeof out === 'object') out.coordination = { ...coordination };
-    return result;
+    // Only admitted requests can have evidence to upload, including a failed check.
+    return { ...result, sync: taskPath };
   };
   const taskRecords = () => (typeof deps.readTaskRecords === 'function' ? deps.readTaskRecords(taskPath, { tasksRoot: configuration.tasksRoot }) : []);
   // W1: the writer gate fails closed. Unreadable task records throw (a precondition at admission); only a caller that injects no
