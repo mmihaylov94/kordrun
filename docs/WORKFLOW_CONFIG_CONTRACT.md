@@ -458,6 +458,7 @@ Delivered by task `2026-12-10-postgres-audit-backend`; fixture-tested and real-P
 Reviewers use `review/<project>.json` or `review/<client>/<project>.json` below the credential directory.
 The project and optional client are selected at process startup. A missing reviewer credential never falls back
 to the sync key. No project configuration change is needed.
+Explicit CLI `--local` review uses only the configured `sync_dir` for evidence. It requires no key or endpoint.
 
 A machine-local user file, separate from the machine-local file of section 5 (`machine.json` is unchanged) and not part of any project layer. Resolved by `tools/workflow/audit-central-config.mjs`.
 

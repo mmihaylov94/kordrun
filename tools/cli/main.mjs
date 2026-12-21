@@ -67,7 +67,7 @@ const USAGE = [
   '  service start|stop|status                 the managed collector task (Windows)',
   '  project register [path] | unregister [path] | list [--data-dir D]',
   '  report <task-dir>                         audit report of a task in the current repository',
-  '  audit <operation> --project ID            read central evidence as JSON (audit --help)',
+  '  audit <operation> --project ID            read central or explicit --local evidence as JSON (audit --help)',
   '  audit monitor --project ID --client NAME --repo OWNER/NAME    temporary local viewer',
   '  audit access <grant|list|revoke>          manage project review keys (audit access --help)',
   '  mcp serve --project ID                     read-only local audit tools on stdio',

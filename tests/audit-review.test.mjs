@@ -3,7 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { Socket } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { EVIDENCE_ALGORITHM, sha256Raw, sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
 import { createServer, globalAgent } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -211,4 +215,428 @@ test('isolated MCP sessions expose read tools and sanitized errors even without 
   assert.equal(JSON.parse(messages[2].result.content[0].text).error, 'review-unconfigured');
   assert.equal(JSON.parse(messages[3].result.content[0].text).error, 'invalid-arguments');
   assert.deepEqual(messages.slice(4).map(msg => msg.error.code), [-32602, -32022, -32700, -32600]);
+});
+
+// Local review fixtures are independent of any repository, runtime session or upload.
+const localId = 'aaaaaaaa-abcd-4123-a567-000000000001';
+const otherId = 'aaaaaaaa-abcd-4123-a567-000000000002';
+const localTask = '2026-01-03-review-fixture';
+const repo = 'example/tools';
+const previous = 'a'.repeat(40), current = 'b'.repeat(40);
+const created_at = '2026-01-03T00:00:00.000Z';
+const pr = { repo, pr: 27 };
+const privateText = 'private-fixture-value';
+const checkpoint = { type: 'checkpoint', stage: 'testing', next_action: 'check CI',
+  open_items: ['resolve review finding'], summary: 'token=' + privateText };
+
+function put(path, content) {
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, typeof content === 'string' || Buffer.isBuffer(content)
+    ? content : JSON.stringify({ schema_version: 1, ...content }) + '\n');
+}
+
+function localFixture(t) {
+  const { dir, env, configure } = fixture(t);
+  const root = join(dir, 'store'), base = join(root, 'projects', project), tree = join(base, 'tree');
+  const sync = join(base, 'sync', localTask);
+  env.KORDRUN_AUDIT_SYNC_HOME = root;
+  env.KORDRUN_AUDIT_HOME = join(dir, 'collector');
+  put(join(root, 'layout.json'), { kind: 'kordrun-audit-sync-store', machine_id: 'dddddddd-abcd-4123-a567-000000000003', created_at });
+  put(join(base, 'project.json'), { project, repository_slug: repo });
+  put(join(tree, 'kordrun-audit-tree.json'), { kind: 'kordrun-audit-tree', project });
+  function addTask(id, audit_id) {
+    const task_path = 'custom/reviews/' + id;
+    const task = join(tree, task_path);
+    put(join(base, 'index', id + '.json'), { task_path, audit_id, created_at });
+    put(join(task, 'task.json'), { id, created_at, workflow: 'feature' });
+    mkdirSync(join(task, 'records'));
+    return task;
+  }
+  const task = addTask(localTask, localId);
+  async function run(operation, args = {}, ok = true, selected = project) {
+    const argv = ['audit', operation, '--local', '--project', selected];
+    if (operation !== 'find') args = { id: localId, ...args };
+    for (const [key, value] of Object.entries(args)) {
+      argv.push('--' + key);
+      if (value !== true) argv.push(String(value));
+    }
+    let output;
+    const rc = await main(argv, { env, out: text => { output = text; } });
+    assert.ok(!output.includes(privateText) && !output.includes(credential) && !output.includes('kordrun-read-'));
+    const result = JSON.parse(output);
+    assert.equal(result.ok, ok, operation + ' ' + output.slice(0, 400));
+    assert.equal(rc === 0, ok);
+    assert.equal(result.source, 'local');
+    assert.equal(result.freshness, 'unknown');
+    assert.ok(Number.isFinite(Date.parse(result.as_of)));
+    if (ok) {
+      assert.equal(result.project, selected);
+      if (operation !== 'find') assert.equal(result.task.audit_id, args.id);
+      if (result.items || operation === 'document') assert.match(result.pin, /^[a-f0-9]{64}$/);
+    } else assert.ok(result.error);
+    return result;
+  }
+  return { dir, env, configure, root, base, tree, task, sync, addTask, run };
+}
+
+function record(task, sequence, event, original) {
+  const path = event.evidence_path ?? event.prompt_path;
+  const evidence = path ? { path, algorithm: EVIDENCE_ALGORITHM, sha256: sha256Utf8Lf(original) } : null;
+  put(join(task, 'records', String(sequence).padStart(6, '0') + '.json'),
+    { sequence, recorded_at: created_at, event, evidence });
+}
+
+function publish(task, sequence, head_sha, extra = {}) {
+  const evidence_path = 'evidence/' + sequence + '.md';
+  const content = 'Delivered ' + head_sha + '\n';
+  put(join(task, evidence_path), content);
+  record(task, sequence, { type: 'delivery', state: 'published', pr_url: 'https://github.com/' + repo + '/pull/27',
+    head_sha, evidence_path, ...extra }, content);
+}
+
+test('explicit local lookup works outside a checkout, with no server fallback in either direction', async t => {
+  const { dir, env, task, run } = localFixture(t);
+  publish(task, 1, previous);
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/kordrun.mjs', import.meta.url)),
+    'audit', 'find', '--local', '--project', project, '--repo', repo, '--pr', '27', '--head', current],
+    { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const stale = JSON.parse(result.stdout);
+  assert.equal(stale.source, 'local');
+  assert.equal(stale.ambiguous, false);
+  assert.equal(stale.items[0].audit_id, localId);
+  assert.equal(stale.items[0].delivery_head, 'mismatch');
+  assert.equal(stale.items[0].recorded_head, previous);
+  for (const query of [{ id: localId }, { task: localTask }, { commit: previous }]) {
+    const page = await run('find', query);
+    assert.deepEqual(page.items.map(row => row.task_id), [localTask]);
+    assert.equal(page.items[0].delivery_head, 'unknown');
+  }
+  let online;
+  assert.equal(await main(['audit', 'find', '--project', project, '--task', localTask],
+    { env, out: text => { online = JSON.parse(text); } }), 1);
+  assert.equal(online.error, 'review-unconfigured');
+  assert.equal(online.source, 'unavailable');
+  await run('find', { pr: 27 }, false);
+  await run('find', { head: current }, false);
+  assert.deepEqual((await run('find', { ...pr, repo: 'other/tools' })).items, []);
+});
+
+test('local follow-up compares the latest delivery for this PR and preserves unresolved findings', async t => {
+  const { task, run } = localFixture(t);
+  record(task, 1, checkpoint);
+  publish(task, 2, previous);
+  const stale = await run('summary', { head: current });
+  assert.equal(stale.delivery_head, 'mismatch');
+  assert.deepEqual(stale.task.open_items, checkpoint.open_items);
+  assert.equal(stale.task.reconciled, false);
+  assert.equal(stale.task.checkpoint.event.stage, 'testing');
+  const prefix = 'follow-ups/F001/';
+  const prompt_path = prefix + 'prompts/001.md';
+  put(join(task, prompt_path), 'repair');
+  record(task, 3, { type: 'follow-up', action: 'start', follow_up_id: 'F001',
+    session_id: privateText, context_mode: 'continued', prompt_path }, 'repair');
+  publish(task, 4, current, { open_items: [] });
+  const evidence_path = prefix + 'outcomes/001.md';
+  put(join(task, evidence_path), 'repaired');
+  const outcome = { follow_up_id: 'F001', outcome: 'completed', evidence_path };
+  record(task, 5, { type: 'outcome', ...outcome }, 'repaired');
+  record(task, 6, { type: 'follow-up', action: 'finish', ...outcome }, 'repaired');
+  const summary = await run('summary', { head: current });
+  assert.equal(summary.delivery_head, 'match');
+  assert.match(summary.verification, /evidence/i);
+  assert.equal(summary.task.outcome.sequence, 5);
+  assert.equal(summary.task.record_count, 6);
+  assert.equal(summary.task.missing_record_count, 0);
+  assert.deepEqual(summary.task.open_items, []);
+  assert.equal(summary.task.reconciled, true);
+  const followups = await run('followups');
+  assert.deepEqual(followups.items.map(row => [row.follow_up, row.action, row.outcome]), [['F001', 'finish', 'completed']]);
+  assert.equal((await run('find', { ...pr, commit: previous, head: current })).items[0].delivery_head, 'match');
+  publish(task, 7, 'c'.repeat(40), { pr_url: 'https://github.com/example/tools/pull/28' });
+  assert.equal((await run('find', { ...pr, head: current })).items[0].recorded_head, current);
+  assert.deepEqual((await run('find', { ...pr, commit: 'c'.repeat(40) })).items, []);
+});
+
+test('local head comparison never filters ambiguous results and pages require a stable pin', async t => {
+  const { task, run, addTask } = localFixture(t);
+  publish(task, 1, previous);
+  const second = addTask('2026-01-03-other', otherId);
+  publish(second, 1, current);
+  const query = { ...pr, head: current, limit: 1 };
+  const page = await run('find', query);
+  assert.equal(page.ambiguous, true);
+  assert.equal(page.next_after, 1);
+  const next = { ...query, after: page.next_after };
+  await run('find', next, false);
+  const rest = await run('find', { ...next, pin: page.pin });
+  assert.equal(rest.next_after, null);
+  const rows = [...page.items, ...rest.items];
+  assert.deepEqual(rows.map(row => row.delivery_head).sort(), ['match', 'mismatch']);
+  assert.deepEqual(rows.map(row => row.audit_id).sort(), [localId, otherId]);
+  publish(second, 2, previous);
+  assert.equal((await run('find', { ...next, pin: page.pin }, false)).error, 'concurrent-change');
+});
+
+test('local record pages preserve sequence gaps, normalized evidence hashes and independent verification references', async t => {
+  const { task, run } = localFixture(t);
+  record(task, 1, checkpoint);
+  publish(task, 3, previous);
+  const proof = 'Passed on ' + previous + '\n';
+  const delivery = { type: 'delivery', state: 'ready', head_sha: previous,
+    pr_url: 'https://github.com/example/tools/pull/27', evidence_path: 'delivery.md',
+    verification_path: 'verification.md', verification_sha256: sha256Utf8Lf(proof) };
+  record(task, 4, delivery, 'ready\n');
+  put(join(task, 'delivery.md'), 'ready\r\n');
+  put(join(task, 'verification.md'), proof.replace('\n', '\r\n'));
+  const ready = (await run('summary')).task.delivery;
+  assert.equal(ready.evidence_status, 'verified');
+  assert.equal(ready.verification_reference.status, 'verified');
+  put(join(task, 'verification.md'), 'changed');
+  put(join(task, 'evidence/3.md'), 'newer');
+  record(task, 5, { type: 'outcome', outcome: 'completed', follow_up_id: null, evidence_path: 'outcomes/001.md' }, 'missing');
+  record(task, 6, { type: 'outcome', outcome: 'completed', follow_up_id: null, evidence_path: 'outcomes/002.md' }, 'unknown');
+  put(join(task, 'outcomes/002.md'), Buffer.from([255]));
+  const page = await run('records', { limit: 2 });
+  assert.equal(page.task.missing_record_count, 1);
+  assert.deepEqual(page.items.map(row => row.sequence), [1, 3]);
+  assert.match(page.items[0].event.summary, /redacted/);
+  assert.equal(page.items[1].evidence_status, 'changed');
+  const next = { pin: page.pin, after: page.next_after };
+  const rest = await run('records', next);
+  assert.equal(rest.items[0].verification_reference.status, 'changed');
+  assert.deepEqual(rest.items.map(row => row.evidence_status), ['verified', 'missing', 'unverifiable']);
+  const only = await run('records', { type: 'delivery' });
+  assert.deepEqual(only.items.map(row => row.sequence), [3, 4]);
+  assert.equal((await run('records', { ...next, type: 'delivery' }, false)).error, 'concurrent-change');
+  put(join(task, 'delivery.md'), 'changed');
+  assert.equal((await run('records', next, false)).error, 'concurrent-change');
+});
+
+test('local verification distinguishes current files from pinned prior revisions and stream content', async t => {
+  const { task, run } = localFixture(t);
+  const path = 'evidence/check.json';
+  const pin = { path: 'evidence/output.txt', sha256: sha256Utf8Lf('token=original\n') };
+  put(join(task, pin.path), 'token=original\r\n');
+  put(join(task, path), { kind: 'kordrun-verification', prior: { ...pin, path: 'evidence/prior.json' },
+    execution: { commands: [{ stdout: pin, stderr: { ...pin, path: '../hidden' } }] } });
+  const doc = await run('document', { path });
+  assert.deepEqual(doc.verification_links.map(ref => ref.status), ['missing', 'verified', 'unverifiable']);
+  const first = await run('document', { path: pin.path });
+  put(join(task, pin.path), 'token=changed\r\n');
+  assert.equal((await run('document', { path })).verification_links[1].status, 'changed');
+  assert.equal((await run('document', { path: pin.path, pin: first.pin }, false)).error, 'concurrent-change');
+});
+
+test('local document inventory excludes private files and redacts before paging current text', async t => {
+  const { task, run } = localFixture(t);
+  const path = 'follow-ups/F001/evidence/check.md';
+  const visible = ['agents/001-result.md', 'decisions/001.md', 'findings.md', path, 'reviews/001.md', 'verification.md'];
+  const hidden = ['task.json', 'config/private.json', 'agents/001-prompt.md', 'status.md', 'evidence/run.lock', 'evidence/run.tmp'];
+  for (const name of visible) put(join(task, name), 'check');
+  for (const name of hidden.slice(1)) put(join(task, name), privateText);
+  const text = 'x'.repeat(11999) + '\u{1f642} Bearer ' + privateText + '\n' + credential + '\n/home/owner/' + privateText + '\nend';
+  put(join(task, path), text);
+  const paths = async operation => (await run(operation)).items.map(row => row.path);
+  assert.deepEqual(await paths('documents'), visible);
+  assert.deepEqual(await paths('decisions'), ['decisions/001.md']);
+  assert.deepEqual(await paths('findings'), ['agents/001-result.md', 'findings.md', 'reviews/001.md']);
+  const list = await run('verification');
+  assert.deepEqual(list.items.map(row => row.path), [path, 'verification.md']);
+  assert.equal(list.items[0].follow_up, 'F001');
+  assert.equal(list.items[0].sha256, sha256Raw(text));
+  for (const name of [...hidden, 'Evidence/run.lock', path.toUpperCase(), '../project.json', 'C:\\private', 'evidence/NUL']) {
+    await run('document', { path: name }, false);
+  }
+  const first = await run('document', { path });
+  assert.equal(first.next_after, 11999);
+  assert.equal(first.pin, sha256Raw(text));
+  assert.equal(first.text, 'x'.repeat(11999));
+  await run('document', { path, after: first.next_after }, false);
+  const next = { path, after: first.next_after, pin: first.pin };
+  const tail = await run('document', next);
+  assert.equal(tail.next_after, null);
+  assert.match(tail.text, /^\u{1f642} \[redacted\]\n\[redacted\]\n\[local-path\]\nend$/u);
+  put(join(task, path), 'updated');
+  assert.equal((await run('document', next, false)).error, 'concurrent-change');
+  put(join(task, path), Buffer.from([0]));
+  assert.equal((await run('document', { path }, false)).error, 'non-text');
+  for (const invalid of [{ revision: 1 }, { snapshot: true }, { client: 'codex' }, { pin: 'invalid' }]) {
+    await run('document', { path, ...invalid }, false);
+  }
+  for (const operation of ['doctor', 'activity', 'search']) await run(operation, {}, false);
+});
+
+test('local review rejects malformed data, cross-project and unsafe task paths without leaking details', async t => {
+  const { base, task, run } = localFixture(t);
+  publish(task, 1, current);
+  await run('find', { ...pr }, false, '../example');
+  await run('summary', { id: otherId }, false);
+  await run('summary', {}, false, 'elsewhere');
+  await run('document', { path: 'records/000001.json' }, false);
+  const index = join(base, 'index', localTask + '.json');
+  const file = join(task, 'records', '000001.json');
+  for (const [path, invalid] of [
+    [join(base, 'project.json'), { project: 'elsewhere', repository_slug: repo }],
+    [index, { audit_id: localId, task_path: '../tree/custom/reviews/' + localTask, created_at }],
+    [join(task, 'task.json'), { id: 'foreign', workflow: 'feature', created_at }],
+    [file, '{' + privateText],
+    [file, { sequence: 2, recorded_at: created_at, event: checkpoint, evidence: null }],
+  ]) {
+    const saved = readFileSync(path);
+    put(path, invalid);
+    await run('summary', {}, false);
+    put(path, saved);
+  }
+  rmSync(join(task, 'task.json'));
+  await run('summary', {}, false);
+});
+
+test('local document lookup refuses hardlinks and linked ancestors', async t => {
+  const { dir, task, run } = localFixture(t);
+  const outside = join(dir, 'outside');
+  put(join(outside, 'private.md'), privateText);
+  const hardlink = join(task, 'verification.md');
+  linkSync(join(outside, 'private.md'), hardlink);
+  await run('document', { path: 'verification.md' }, false);
+  rmSync(hardlink);
+  symlinkSync(outside, join(task, 'evidence'), process.platform === 'win32' ? 'junction' : 'dir');
+  await run('document', { path: 'evidence/private.md' }, false);
+});
+
+test('local sync reports missing observations, partial acknowledgement, retained rejections and blocked files', async t => {
+  const { task, sync, run } = localFixture(t);
+  publish(task, 1, current);
+  const never = (await run('summary')).sync;
+  for (const key of ['acknowledged_documents', 'pending_revisions', 'outbox_batches', 'rejected_batches', 'rejected', 'last_category']) {
+    assert.equal(never[key], null, key);
+  }
+  const rev = '000000000001-0123456789ab-0123456789abcdef-01234567';
+  put(join(sync, 'journal', rev + '.json'), privateText);
+  put(join(sync, 'journal', rev.replace('0001-', '0002-') + '.json'), privateText);
+  put(join(sync, 'outbox/000003.json'), privateText);
+  put(join(sync, 'rejected/000002.json'), privateText);
+  put(join(sync, 'state.json'), { last_category: 'rejected', rejected: { batch_seq: 2 }, last_error: privateText });
+  put(join(task, 'evidence/large.md'), Buffer.alloc(2 ** 21 + 1));
+  assert.equal((await run('sync')).sync.pending_revisions, 2);
+  const ack = { t: 'doc', path: 'task.json', sha256: sha256Raw(readFileSync(join(task, 'task.json'))), rev, batch_seq: 1 };
+  put(join(sync, 'acks.jsonl'), JSON.stringify(ack) + '\n');
+  const observed = (await run('sync')).sync;
+  assert.equal(observed.acknowledged_documents, 1);
+  assert.equal(observed.pending_revisions, 1);
+  assert.equal(observed.blocked, 1);
+  assert.equal(observed.outbox_batches, 1);
+  assert.equal(observed.rejected_batches, 1);
+  assert.equal(observed.rejected, true);
+  assert.equal(observed.last_category, 'rejected');
+  put(join(sync, 'state.json'), { last_category: privateText, rejected: null });
+  put(join(sync, 'acks.jsonl'), '{' + privateText);
+  const retry = (await run('sync')).sync;
+  assert.equal(retry.rejected, false);
+  assert.equal(retry.rejected_batches, 1);
+  assert.equal(retry.last_category, null);
+  assert.equal(retry.pending_revisions, null);
+  assert.equal(retry.acknowledged_documents, null);
+  assert.equal((await run('document', { path: 'evidence/large.md' }, false)).error, 'local-limit');
+});
+
+// Count forbidden attempts even if the command handles the injected error.
+// These process-wide mocks are confined to this file's sequential test and
+// restored before the fixture cleanup runs.
+test('local success and failure avoid network, credential, upload payload, collector and write APIs', async t => {
+  const { dir, root, env, configure, task, sync, run } = localFixture(t);
+  publish(task, 1, previous);
+  configure('http://127.0.0.1:1', { sync_dir: root });
+  delete env.KORDRUN_AUDIT_SYNC_HOME;
+  const secrets = [join(dir, 'review'), join(dir, 'example.json'), env.KORDRUN_AUDIT_HOME,
+    join(root, 'projects', project, 'capture'), join(root, 'projects', project, 'bindings')];
+  for (const folder of secrets.slice(2)) put(join(folder, 'data.jsonl'), privateText);
+  put(secrets[1], privateText);
+  const payloads = [join(sync, 'outbox/000001.json'), join(sync, 'rejected/000002.json'),
+    join(sync, 'journal/000000000001-0123456789ab-0123456789abcdef-01234567.json')];
+  for (const file of payloads) put(file, privateText);
+  const snapshot = () => fs.readdirSync(root, { recursive: true }).sort().map(name => {
+    const file = join(root, name), stat = fs.lstatSync(file, { bigint: true });
+    return [name, stat.mtimeNs, stat.ino, stat.isFile() ? sha256Raw(readFileSync(file)) : null];
+  });
+  const originalStore = snapshot();
+  const attempts = [];
+  function deny(name) {
+    attempts.push(name);
+    throw new Error('prohibited offline access');
+  }
+  const watch = (object, method) => {
+    const original = object[method];
+    t.mock.method(object, method, function (path, ...args) {
+      if (typeof path === 'string') {
+        if (/^[\\/]{2}/.test(path) || secrets.some(prefix => path.startsWith(prefix))) deny(method);
+        if (!/stat/i.test(method) && payloads.includes(path)) deny(method);
+        if (/^open(Sync)?$/.test(method)) {
+          const flags = args[0];
+          if (typeof flags === 'number' ? flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT |
+            fs.constants.O_TRUNC | fs.constants.O_APPEND) : flags && flags !== 'r') deny(method);
+        }
+      }
+      return original.call(this, path, ...args);
+    });
+  };
+  try {
+    t.mock.method(Socket.prototype, 'connect', () => deny('connect'));
+    t.mock.method(globalThis, 'fetch', () => deny('fetch'));
+    for (const method of ['lstat', 'stat', 'open', 'readFile', 'opendir', 'readdir']) {
+      watch(fs, method + 'Sync');
+      watch(fs.promises, method);
+    }
+    for (const method of ['mkdir', 'writeFile', 'appendFile', 'unlink', 'rename', 'rm', 'truncate']) {
+      t.mock.method(fs, method + 'Sync', () => deny(method));
+      t.mock.method(fs.promises, method, () => deny(method));
+    }
+    syncBuiltinESMExports();
+    await run('find', pr);
+    await run('sync');
+    await run('document', { path: 'evidence/1.md' });
+    await run('document', { path: 'evidence/missing.md' }, false);
+    await run('summary', { id: otherId }, false);
+    env.KORDRUN_AUDIT_SYNC_HOME = join(dir, 'absent');
+    await run('find', pr, false);
+    env.KORDRUN_AUDIT_SYNC_HOME = '//fixture.invalid/store';
+    await run('summary', {}, false);
+    env.KORDRUN_AUDIT_CENTRAL_FILE = '//fixture.invalid/settings.json';
+    await run('summary', {}, false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(attempts, []);
+  assert.deepEqual(snapshot(), originalStore);
+});
+
+test('local reads reject an in-flight evidence change before returning projected data', async t => {
+  const { task, run } = localFixture(t);
+  publish(task, 1, previous);
+  const file = join(task, 'evidence/1.md');
+  const open = fs.openSync, close = fs.closeSync;
+  let watched, replaced = false;
+  try {
+    t.mock.method(fs, 'openSync', (path, ...args) => {
+      const fd = open(path, ...args);
+      if (path === file && !replaced) watched = fd;
+      return fd;
+    });
+    t.mock.method(fs, 'closeSync', fd => {
+      close(fd);
+      if (fd === watched && !replaced) {
+        replaced = true;
+        writeFileSync(file, 'changed during review');
+      }
+    });
+    syncBuiltinESMExports();
+    const result = await run('document', { path: 'evidence/1.md' }, false);
+    assert.ok(replaced);
+    assert.equal(result.error, 'concurrent-change');
+    assert.equal(result.text, undefined);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });

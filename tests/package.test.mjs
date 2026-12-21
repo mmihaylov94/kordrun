@@ -58,6 +58,32 @@ test('private archive installs offline without activating hooks or including aud
   assert.equal(pkg.name, 'kordrun');
   for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) assert.equal(pkg.scripts?.[hook], undefined);
   assert.ok(!existsSync(join(install, '.claude')));
+  // Exercise the installed entry point from outside Git, before any upload.
+  const store = join(temp, 'review store'), project = join(store, 'projects', 'example');
+  const id = '2026-01-02-example', audit_id = '734932aa-2ce8-4277-962d-7539657e186e';
+  const task_path = 'docs/tasks/' + id, tree = join(project, 'tree'), task = join(tree, task_path);
+  const created_at = '2026-01-02T03:04:05.000Z', head_sha = 'a'.repeat(40);
+  function put(dir, name, data) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), JSON.stringify({ schema_version: 1, ...data }));
+  }
+  put(store, 'layout.json', { kind: 'kordrun-audit-sync-store', machine_id: '744932aa-2ce8-4277-962d-7539657e186e' });
+  put(project, 'project.json', { project: 'example', repository_slug: 'owner/repo' });
+  put(tree, 'kordrun-audit-tree.json', { kind: 'kordrun-audit-tree', project: 'example' });
+  put(join(project, 'index'), id + '.json', { task_path, audit_id, created_at });
+  put(task, 'task.json', { id, created_at, workflow: 'feature' });
+  put(join(task, 'records'), '000001.json', { sequence: 1, recorded_at: created_at, evidence: null,
+    event: { type: 'delivery', state: 'published', pr_url: 'https://github.com/owner/repo/pull/42', head_sha } });
+  const local = spawnSync(process.execPath, [join(installed, 'bin/kordrun.mjs'), 'audit', 'find', '--local',
+    '--project', 'example', '--repo', 'owner/repo', '--pr', '42', '--head', head_sha], {
+    cwd: install, encoding: 'utf8', timeout: 10000,
+    env: { ...env, KORDRUN_REQUIRE_OVERRIDES: '1', KORDRUN_AUDIT_CENTRAL_FILE: '', KORDRUN_AUDIT_SYNC_HOME: store },
+  });
+  assert.equal(local.status, 0, local.stderr + local.stdout);
+  const found = JSON.parse(local.stdout);
+  assert.equal(found.source, 'local');
+  assert.equal(found.items[0].audit_id, audit_id);
+  assert.equal(found.items[0].delivery_head, 'match');
   const help = spawnSync(process.execPath, [join(installed, 'tools/workflow/audit-report.mjs'), '--help'], { cwd: install, env, encoding: 'utf8', timeout: 10000 });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /--saved/);
