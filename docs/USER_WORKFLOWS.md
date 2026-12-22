@@ -144,11 +144,14 @@ command line, see "Packaged command line". The manual steps above remain for a p
 ## Packaged command line
 
 `kordrun` is a private, locally installed command (npm-format tarball, never published; `private: true`).
-One release contains the CLI, the shared tools, the plugin artifact and the collector. `kordrun init` installs
+The [private bundle](RELEASE.md) pairs this client with a separate server archive.
+Use [Codex setup](PROVIDERS.md#set-up-codex-with-the-packaged-client), Claude setup below,
+or both. Their activation and removal are independent.
+One client release contains the CLI, the shared tools, the plugin artifact and the collector. `kordrun init` installs
 the plugin (and on Windows the collector service) from it; `kordrun update` and `kordrun rollback` switch both
 together, and restore the previous release when a step fails. It needs Node 22+ and works without a Dayflow
 checkout. A checkout or a `pack:local` archive has no `kordrun-release.json`: it reports `released: false` and
-cannot change an installation. Live results are recorded in the roadmap step 7 checklist, hosted CI results in
+cannot run the Claude release lifecycle. Codex also supports setup from source. Live results are recorded in the roadmap step 7 checklist, hosted CI results in
 the pull request.
 
 **Build and verify the tarball** (from a Kordrun checkout):

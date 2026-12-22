@@ -36,6 +36,26 @@ test('regular files and folders below package/ are read as names relative to pac
   assert.ok(Buffer.isBuffer(entries.get('bin/tool.mjs')));
 });
 
+test('bundle mode refuses alternate tar interpretations without changing legacy reads', t => {
+  const entry = { name: 'package/bin/tool.mjs', data: 'ok' };
+  const tar = buildTar([entry]);
+  const { file } = archive(t, 'valid.tgz', gzipSync(tar));
+  assert.equal(readTarball(file, { strict: true }).entries.get('bin/tool.mjs').toString(), 'ok');
+  const padded = Buffer.from(tar);
+  padded[520] = 1;
+  for (const alternate of [
+    buildTar([{ ...entry, name: entry.name + '/' }]),
+    buildTar([{ ...entry, mode: 0o4755 }]),
+    buildTar([{ name: 'global', type: 'g', data: paxData({ path: '../outside' }) }, entry]),
+    buildTar([{ name: 'package/extra/', type: '5' }, entry]),
+    padded, tar.subarray(0, -512), Buffer.concat([tar, tar]),
+  ]) {
+    const { file } = archive(t, 'alternate.tgz', gzipSync(alternate));
+    assert.equal(readTarball(file).entries.size, 1);
+    refused('tarball-invalid', () => readTarball(file, { strict: true }));
+  }
+});
+
 test('the sha256 of the file is returned and an expected sha256 is enforced (case-insensitive)', t => {
   const { file } = archive(t, 'b.tgz', packageTarball({ 'package.json': '{}\n' }));
   const digest = sha256(readFileSync(file));

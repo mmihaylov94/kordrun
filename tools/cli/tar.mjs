@@ -71,11 +71,11 @@ function relativeName(raw) {
 }
 
 /**
- * readTarball(file, { expectSha256? }) -> { sha256, entries: Map<name below package/, Buffer> }
+ * readTarball(file, { expectSha256?, strict? }) -> { sha256, entries: Map<name below package/, Buffer> }
  * Refuses files over 64 MiB (tarball-too-large), a sha256 that differs from expectSha256 (tarball-sha256-mismatch),
  * and anything other than regular files and directories below package/ with unique, relative names (tarball-invalid).
  */
-export function readTarball(file, { expectSha256 } = {}) {
+export function readTarball(file, { expectSha256, strict = false } = {}) {
   if (expectSha256 !== undefined && (typeof expectSha256 !== 'string' || !HEX64.test(expectSha256.toLowerCase()))) {
     fail('usage', 'The expected tarball sha256 must be 64 hexadecimal characters.');
   }
@@ -91,11 +91,13 @@ export function readTarball(file, { expectSha256 } = {}) {
   if (expectSha256 !== undefined && digest !== expectSha256.toLowerCase()) {
     fail('tarball-sha256-mismatch', 'The tarball sha256 is ' + digest + ', not the expected ' + expectSha256.toLowerCase() + '. Nothing changed.');
   }
-  let tar;
-  try { tar = gunzipSync(bytes, { maxOutputLength: MAX_UNPACKED_BYTES }); } catch (error) {
+  let decoded;
+  try { decoded = gunzipSync(bytes, { maxOutputLength: MAX_UNPACKED_BYTES, info: true }); } catch (error) {
     if (error?.code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) fail('tarball-too-large', 'The tarball unpacks to more than 256 MiB. Nothing changed.');
     invalid('not gzip data');
   }
+  if (strict && decoded.engine.bytesWritten !== bytes.length) invalid('trailing gzip data');
+  const tar = decoded.buffer;
   const entries = new Map();
   let offset = 0, pending = null, ended = false;
   while (offset + BLOCK <= tar.length) {
@@ -109,6 +111,20 @@ export function readTarball(file, { expectSha256 } = {}) {
     if (dataEnd > tar.length) invalid('an entry is truncated');
     const data = tar.subarray(dataStart, dataEnd);
     offset = dataStart + Math.ceil(size / BLOCK) * BLOCK;
+    // The bundle has only short, regular ustar entries. Reject alternate interpretations
+    // (extension records, folders, aliases, hidden padding) while keeping legacy reads intact.
+    if (strict) {
+      const mode = octal(header, 100, 8, 'mode');
+      if (type !== '0' || header.toString('latin1', 257, 265) !== 'ustar\0' + '00' ||
+          header.subarray(157, 257).some(Boolean) || header.subarray(345).some(Boolean) ||
+          !/^[0-7]+[ \0]*$/.test(header.toString('latin1', 124, 136)) ||
+          !/^[0-7]+[ \0]*$/.test(header.toString('latin1', 100, 108)) ||
+          mode > 0o755 || (mode & 0o022) || !(mode & 0o400) ||
+          !/^[A-Za-z0-9_.@+/-]+\0*$/.test(header.toString('latin1', 0, 100)) ||
+          cString(header, 0, 100).endsWith('/') || tar.subarray(dataEnd, offset).some(Boolean)) {
+        invalid('unsafe or ambiguous bundle entry');
+      }
+    }
     if (type === 'x') {
       if (pending) invalid('two extended headers precede one entry');
       const pax = parsePax(data);
@@ -136,6 +152,7 @@ export function readTarball(file, { expectSha256 } = {}) {
   }
   if (pending) invalid('an extended header has no entry');
   if (!ended) invalid('the archive has no end-of-archive marker');
+  if (strict && (tar.length - offset !== 2 * BLOCK || tar.subarray(offset).some(Boolean))) invalid('invalid bundle end marker');
   return { sha256: digest, entries };
 }
 
@@ -147,12 +164,12 @@ export function readTarball(file, { expectSha256 } = {}) {
  * COLLECTOR_APP_FILES equals collector.version (release-manifest-invalid); and, when given, `expectReleaseHash`
  * (alias `releaseHash`; 64 hex, any case) equals release_hash (release-mismatch; a malformed value is usage).
  */
-export function checkTarball(file, { expectSha256, expectReleaseHash, releaseHash: releaseHashAlias } = {}) {
+export function checkTarball(file, { expectSha256, expectReleaseHash, releaseHash: releaseHashAlias, strict = false } = {}) {
   const expected = expectReleaseHash ?? releaseHashAlias;
   if (expected !== undefined && expected !== null && (typeof expected !== 'string' || !HEX64.test(expected.toLowerCase()))) {
     fail('usage', 'The expected release hash must be 64 hexadecimal characters.');
   }
-  const { sha256: digest, entries } = readTarball(file, { expectSha256 });
+  const { sha256: digest, entries } = readTarball(file, { expectSha256, strict });
   if (!entries.has(MANIFEST_NAME)) fail('release-manifest-missing', 'The tarball has no kordrun-release.json; it is not a Kordrun release (a pack:local archive has none). Nothing changed.');
   const text = canonicalText(entries.get(MANIFEST_NAME));
   if (text === null) fail('release-manifest-invalid', 'kordrun-release.json in the tarball is not UTF-8 text.');
@@ -176,5 +193,5 @@ export function checkTarball(file, { expectSha256, expectReleaseHash, releaseHas
   if (expected !== undefined && expected !== null && expected.toLowerCase() !== manifest.release_hash) {
     fail('release-mismatch', 'The tarball is release ' + manifest.release_hash + ', not the expected ' + expected.toLowerCase() + '. Nothing changed.');
   }
-  return { sha256: digest, manifest };
+  return strict ? { sha256: digest, manifest, entries } : { sha256: digest, manifest };
 }

@@ -24,6 +24,8 @@ jobs:
     name: Workflow tooling checks (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      bundle_hash: ${{ steps.release.outputs.bundle_hash }}
     env:
       # The real-PostgreSQL test files run (cluster mode) instead of skipping; a missing server or dependency fails them.
       KORDRUN_TEST_PG: require
@@ -81,9 +83,10 @@ jobs:
             console.log(`Kordrun plugin artifact: version=${verified.version} source_hash=${verified.source_hash}`);
           ' "$built" "$verified"
 
-      - name: Build and verify the Kordrun release tarball
+      - name: Build and verify the client tarball and release bundle
+        id: release
         # Packs dist/kordrun-<version>.tgz (ignored; never published) and prints the release line compared across both platforms.
-        # Only release_hash must be equal on both platforms; plugin_source_hash differs from the line above by design
+        # The aggregate compares canonical bundle hashes across platforms. The plugin hash differs from the line above
         # (the release plugin embeds the release version), and tarball_sha256 identifies this job's file only.
         run: |
           set -euo pipefail
@@ -103,6 +106,15 @@ jobs:
             }
             console.log(`Kordrun release: version=${packed.version} release_hash=${packed.release_hash} plugin_source_hash=${packed.plugin_source_hash} tarball_sha256=${packed.tarball_sha256}`);
           ' "$packed"
+          bundle="$(npm run --silent release:bundle)"
+          node -e '
+            const [client, bundle] = process.argv.slice(1).map(s => JSON.parse(s));
+            if (bundle.client.release_hash !== client.release_hash || !/^[a-f0-9]{64}$/.test(bundle.bundle_hash)) {
+              throw new Error("Bundle identity missing or inconsistent with release:pack");
+            }
+            console.log("Kordrun bundle: bundle_hash=" + bundle.bundle_hash + " server=" + bundle.server.content_hash);
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "bundle_hash=" + bundle.bundle_hash + "\n");
+          ' "$packed" "$bundle"
 
   windows-shards:
     # Not required by name; the aggregate job below is the required Windows check.
@@ -180,9 +192,10 @@ jobs:
             console.log(`Kordrun plugin artifact: version=${verified.version} source_hash=${verified.source_hash}`);
           ' "$built" "$verified"
 
-      - name: Build and verify the Kordrun release tarball
+      - name: Build and verify the client tarball and release bundle
+        id: release
         # Packs dist/kordrun-<version>.tgz (ignored; never published) and prints the release line compared across both platforms.
-        # Only release_hash must be equal on both platforms; plugin_source_hash differs from the line above by design
+        # The aggregate compares canonical bundle hashes across platforms. The plugin hash differs from the line above
         # (the release plugin embeds the release version), and tarball_sha256 identifies this job's file only.
         if: ${{ matrix.shard == 4 }}
         run: |
@@ -203,10 +216,21 @@ jobs:
             }
             console.log(`Kordrun release: version=${packed.version} release_hash=${packed.release_hash} plugin_source_hash=${packed.plugin_source_hash} tarball_sha256=${packed.tarball_sha256}`);
           ' "$packed"
+          bundle="$(npm run --silent release:bundle)"
+          node -e '
+            const [client, bundle] = process.argv.slice(1).map(s => JSON.parse(s));
+            if (bundle.client.release_hash !== client.release_hash || !/^[a-f0-9]{64}$/.test(bundle.bundle_hash)) {
+              throw new Error("Bundle identity missing or inconsistent with release:pack");
+            }
+            console.log("Kordrun bundle: bundle_hash=" + bundle.bundle_hash + " server=" + bundle.server.content_hash);
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "bundle_hash=" + bundle.bundle_hash + "\n");
+          ' "$packed" "$bundle"
 
       - name: Record that the packaging steps passed
         if: ${{ matrix.shard == 4 }}
-        run: node scripts/test-shards.mjs mark-packaging --result "$RUNNER_TEMP/shard-result.json"
+        env:
+          BUNDLE_HASH: ${{ steps.release.outputs.bundle_hash }}
+        run: node scripts/test-shards.mjs mark-packaging --result "$RUNNER_TEMP/shard-result.json" --bundle "$BUNDLE_HASH"
 
       - name: Upload the shard result
         # Uploaded only when every step above passed; a failed shard has no result and fails the aggregate check.
@@ -225,7 +249,7 @@ jobs:
     # A job-level condition is outside the ci-readiness inventory subset, so Kordrun's own ci wait gates record a job
     # decision for it (expected check "Workflow tooling checks (Windows)"); see AGENTS.md.
     name: Workflow tooling checks (Windows)
-    needs: [windows-shards]
+    needs: [windows-shards, linux]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -263,4 +287,6 @@ jobs:
           merge-multiple: false
 
       - name: Require complete, exact coverage by passing shards
-        run: node scripts/test-shards.mjs aggregate --dir "$RUNNER_TEMP/shard-results"
+        env:
+          LINUX_BUNDLE: ${{ needs.linux.outputs.bundle_hash }}
+        run: node scripts/test-shards.mjs aggregate --dir "$RUNNER_TEMP/shard-results" --bundle "$LINUX_BUNDLE"

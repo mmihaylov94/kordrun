@@ -5,6 +5,24 @@ project configuration, audit records, verification rules and delivery gates. Cho
 invoking its entry point. Ordinary chats stay outside Kordrun. Claude's existing `/kordrun:task`,
 `/kordrun:bug` and `/kordrun:follow-up` commands keep their installation and task history.
 
+## Set up Codex with the packaged client
+
+After [verifying the bundle and installing the client](RELEASE.md), run these commands
+from any directory in Windows CMD.
+
+```bat
+kordrun codex setup
+kordrun codex status --json
+kordrun codex doctor --json
+```
+
+Setup rebuilds the runtime from the verified package and checks its version, source hash
+and install record against the embedded plugin before switching skills. All three skills
+point at the private Codex snapshot. They do not load a checkout or require Claude.
+Use `kordrun codex remove` to remove those skills independently of the Claude plugin.
+The client requirements, locations and explicit invocation rules below apply to either
+setup method. Usage capture stays off unless explicitly requested.
+
 ## Set up Codex from source
 
 Use Node.js 22 or later, Git, and an authenticated Codex client with explicit
@@ -73,8 +91,10 @@ ID. An interrupted round continues under its existing number.
 
 ## Update, roll back or remove
 
-Run the relevant command from the Kordrun checkout. Update after checking out the desired
-source revision. Rollback restores the retained previous installation after an update or removal.
+For a packaged installation, substitute `kordrun` for `node bin\kordrun.mjs` below.
+Before updating, install the desired verified client tarball. For source installations,
+check out the desired revision and run the commands from the Kordrun root.
+Rollback restores the retained previous installation after an update or removal.
 Removal deactivates the three skills and retains inactive files for recovery. Use `recover`
 after an interrupted operation. Preserve any local modifications if an ownership check fails.
 

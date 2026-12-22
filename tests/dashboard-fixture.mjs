@@ -12,7 +12,7 @@ import { events, usageRequests } from './claude-usage-fixture.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 
-function certificates(cwd) {
+export function certificates(cwd) {
   function openssl(...args) {
     execFileSync('openssl', args, { cwd, stdio: 'ignore', timeout: 30000, windowsHide: true });
   }
@@ -37,8 +37,12 @@ function certificates(cwd) {
 async function provision(ctx) {
   const migration = ctx.migrate();
   if (migration.status !== 0) throw new Error('Disposable dashboard migration failed: ' + migration.stderr);
+  await applyDashboardGrants(ctx, SERVICE_DIR);
+}
+
+export async function applyDashboardGrants(ctx, serviceDir) {
   for (const path of ['lib/review-access-v1.sql', 'dashboard-grants.sql']) {
-    await ctx.query(readFileSync(join(SERVICE_DIR, path), 'utf8')
+    await ctx.query(readFileSync(join(serviceDir, path), 'utf8')
       .replaceAll('{{schema}}', '"' + ctx.schema + '"')
       .replaceAll('{{app_role}}', '"kordrun_app"')
       .replaceAll('{{dashboard_role}}', '"dashboard_reader"'));
