@@ -42,6 +42,7 @@ export const SERVICE_FILES = Object.freeze(new Set(['tests/audit-schema.test.mjs
 // [file, weight in seconds]; `estimated` marks a weight that was not measured.
 export const SHARDS = Object.freeze([
   { id: 1, validate: false, packaging: false, files: [
+    ['tests/client-recovery.test.mjs', 260, 'estimated'],
     ['tests/package.test.mjs', 11.5], ['tests/plugin.test.mjs', 28.5], ['tests/config-runtime.test.mjs', 376.8],
     ['tests/delivery-context.test.mjs', 59.4], ['tests/legacy-capture.test.mjs', 23.1], ['tests/plugin-replace.test.mjs', 4.8],
     ['tests/collector-version.test.mjs', 2.4], ['tests/collector-upgrade.test.mjs', 32.2], ['tests/kordrun-repair.test.mjs', 120, 'estimated'],
@@ -53,6 +54,7 @@ export const SHARDS = Object.freeze([
     ['tests/check-order.test.mjs', 5, 'estimated'], ['tests/monitor.test.mjs', 3, 'estimated'],
   ] },
   { id: 2, validate: false, packaging: false, files: [
+    ['tests/client-adoption.test.mjs', 205, 'estimated'],
     ['tools/workflow/agent-audit.test.mjs', 5.4], ['tools/workflow/collector.test.mjs', 108.5], ['tests/outcome-record.test.mjs', 1.1],
     ['tests/config-json.test.mjs', 0], ['tests/config-loader.test.mjs', 10], ['tests/config-contract.test.mjs', 0.2],
     ['tests/command-render.test.mjs', 0], ['tests/shell-probe.test.mjs', 0], ['tests/legacy-cli.test.mjs', 51.7],
@@ -65,6 +67,7 @@ export const SHARDS = Object.freeze([
     ['tests/verify-diagnostics.test.mjs', 150, 'estimated'], ['tests/audit-search.test.mjs', 300, 'estimated'],
   ] },
   { id: 3, validate: false, packaging: false, files: [
+    ['tests/client-guards.test.mjs', 220, 'estimated'],
     ['tools/workflow/workflow.test.mjs', 54], ['tests/ci-readiness.test.mjs', 141.8], ['tests/profile-record.test.mjs', 278.1],
     ['tests/validator-profiles.test.mjs', 1.9], ['tests/ci-inventory.test.mjs', 26.6], ['tests/machine-local.test.mjs', 21.5],
     ['tests/dayflow-equality.test.mjs', 0.5], ['tests/historical-resume.test.mjs', 9.4], ['tests/plugin-install.test.mjs', 11.6],
@@ -77,6 +80,7 @@ export const SHARDS = Object.freeze([
   // The lightest critical path (longest file 210.5 s): it also runs the validator and the packaging steps.
   { id: 4, validate: true, packaging: true, files: [
     ['tests/codex-profile.test.mjs', 1, 'estimated'], ['tests/codex-install.test.mjs', 10, 'estimated'],
+    ['tests/client.test.mjs', 335, 'estimated'],
     ['tests/codex-runtime.test.mjs', 60, 'estimated'], ['tests/release-bundle.test.mjs', 90, 'estimated'],
     ['tests/release-automation.test.mjs', 15, 'estimated'],
     ['tests/verification.test.mjs', 56], ['tests/dispatch-profile.test.mjs', 149.5], ['tests/profile-report.test.mjs', 126.5],

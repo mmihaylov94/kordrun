@@ -8,8 +8,9 @@ import { dirname, join, resolve } from 'node:path';
 import { buildPlugin, renameWithRetry, verifyPlugin } from '../../scripts/plugin-package.mjs';
 import { acquireOwnerLock } from '../workflow/owner-lock.mjs';
 import { nativeAbsolute, pathWithin } from '../workflow/machine-local.mjs';
+import { withHomeLock } from './state.mjs';
 import { fail } from './errors.mjs';
-import { guardPath, newResult, userHome } from './lifecycle.mjs';
+import { guardPath, homeOf, newResult, userHome } from './lifecycle.mjs';
 import { PLUGIN_DIR, sha256, stripReleaseSuffix, verifyPackage } from './release.mjs';
 
 const names = ['kordrun-task', 'kordrun-bug', 'kordrun-follow-up'];
@@ -61,7 +62,7 @@ function readState(paths) {
   const hex = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
   for (const entry of [state.active, state.previous, state.pending?.target ?? null]) {
     if (entry === null) continue;
-    if (!hex(entry?.hash) || typeof entry.id !== 'string' || !/^[a-f0-9-]{36}$/.test(entry.id) ||
+    if ((entry?.release_hash != null && !hex(entry.release_hash)) || !hex(entry?.hash) || typeof entry.id !== 'string' || !/^[a-f0-9-]{36}$/.test(entry.id) ||
         !names.every(name => hex(entry.skills?.[name]))) invalid();
   }
   if (state.pending !== null && (state.pending?.target === undefined || state.pending.target?.id === state.active?.id)) invalid();
@@ -101,11 +102,12 @@ function stage(ctx, paths, active) {
   // before making any skill live. Source installs have no release manifest.
   const packaged = ctx.manifest || stripReleaseSuffix(ctx.cli.version) !== ctx.cli.version ||
     exists(join(ctx.pkgRoot, PLUGIN_DIR));
-  const expected = packaged ? verifyPackage(ctx.pkgRoot, {
+  const verified = packaged ? verifyPackage(ctx.pkgRoot, {
     expectHash: ctx.manifest?.release_hash, rebuildPlugin: false,
-  }).manifest.plugin : null;
+  }).manifest : null;
+  const expected = verified?.plugin;
   const built = buildPlugin({ root: ctx.pkgRoot, output: paths.releases });
-  const entry = { hash: built.source_hash, id: randomUUID(), skills: {} };
+  const entry = { hash: built.source_hash, release_hash: verified?.release_hash ?? null, id: randomUUID(), skills: {} };
   const staged = verifyRuntime(paths, entry);
   if (expected && (staged.source_hash !== expected.source_hash || staged.version !== expected.version ||
       staged.install_record_sha256 !== expected.install_record_sha256)) {
@@ -176,7 +178,7 @@ function moveSkills(moves, checkpoint) {
   }
 }
 
-function transition(ctx, paths, checkpoint) {
+function transition(ctx, paths, checkpoint, prepared) {
   const [action] = ctx.args;
   const state = readState(paths);
   const result = newResult(ctx);
@@ -191,7 +193,7 @@ function transition(ctx, paths, checkpoint) {
     switches(paths, state.active, null, false);
     if (!state.active && ['update', 'doctor'].includes(action)) fail('not-installed', 'Run kordrun codex setup first.');
     let target = state.active;
-    if (action === 'setup' || action === 'update') target = stage(ctx, paths, state.active);
+    if (action === 'setup' || action === 'update') target = prepared ?? stage(ctx, paths, state.active);
     if (action === 'remove') target = null;
     if (action === 'rollback') {
       if (!state.previous) fail('no-previous-release', 'No previous Codex installation is retained.');
@@ -228,12 +230,81 @@ export function codex(ctx, { checkpoint }) {
   if (ctx.args.length !== 1 || !['setup', 'update', 'status', 'doctor', 'remove', 'rollback', 'recover'].includes(action)) {
     fail('usage', 'Use kordrun codex setup|status|doctor|update|rollback|remove|recover.');
   }
-  const paths = locations(ctx, action === 'setup');
-  if (['doctor', 'status'].includes(action) || !exists(paths.store)) return transition(ctx, paths);
+  if (['doctor', 'status'].includes(action)) return transition(ctx, locations(ctx, false));
+
+  // Lock in the same order as the client (management home, then skills).
+  // --home on this command names a user home, never the management directory.
+  const home = ctx.guard && !ctx.env.KORDRUN_HOME ? null : homeOf({ ...ctx, flags: {} }).dir;
+  const change = homeLocked => {
+    const paths = locations(ctx, action === 'setup');
+    if (!exists(paths.store)) return transition(ctx, paths);
+    const lock = lockSkills(paths);
+    try {
+      // Standalone setup must not create a management home. If one appeared
+      // before our skill lock was visible, restart in the normal lock order.
+      if (!homeLocked && home && exists(home)) {
+        fail('kordrun-locked', 'The management home appeared during Codex setup. Retry the command.');
+      }
+      return transition(ctx, paths, checkpoint);
+    } finally { lock.release(); }
+  };
+  if (!home || !exists(home)) return change(false);
+  folder(home);
+  return withHomeLock(home, 'codex ' + action, () => change(true));
+}
+
+function lockSkills(paths) {
   const file = join(paths.store, 'install.lock');
   const stat = exists(file);
   if (stat && (stat.isSymbolicLink() || !stat.isFile())) invalid();
   const lock = acquireOwnerLock({ file, kind: 'kordrun-codex-install', label: 'Codex skills' });
   if (!lock.held) fail('kordrun-locked', 'Another Codex installation operation may be in progress.');
-  try { return transition(ctx, paths, checkpoint); } finally { lock.release(); }
+  return lock;
+}
+
+// A unified operation holds this same lock until its outer journal commits. A
+// guard-only Claude trial may have no isolated Codex location at all.
+export function clientCodex(ctx, create = false) {
+  if (ctx.guard && !ctx.env.CODEX_HOME && !create) return null;
+  const paths = locations({ ...ctx, flags: {} }, create);
+  const state = readState(paths);
+  return {
+    store: paths.store, active: state.active, pending: state.pending,
+    hasLiveSkills() { return names.some(name => exists(join(paths.skills, name))); },
+    async locked(fn) {
+      const lock = lockSkills(paths);
+      try { return await fn(); } finally { lock.release(); }
+    },
+    check(manifest) {
+      if (state.pending) fail('pending-recovery', 'Recover the interrupted Codex operation first.');
+      switches(paths, state.active, null, false);
+      if (!state.active) return;
+      const active = state.active;
+      if (active.release_hash === null) fail('not-managed', 'Source Codex setup is independent. Use its own remove command before switching to a packaged client.');
+      if (active.hash !== manifest.plugin.source_hash ||
+          (active.release_hash !== undefined && active.release_hash !== manifest.release_hash)) {
+        fail('identity-mismatch', 'The Codex snapshot and installed CLI differ. Align them before continuing.');
+      }
+      const artifact = join(paths.releases, active.hash);
+      if (names.some(name => active.skills[name] !== digest(skillText(name, artifact), metadata))) conflict();
+    },
+    recover(checkpoint) {
+      transition({ ...ctx, args: ['recover'] }, paths, checkpoint);
+    },
+    prepare(candidate, checkpoint) {
+      const call = { ...candidate, args: [state.active ? 'update' : 'setup'] };
+      const target = stage(call, paths, state.active);
+      if (target !== state.active) {
+        switches(paths, state.active, target, false);
+        return () => transition(call, paths, checkpoint, target);
+      }
+      // A verified, explicitly confirmed pre-provenance snapshot needs only its origin recorded.
+      return () => {
+        if (state.active.release_hash === undefined) {
+          state.active.release_hash = candidate.manifest.release_hash;
+          publish(paths, state);
+        }
+      };
+    },
+  };
 }

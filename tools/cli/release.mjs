@@ -364,7 +364,7 @@ function releaseDir(home, version) {
  * Verifies a retained release: release.json, the stored plugin (verifyPlugin plus identity), the collector files and,
  * when recorded, the retained tarball. `manifest` is the store record (the release manifest plus staged_at and tarball).
  */
-export function readRelease(home, version) {
+export function readRelease(home, version, { allowMissingTarball = false } = {}) {
   const base = requireHome(home);
   const dir = releaseDir(base, version);
   const record = readStoreRecord(dir);
@@ -393,6 +393,8 @@ export function readRelease(home, version) {
   if (changedFiles.length) broken('collector content changed: ' + listNames(changedFiles));
   if (record.tarball) {
     const tstat = lstatOrNull(join(dir, record.tarball.file));
+    // Unified preflight may accept an absent archive for repair. Never relax checks on existing bytes.
+    if (!tstat && allowMissingTarball) return { dir, manifest: { ...record, tarball: null } };
     if (!tstat || tstat.isSymbolicLink() || !tstat.isFile() || sha256File(join(dir, record.tarball.file)) !== record.tarball.sha256) broken('the retained tarball differs');
   }
   return { dir, manifest: record };
@@ -441,7 +443,7 @@ function writeStoreRecord(dir, record, flag) {
  * (release-store-invalid otherwise) and reused; a tarball given for an existing copy without one is added.
  * A tarball must pass checkTarball and carry the same release_hash (tarball-release-differs).
  */
-export function stageRelease(pkgRoot, home, { tarball, now = Date.now } = {}) {
+export function stageRelease(pkgRoot, home, { tarball, now = Date.now, repairArchive = false } = {}) {
   const base = requireHome(home);
   const root = resolve(pkgRoot);
   const { manifest } = verifyPackage(root);
@@ -459,14 +461,21 @@ export function stageRelease(pkgRoot, home, { tarball, now = Date.now } = {}) {
   const name = tarballName(manifest.version);
 
   if (lstatOrNull(dir)) {
-    const existing = readRelease(base, manifest.version);
+    const existing = readRelease(base, manifest.version, { allowMissingTarball: repairArchive && tarballSha !== null });
     if (existing.manifest.release_hash !== manifest.release_hash || stableJson(existing.manifest.files) !== stableJson(manifest.files)) {
       fail('release-store-invalid', 'Retained release ' + manifest.version + ' differs from this package.');
     }
     if (tarballSha === null || existing.manifest.tarball !== null) return { version: manifest.version, dir, manifest: existing.manifest, unchanged: true };
     // An unrecorded file of that name is a leftover of an interrupted addition; the rename below replaces it.
     const leftover = lstatOrNull(join(dir, name));
-    if (leftover && (leftover.isSymbolicLink() || !leftover.isFile())) fail('release-store-invalid', 'Retained release ' + manifest.version + ' has an unexpected tarball entry.');
+    if (leftover && (leftover.isSymbolicLink() || !leftover.isFile() || (repairArchive && sha256File(join(dir, name)) !== tarballSha))) fail('release-store-invalid', 'Retained release ' + manifest.version + ' has an unexpected tarball entry.');
+    // When the recorded archive vanished, clear its obsolete digest first.
+    // Interruption at either rename now leaves a recoverable unrecorded addition.
+    if (repairArchive && readStoreRecord(dir).tarball) {
+      const cleared = join(releases, '.staging-' + randomUUID() + '.json');
+      writeFileSync(cleared, serialize(existing.manifest), { flag: 'wx' });
+      renameWithRetry(cleared, join(dir, STORE_RECORD));
+    }
     // Add the verified tarball: copy next to the store, verify, rename in, then replace release.json.
     const partial = join(releases, '.staging-' + randomUUID() + '.tgz');
     try {

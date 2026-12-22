@@ -71,6 +71,15 @@ To review a version before publication, follow [Prepare a GitHub Release](docs/R
 The manual workflow defaults to a read-only preview on main. Creating a draft
 requires a separate selection. Only an owner publishes the release.
 
+## Manage the installed client
+
+Follow the [offline Windows CMD guide](docs/RELEASE.md#manage-an-offline-client)
+to bootstrap a trusted local release. Use `kordrun client plan` before
+`kordrun client apply`. Choose `--providers codex`, `claude` or `both` on first
+setup. Add `--collector` only if you want to enable it with Claude. Updates preserve
+the installed selection. `kordrun client rollback` switches the CLI and selected
+components together. Keep the separate trusted bootstrap for recovery.
+
 ## Develop and verify
 
 Node.js 22+ and Git are required. The root package has no npm dependencies; the private `service/` package has one (`pg`) and is installed with `npm ci --ignore-scripts --prefix service` for ingestion, the owner dashboard and real-PostgreSQL tests.

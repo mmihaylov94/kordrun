@@ -153,7 +153,8 @@ export function readTarball(file, { expectSha256, strict = false } = {}) {
   if (pending) invalid('an extended header has no entry');
   if (!ended) invalid('the archive has no end-of-archive marker');
   if (strict && (tar.length - offset !== 2 * BLOCK || tar.subarray(offset).some(Boolean))) invalid('invalid bundle end marker');
-  return { sha256: digest, entries };
+  // A strict caller can keep the exact authenticated archive, even if the transfer path changes.
+  return strict ? { sha256: digest, entries, bytes } : { sha256: digest, entries };
 }
 
 /**
@@ -169,7 +170,7 @@ export function checkTarball(file, { expectSha256, expectReleaseHash, releaseHas
   if (expected !== undefined && expected !== null && (typeof expected !== 'string' || !HEX64.test(expected.toLowerCase()))) {
     fail('usage', 'The expected release hash must be 64 hexadecimal characters.');
   }
-  const { sha256: digest, entries } = readTarball(file, { expectSha256, strict });
+  const { sha256: digest, entries, bytes } = readTarball(file, { expectSha256, strict });
   if (!entries.has(MANIFEST_NAME)) fail('release-manifest-missing', 'The tarball has no kordrun-release.json; it is not a Kordrun release (a pack:local archive has none). Nothing changed.');
   const text = canonicalText(entries.get(MANIFEST_NAME));
   if (text === null) fail('release-manifest-invalid', 'kordrun-release.json in the tarball is not UTF-8 text.');
@@ -193,5 +194,5 @@ export function checkTarball(file, { expectSha256, expectReleaseHash, releaseHas
   if (expected !== undefined && expected !== null && expected.toLowerCase() !== manifest.release_hash) {
     fail('release-mismatch', 'The tarball is release ' + manifest.release_hash + ', not the expected ' + expected.toLowerCase() + '. Nothing changed.');
   }
-  return strict ? { sha256: digest, manifest, entries } : { sha256: digest, manifest };
+  return strict ? { sha256: digest, manifest, entries, bytes } : { sha256: digest, manifest };
 }
