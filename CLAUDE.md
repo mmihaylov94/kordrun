@@ -59,6 +59,11 @@ runs structural tests first by default. Report any unrun files after a failure a
 check on repaired content. For focused inventory and contract checks use
 `node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
 
+For [manual GitHub releases](docs/RELEASE.md#prepare-a-github-release), use
+the read-only preview on main by default. Draft creation needs separate explicit
+authorization. Never dispatch either mode in tests. Use isolated Git fixtures and
+a fake API. Keep packages out of CI artifacts. Tagging and publication are owner actions.
+
 For [private bundles](docs/RELEASE.md), use `npm run release:bundle` from one reviewed
 Git snapshot. Keep the two archives separate. The client must stay dependency-free.
 Keep the server inventory explicit and verify both components offline against a trusted

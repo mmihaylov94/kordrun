@@ -1,6 +1,24 @@
 name: Kordrun tooling CI
 
 on:
+  workflow_call:
+    outputs:
+      linux_result:
+        value: ${{ jobs.linux.outputs.result }}
+      linux_sha:
+        value: ${{ jobs.linux.outputs.sha }}
+      linux_run:
+        value: ${{ jobs.linux.outputs.run }}
+      linux_hash:
+        value: ${{ jobs.linux.outputs.bundle_hash }}
+      windows_result:
+        value: ${{ jobs.windows.outputs.result }}
+      windows_sha:
+        value: ${{ jobs.windows.outputs.sha }}
+      windows_run:
+        value: ${{ jobs.windows.outputs.run }}
+      windows_hash:
+        value: ${{ jobs.windows.outputs.bundle_hash }}
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -12,7 +30,7 @@ permissions:
 
 concurrency:
   # Keep each pull request or manually selected branch independent.
-  group: kordrun-tooling-${{ github.event.pull_request.number || github.ref }}
+  group: kordrun-tooling-${{ github.workflow }}-${{ github.event.pull_request.number || (github.workflow == 'Prepare Kordrun release' && github.run_id) || github.ref }}
   cancel-in-progress: true
 
 # Required check names: "Workflow tooling checks (Linux)" and "Workflow tooling checks (Windows)".
@@ -25,6 +43,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      run: ${{ steps.source.outputs.run }}
+      result: ${{ steps.release.outcome }}
       bundle_hash: ${{ steps.release.outputs.bundle_hash }}
     env:
       # The real-PostgreSQL test files run (cluster mode) instead of skipping; a missing server or dependency fails them.
@@ -39,6 +60,17 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Bind checks to this checkout and run
+        id: source
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = "$EXPECTED"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "run=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -148,6 +180,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Bind checks to this checkout and run
+        id: source
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = "$EXPECTED"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "run=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
       - name: Set up Node 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -173,7 +216,8 @@ jobs:
         # Runs through npm because tests/package.test.mjs requires npm's environment (npm_execpath), as under npm test.
         env:
           SHARD: ${{ matrix.shard }}
-        run: npm run test:shard -- "$SHARD" --result "$RUNNER_TEMP/shard-result.json"
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: npm run test:shard -- "$SHARD" --result "$RUNNER_TEMP/shard-result.json" --source "$SOURCE_SHA:$GITHUB_RUN_ID"
 
       - name: Build and verify the Claude plugin artifact
         # Builds into dist/ (ignored), verifies the destination and prints the identity line compared across both platforms.
@@ -253,6 +297,11 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      run: ${{ steps.source.outputs.run }}
+      result: ${{ steps.aggregate.outcome }}
+      bundle_hash: ${{ steps.aggregate.outputs.bundle_hash }}
     defaults:
       run:
         shell: bash
@@ -273,6 +322,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Bind checks to this checkout and run
+        id: source
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          test "$sha" = "$EXPECTED"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "run=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
       - name: Set up Node 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -287,6 +347,12 @@ jobs:
           merge-multiple: false
 
       - name: Require complete, exact coverage by passing shards
+        id: aggregate
         env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
           LINUX_BUNDLE: ${{ needs.linux.outputs.bundle_hash }}
-        run: node scripts/test-shards.mjs aggregate --dir "$RUNNER_TEMP/shard-results" --bundle "$LINUX_BUNDLE"
+        run: |
+          set -euo pipefail
+          node scripts/test-shards.mjs aggregate --dir "$RUNNER_TEMP/shard-results" --bundle "$LINUX_BUNDLE" --source "$SOURCE_SHA:$GITHUB_RUN_ID"
+          # Successful aggregation proves this value equals shard 4's verified identity.
+          echo "bundle_hash=$LINUX_BUNDLE" >> "$GITHUB_OUTPUT"

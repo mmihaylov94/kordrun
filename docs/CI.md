@@ -9,6 +9,27 @@ archive/install tests. No Android build, Claude request, registry publishing, re
 or live collector installation runs. The required contexts are `Workflow tooling checks (Linux)`
 and `Workflow tooling checks (Windows)`.
 
+## Manual release checks
+
+The [release workflow](RELEASE.md#prepare-a-github-release) runs only on manual
+dispatch for this repository on main. It calls `workflow-tools.yml` at the
+same revision once. Ordinary PR and manual tooling checks remain read-only.
+Each checkout checks HEAD against the selected commit. Every Windows shard
+records the SHA and run ID. The aggregate requires both to match and exports
+the agreed hash only after checking shard 4 and exact coverage. Rerunning
+failed jobs within a run can retain successful evidence for that same SHA.
+
+The caller requires a successful workflow, both final step outcomes, matching
+source and run IDs and equal bundle hashes. Preview and draft each rebuild
+in their own job, without credentials in npm commands. Both can read PR titles.
+Only the explicitly selected draft job has `contents: write`. Its GitHub token
+is supplied to the API step, never persisted by checkout. No release assets
+are passed through public artifacts. The caller serializes runs by tag and
+the reusable checks use a separate concurrency group.
+
+This manual workflow is inapplicable to PR readiness. Keep the existing
+`job:windows` decision for the tooling workflow.
+
 ## Test order
 
 `npm run check` validates the definitions and Windows shard assignment, then calls

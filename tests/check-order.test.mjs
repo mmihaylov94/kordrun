@@ -11,9 +11,10 @@ const script = new URL('../scripts/test-shards.mjs', import.meta.url).href;
 test('Windows packaging requires a verified identity matching Linux as well as exact shard coverage', t => {
   const dir = tempDir(t, 'kordrun-bundle-gate-');
   const hash = 'a'.repeat(64);
+  const source = 'c'.repeat(40) + ':23';
   for (const shard of SHARDS) {
     put(dir, shard.id + '.json', JSON.stringify({
-      schema_version: 1, kind: 'kordrun-test-shard-result', shard: shard.id, shards: SHARDS.length,
+      source, schema_version: 1, kind: 'kordrun-test-shard-result', shard: shard.id, shards: SHARDS.length,
       platform: 'win32', files: shard.files.map(([file]) => file), exit_code: 0,
       tests: { tests: 1, pass: 1, fail: 0, cancelled: 0 },
       validate: shard.validate ? 'passed' : 'not-assigned',
@@ -28,8 +29,14 @@ test('Windows packaging requires a verified identity matching Linux as well as e
   assert.match(problems(hash).join(), /bundle identities/);
   assert.equal(mark(hash), 0);
   assert.deepEqual(problems(hash), []);
+  assert.deepEqual(aggregateProblems(dir, undefined, hash, source), []);
+  assert.equal(aggregateProblems(dir, undefined, hash, source + '1').length, SHARDS.length);
+  assert.throws(() => main(['aggregate', '--dir', dir, '--bundle', hash, '--source', 'bad']), /SHA:RUN_ID/);
   for (const value of [undefined, '', 'b'.repeat(64)]) assert.match(problems(value).join(), /bundle identities/);
   const incomplete = JSON.parse(readFileSync(path));
+  delete incomplete.source;
+  put(dir, name, JSON.stringify(incomplete));
+  assert.match(aggregateProblems(dir, undefined, hash, source).join(), /stale source/);
   incomplete.files.pop();
   put(dir, name, JSON.stringify(incomplete));
   assert.match(problems(hash).join(), /file list differs/);
