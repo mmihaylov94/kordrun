@@ -27,6 +27,111 @@ checks the client sidecar when present. Local builds require it.
 [`npm run release:pack`](USER_WORKFLOWS.md#packaged-command-line) retains its JSON,
 sidecar, client `release_hash` and rollback behavior.
 
+## Prepare a GitHub Release
+
+Use **Actions → Prepare Kordrun release → Run workflow** on `main` in
+`mmihaylov94/kordrun` after the workflow has merged. Enter a tag such as
+`v0.4.0-rc.1` and leave **mode** at **preview**. Check the run summary.
+This read-only preview shows the notes and checksums. No package is available
+from CI artifacts. The summary and logs are public.
+
+Use lowercase `v` and SemVer major, minor and patch numbers. Optional dot-separated
+prerelease identifiers use ASCII letters, digits and hyphens. Numeric identifiers
+cannot have leading zeros. Examples include `v1.0.0`, `v0.4.0-alpha.1` and
+`v0.4.0-beta.1`. Build metadata such as `+build` is refused. The tag is limited to
+128 characters and cannot end in the Git-reserved `.lock` suffix. It labels the release only. Internal package versions, update and
+rollback still use their content identities. The workflow never bumps a version,
+commits or publishes to npm.
+
+To prepare a draft later, start a **new** run on `main` and deliberately select
+**draft** for the same tag. Each dispatch pins its own SHA and runs the
+[Linux and Windows gates](CI.md#manual-release-checks) once. A PR head cannot
+stand in for its squash commit. If main advanced since preview, preview again
+before proceeding. The run URL changes between runs, so notes and checksums
+can change too.
+
+The workflow rebuilds one bundle, verifies a copy of the exact bytes offline
+against the agreed CI identity and attaches only these six files.
+
+| Download | Purpose |
+| --- | --- |
+| `kordrun-<client-version>.tgz` | Private npm client |
+| The client filename followed by `.json` | Existing client sidecar |
+| `kordrun-server-<hash12>.tgz` | Separate server |
+| `manifest.json` | Original bundle manifest |
+| `RELEASE_NOTES.md` | Generated notes |
+| `SHA256SUMS` | SHA-256 for each of the other five files |
+
+### Notes and local preview
+
+Hosted notes start after the most recently published reachable release by
+publication time, including prereleases. The workflow resolves tags to commits
+in the full checkout. Missing published tags or no reachable published base stop
+the run. With no published releases, the first notes cover all reachable commits.
+Merged PRs targeting main are matched by merge SHA and identified by number.
+The generator omits PR bodies, substitutes a link for unavailable metadata and
+withholds titles outside a conservative character and credential filter.
+It highlights changed server migrations and dashboard grants. Check the text
+manually for sensitive content and any additional upgrade requirements.
+
+For a network-free approximation, use Windows CMD in a clean, full checkout of
+the intended revision. Replace `FULL_BUNDLE_HASH` with the reviewed hash.
+Local mode uses the nearest matching local tag as a proxy for publication and
+squash subjects for PR number hints. It has no hosted run URL or PR titles.
+It prints the notes and checksums and cannot write to GitHub.
+
+```bat
+git rev-parse HEAD
+npm run release:bundle
+set "EXPECTED=FULL_BUNDLE_HASH"
+node scripts\release-automation.mjs local v0.4.0-rc.1 "%EXPECTED%"
+```
+
+### Interrupted draft
+
+A new draft starts with **INCOMPLETE** in its name and a warning in the body.
+The workflow removes the warning only after downloading and comparing all six
+assets. If a request fails, inspect the draft and run summary before acting.
+
+- For an interruption, use **Re-run failed jobs** on the **original run** while
+  main still points at the same commit. The run ID, tag, SHA, notes and checksum
+  digest must match. Existing files are downloaded and compared first. Only missing
+  files are added. A verified complete draft is left unchanged.
+- Stop on an unexpected file, empty `starter` upload, altered bytes, changed
+  metadata, duplicate draft, different run or existing tag. Never publish an
+  incomplete draft. An owner can inspect and discard a confirmed obsolete
+  unpublished draft before a fresh preview and draft run. Leave any published
+  release or tag alone and choose a new version. Automation never deletes assets.
+- Same-version runs serialize. GitHub cannot atomically lock main, tags and the
+  draft together. The workflow checks the refs before every write. Avoid concurrent
+  edits, tagging or publication and check the target again after the run.
+
+### Owner checklist before publishing
+
+1. Confirm the draft run succeeded for the intended main SHA, both gates passed,
+   the name is the exact version, the prerelease flag is correct and no warning
+   remains. Confirm no one has created the tag since the run.
+2. Check the six filenames, notes, linked PRs, migrations, licensing and both
+   archive inventories for public distribution. A public release exposes the
+   client, server and sidecar, including packaged source. GitHub also provides
+   its own source downloads for tags.
+3. Download all six into an empty directory. Compare the digest of `SHA256SUMS`
+   with the draft run summary and the other five files with that list. From CMD
+   in that directory, run the following, then perform [offline verification](#verify-offline)
+   with the independent CI bundle hash.
+
+   ```bat
+   type SHA256SUMS
+   for %F in (SHA256SUMS *.tgz *.json RELEASE_NOTES.md) do @certutil -hashfile "%F" SHA256
+   ```
+
+4. Only the owner should select **Publish release** in GitHub after approval.
+   The [draft request](https://docs.github.com/en/rest/releases/releases#create-a-release)
+   reserves no Git ref. For a new tag, expect GitHub to create the public tag at
+   publication using the pinned SHA. An independently created tag can already be
+   visible and overrides the target. Stop on any conflict. Verify the resulting
+   ref and downloads after publication. See [GitHub release management](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).
+
 ## Verify offline
 
 Obtain the expected 64-character bundle hash independently from the reviewed build

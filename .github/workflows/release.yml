@@ -1,0 +1,143 @@
+name: Prepare Kordrun release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for example v0.4.0-rc.1)
+        type: string
+        required: true
+      mode:
+        description: Preview or create an unpublished draft
+        type: choice
+        required: true
+        default: preview
+        options: [preview, draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kordrun-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require this repository and main
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.repository == 'mmihaylov94/kordrun' && github.ref == 'refs/heads/main') }}
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate release inputs and source
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_MODE: ${{ inputs.mode }}
+        run: node scripts/release-automation.mjs validate
+
+  checks:
+    needs: validate
+    uses: ./.github/workflows/workflow-tools.yml
+
+  evidence:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both results for this revision and run
+        env:
+          CHECKS: ${{ toJSON(needs.checks.outputs) }}
+        run: |
+          node -e '
+            const checks = JSON.parse(process.env.CHECKS);
+            for (const os of ["linux", "windows"]) {
+              if (checks[os + "_result"] !== "success" || checks[os + "_sha"] !== process.env.GITHUB_SHA ||
+                  checks[os + "_run"] !== process.env.GITHUB_RUN_ID || !/^[a-f0-9]{64}$/.test(checks[os + "_hash"]) ||
+                  checks[os + "_hash"] !== checks.linux_hash) throw new Error("Missing or inconsistent " + os + " evidence");
+            }
+          '
+
+  preview:
+    needs: [checks, evidence]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'mmihaylov94/kordrun' && github.ref == 'refs/heads/main' &&
+      inputs.mode == 'preview' && needs.checks.result == 'success' &&
+      needs.evidence.result == 'success'
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Rebuild locally from the checked commit
+        run: npm run release:bundle
+      - name: Verify the exact files and preview the release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_MODE: preview
+          LINUX_RESULT: ${{ needs.checks.outputs.linux_result }}
+          LINUX_SHA: ${{ needs.checks.outputs.linux_sha }}
+          LINUX_RUN: ${{ needs.checks.outputs.linux_run }}
+          LINUX_HASH: ${{ needs.checks.outputs.linux_hash }}
+          WINDOWS_RESULT: ${{ needs.checks.outputs.windows_result }}
+          WINDOWS_SHA: ${{ needs.checks.outputs.windows_sha }}
+          WINDOWS_RUN: ${{ needs.checks.outputs.windows_run }}
+          WINDOWS_HASH: ${{ needs.checks.outputs.windows_hash }}
+        run: node scripts/release-automation.mjs preview
+
+  draft:
+    needs: [checks, evidence]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'mmihaylov94/kordrun' && github.ref == 'refs/heads/main' &&
+      inputs.mode == 'draft' && needs.checks.result == 'success' &&
+      needs.evidence.result == 'success'
+    permissions:
+      contents: write
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Rebuild locally from the checked commit
+        run: npm run release:bundle
+      - name: Verify the exact files and prepare the unpublished draft
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_MODE: draft
+          LINUX_RESULT: ${{ needs.checks.outputs.linux_result }}
+          LINUX_SHA: ${{ needs.checks.outputs.linux_sha }}
+          LINUX_RUN: ${{ needs.checks.outputs.linux_run }}
+          LINUX_HASH: ${{ needs.checks.outputs.linux_hash }}
+          WINDOWS_RESULT: ${{ needs.checks.outputs.windows_result }}
+          WINDOWS_SHA: ${{ needs.checks.outputs.windows_sha }}
+          WINDOWS_RUN: ${{ needs.checks.outputs.windows_run }}
+          WINDOWS_HASH: ${{ needs.checks.outputs.windows_hash }}
+        run: node scripts/release-automation.mjs draft

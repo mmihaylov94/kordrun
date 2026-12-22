@@ -1,0 +1,331 @@
+// Only the transport is synthetic. Use a disposable Git history and real offline package bytes.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { runRelease } from '../scripts/release-automation.mjs';
+import { put, REPO, runGit, sha256, tempDir } from './config-fixtures.mjs';
+import { npmEnvironment, runNpm } from './kordrun-fixtures.mjs';
+
+const repository = 'mmihaylov94/kordrun';
+const tag = 'v1.2.3-rc.1';
+const stamp = '2026-01-01T00:00:00Z';
+
+function fixture(t) {
+  const root = tempDir(t, 'kr-release-'), home = join(root, 'home'), cwd = join(root, 'source');
+  mkdirSync(home);
+  const env = {
+    ...Object.fromEntries(Object.entries(npmEnvironment(root)).filter(([key]) =>
+      /^(npm_.*|path|pathext|comspec|systemroot|windir|tmp|temp|tmpdir|lang)$/i.test(key))),
+    HOME: home, USERPROFILE: home, APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local'),
+    GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture',
+    GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+  };
+  for (const path of runGit(REPO, ['ls-files', '-z'], env).split('\0').filter(Boolean)) {
+    put(cwd, path, readFileSync(join(REPO, path)));
+  }
+  const git = (...args) => runGit(cwd, args, env).trim();
+  git('init', '-q', '--initial-branch=main');
+  git('add', '-f', '.');
+  function commit(message) {
+    git('commit', '-q', '--allow-empty', '-m', message);
+    return git('rev-parse', 'HEAD');
+  }
+  const base = commit('private base subject'), change = commit('private change subject');
+  const head = commit('private head subject');
+  git('tag', '-a', 'v1.0.0', '-m', 'base', base);
+  git('tag', 'v1.1.0-beta.1', change);
+
+  const build = runNpm(['run', '--silent', 'release:bundle'], { cwd, env });
+  assert.ifError(build.error);
+  assert.equal(build.status, 0, build.stderr + build.stdout);
+  const { manifest, client, server, bundle_hash: hash } = JSON.parse(build.stdout);
+  const dir = dirname(join(cwd, manifest));
+  const options = {
+    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REPOSITORY: repository,
+    GITHUB_REF: 'refs/heads/main', GITHUB_SHA: head, GITHUB_RUN_ID: '987', GITHUB_TOKEN: 'fake-token',
+    RELEASE_TAG: tag, RELEASE_MODE: 'draft', LINUX_RESULT: 'success', WINDOWS_RESULT: 'success',
+    LINUX_SHA: head, WINDOWS_SHA: head, LINUX_RUN: '987', WINDOWS_RUN: '987', LINUX_HASH: hash, WINDOWS_HASH: hash,
+  };
+  const run = (api, overrides) => runRelease({ ...options, ...overrides }, api.request, cwd);
+  return { run, cwd, env, git, head, base, change, dir, hash, files: ['manifest.json', client.file, client.file + '.json', server.file] };
+}
+
+function github(head) {
+  const state = {
+    head, releases: [], pulls: [], uploads: [], writes: [], reads: [], tagExists: false,
+  };
+  const page = (rows, url) => {
+    assert.equal(url.searchParams.get('per_page'), '100');
+    assert.match(url.searchParams.get('page') ?? '', /^[1-9]\d*$/);
+    const start = (Number(url.searchParams.get('page')) - 1) * 100;
+    return Response.json(rows.slice(start, start + 100));
+  };
+  state.request = async (input, { method, headers, body, redirect }) => {
+    const url = new URL(input);
+    const prefix = '/repos/' + repository;
+    const path = url.pathname.slice(prefix.length);
+    const key = method + ' ' + path;
+    if (method !== 'GET') state.writes.push(key);
+    assert.equal(redirect, 'manual');
+    if (url.origin === 'https://release-assets.githubusercontent.com') {
+      assert.equal(headers?.Authorization, undefined);
+      return new Response(state.uploads[Number(url.pathname.slice(1)) - 1].bytes);
+    }
+    assert.equal(headers.Authorization, 'Bearer fake-token');
+    assert.ok(url.pathname.startsWith(prefix + '/'));
+    assert.equal(url.origin, key === 'POST /releases/42/assets' ? 'https://uploads.github.com' : 'https://api.github.com');
+    switch (key) {
+      case 'GET /git/ref/heads/main':
+        return Response.json({ object: { sha: state.head } });
+      case 'GET /git/ref/tags/' + tag:
+        return state.tagExists ? Response.json({ object: { sha: head } }) : new Response(null, { status: 404 });
+      case 'GET /pulls':
+        assert.equal(url.searchParams.get('base'), 'main');
+        assert.equal(url.searchParams.get('state'), 'closed');
+        return page(state.pulls, url);
+      case 'GET /releases':
+        return page(state.releases, url);
+      case 'POST /releases': {
+        const release = { ...JSON.parse(body), id: 42 };
+        assert.equal(release.draft, true);
+        assert.equal(release.name, 'INCOMPLETE — ' + tag);
+        assert.equal(release.target_commitish, head);
+        assert.equal(release.tag_name, tag);
+        assert.equal(release.prerelease, true);
+        state.releases.push(release);
+        return Response.json(release, { status: 201 });
+      }
+      case 'GET /releases/42':
+        return Response.json(state.releases[0]);
+      case 'PATCH /releases/42': {
+        const changes = JSON.parse(body);
+        assert.equal(changes.draft, true);
+        assert.equal(new Set(state.reads).size, 6, 'all assets downloaded before removing the warning');
+        return Response.json(Object.assign(state.releases[0], changes));
+      }
+      case 'GET /releases/42/assets':
+        return page(state.uploads.map(item => item.meta), url);
+      case 'POST /releases/42/assets': {
+        const id = state.uploads.length + 1;
+        if (state.interrupt === id) return new Response(null, { status: 502 });
+        const name = url.searchParams.get('name');
+        assert.ok(!state.uploads.some(item => item.meta.name === name), 'duplicate upload');
+        const meta = { id, name, size: body.length, state: 'uploaded', digest: 'sha256:' + sha256(body) };
+        if (state.moveAfter === id) state.head = 'f'.repeat(40);
+        state.uploads.push({ meta, bytes: Buffer.from(body) });
+        return Response.json(meta, { status: 201 });
+      }
+      default: {
+        assert.match(key, /^GET \/releases\/assets\/\d+$/);
+        assert.equal(headers.Accept, 'application/octet-stream');
+        const id = Number(path.split('/').at(-1));
+        state.reads.push(id);
+        return Response.redirect('https://release-assets.githubusercontent.com/' + id);
+      }
+    }
+  };
+  return state;
+}
+
+function checkAssets(f, { assets, notes }) {
+  const files = [...f.files, 'RELEASE_NOTES.md'];
+  assert.deepEqual([...assets.keys()].sort(), [...files, 'SHA256SUMS'].sort());
+  for (const name of f.files) assert.deepEqual(assets.get(name), readFileSync(join(f.dir, name)));
+  assert.deepEqual(assets.get('RELEASE_NOTES.md'), Buffer.from(notes));
+  assert.deepEqual(assets.get('SHA256SUMS').toString().trimEnd().split('\n').sort(),
+    files.map(name => sha256(assets.get(name)) + '  ' + name).sort());
+}
+
+test('only the manually requested main draft gets write permission, separate from PR checks', () => {
+  const workflow = name => readFileSync(join(REPO, '.github/workflows/' + name + '.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const ci = workflow('workflow-tools'), release = workflow('release');
+  assert.match(ci, /^  pull_request:/m);
+  assert.match(ci, /^  workflow_call:/m);
+  assert.doesNotMatch(ci, /contents: write|release-automation|release\.yml|pull_request_target/);
+  assert.deepEqual([...release.split('\npermissions:')[0].matchAll(/^  ([\w-]+):/gm)].map(m => m[1]), ['workflow_dispatch']);
+  assert.match(release, /default: preview/);
+  assert.match(release, /uses: \.\/\.github\/workflows\/workflow-tools\.yml/);
+  assert.doesNotMatch(release, /persist-credentials: true|secrets: inherit|download-artifact|npm publish/);
+  const [before, draft] = release.split('\n  draft:\n');
+  assert.doesNotMatch(before, /: write/);
+  assert.match(draft, /contents: write/);
+  for (const [mode, job] of [['preview', before.split('\n  preview:\n')[1]], ['draft', draft]]) {
+    for (const guard of ["github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'",
+      "github.repository == '" + repository + "'", "inputs.mode == '" + mode + "'", "needs.checks.result == 'success'",
+      "needs.evidence.result == 'success'",
+      'ref: ${{ github.sha }}', 'persist-credentials: false', 'fetch-depth: 0', 'run: npm run release:bundle',
+      'run: node scripts/release-automation.mjs ' + mode]) assert.ok(job.includes(guard), mode + ' requires ' + guard);
+    for (const os of ['linux', 'windows']) {
+      for (const field of ['result', 'sha', 'run', 'hash']) {
+        const name = os + '_' + field;
+        assert.ok(job.includes(name.toUpperCase() + ': ${{ needs.checks.outputs.' + name + ' }}'));
+      }
+    }
+  }
+});
+
+test('release from a verified main snapshot', async t => {
+  const f = fixture(t);
+  const { base, head, change, run } = f;
+
+  await t.test('offline preview accepts stable SemVer, labels its limits and requires the trusted bundle hash', () => {
+    const local = hash => spawnSync(process.execPath, [
+      join(REPO, 'scripts/release-automation.mjs'), 'local', 'v1.2.3', hash,
+    ], { cwd: f.cwd, env: f.env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    const good = local(f.hash);
+    assert.ifError(good.error);
+    assert.equal(good.status, 0, good.stderr);
+    assert.match(good.stdout, /Local preview only/);
+    assert.ok(good.stdout.includes(f.hash) && good.stdout.includes(head));
+    assert.doesNotMatch(good.stdout, /private head subject|\/actions\/runs\//);
+    assert.equal(local('1'.repeat(64)).status, 1);
+  });
+
+  await t.test('rejects invalid input and stale evidence before any write', async () => {
+    const badTags = ['1.2.3', 'v1.2', 'v1.2.3+build', 'v1.2.3-rc+meta', 'v01.2.3', 'v1.2.3-01',
+      'v1.2.3-rc..1', 'v1.2.3-rc.lock', 'v1.2.3-', 'v1.2.3\n', 'v1.2.3;exit', 'v1.2.3/foo'];
+    const cases = [
+      ...badTags.map(RELEASE_TAG => ({ RELEASE_TAG })),
+      { RELEASE_MODE: 'publish' }, { GITHUB_EVENT_NAME: 'pull_request' }, { GITHUB_EVENT_NAME: 'push' },
+      { GITHUB_REPOSITORY: 'fork/kordrun' }, { GITHUB_REF: 'refs/heads/feature' }, { GITHUB_REF: 'refs/tags/' + tag },
+      { GITHUB_SHA: base, LINUX_SHA: base, WINDOWS_SHA: base },
+      { LINUX_RESULT: 'failure' }, { WINDOWS_RESULT: 'cancelled' }, { WINDOWS_RESULT: 'skipped' },
+      { LINUX_SHA: change }, { WINDOWS_SHA: base }, { LINUX_RUN: '986' }, { WINDOWS_RUN: '' },
+      { WINDOWS_HASH: 'b'.repeat(64) }, { LINUX_HASH: '', WINDOWS_HASH: '' },
+      { WINDOWS_HASH: 'a'.repeat(64), LINUX_HASH: 'a'.repeat(64) },
+    ];
+    for (const options of cases) {
+      const api = github(options.GITHUB_SHA ?? head);
+      await assert.rejects(run(api, options), error => error.code !== 'ERR_ASSERTION', JSON.stringify(options));
+      assert.deepEqual(api.writes, [], JSON.stringify(options));
+    }
+  });
+
+  await t.test('first preview uses safe merged titles, deduplicates paginated PRs and links unmatched commits', async () => {
+    const api = github(head);
+    const pr = { number: 12, title: 'Improve tooling', merge_commit_sha: change, merged_at: stamp };
+    api.pulls = [
+      ...Array(99).fill({ merged_at: null }), pr, // Last item on the first page.
+      pr, { ...pr, number: 16, merge_commit_sha: head },
+      { ...pr, number: 13, merge_commit_sha: head, title: 'unsafe\n@owner [link](https://bad.invalid)' },
+      { ...pr, number: 14, merge_commit_sha: base, merged_at: null, title: 'Closed without merge' },
+      { ...pr, number: 15, merge_commit_sha: head, title: 'secret token' },
+    ];
+    const preview = await run(api, { RELEASE_MODE: 'preview' });
+    checkAssets(f, preview);
+    const { notes } = preview;
+    assert.match(notes, /First release/);
+    assert.ok(notes.includes('/commit/' + base));
+    assert.equal(notes.match(/Improve tooling/g)?.length, 2);
+    assert.equal(notes.match(/\/pull\/16\) Improve tooling/g)?.length, 1);
+    assert.equal(notes.match(/\/pull\/12\)/g)?.length, 1);
+    assert.ok(notes.includes('/pull/13)') && notes.includes('/pull/15)'));
+    assert.doesNotMatch(notes, /private (base|change|head) subject|unsafe|@owner|bad\.invalid|secret token|Closed without merge|fake-token/);
+    assert.ok(notes.includes(f.hash) && notes.includes(head) && notes.includes('/actions/runs/987'));
+    assert.match(notes, /0004/);
+    assert.match(notes, /dashboard grants/i);
+    assert.match(notes, /release-bundle\.mjs verify/);
+    assert.deepEqual(api.writes, []);
+  });
+
+  await t.test('subsequent preview uses the latest published ancestor, including prereleases', async () => {
+    const api = github(head);
+    api.releases = [
+      { draft: true, tag_name: 'v1.1.1' },
+      { draft: false, tag_name: 'v1.0.0', published_at: stamp },
+      { draft: false, prerelease: true, tag_name: 'v1.1.0-beta.1', published_at: '2026-02-01T00:00:00Z' },
+    ];
+    const { notes } = await run(api, { RELEASE_MODE: 'preview' });
+    assert.ok(notes.includes('/commit/' + change) && !notes.includes(base));
+    assert.doesNotMatch(notes, /First release|dashboard grants|Server migrations/i);
+    api.releases.pop();
+    const earlier = await run(api, { RELEASE_MODE: 'preview' });
+    assert.ok(earlier.notes.includes('/commit/' + base) && earlier.notes.includes('/commit/' + change));
+    api.releases.push({ draft: false, tag_name: 'v9.9.9', published_at: stamp });
+    await assert.rejects(run(api), /published release/);
+    assert.deepEqual(api.writes, []);
+  });
+
+  await t.test('local tampering blocks draft creation', async () => {
+    for (const name of f.files) {
+      const file = join(f.dir, name), original = readFileSync(file);
+      const api = github(head);
+      try {
+        writeFileSync(file, 'changed');
+        await assert.rejects(run(api));
+        assert.deepEqual(api.writes, []);
+      } finally { writeFileSync(file, original); }
+    }
+  });
+
+  await t.test('main movement, existing tags, published releases and foreign drafts block writes', async () => {
+    for (const conflict of [
+      { head: base }, { tagExists: true },
+      { releases: [{ id: 21, draft: true, tag_name: tag, name: tag, target_commitish: base }] },
+    ]) {
+      const api = Object.assign(github(head), conflict);
+      await assert.rejects(run(api), error => error.code !== 'ERR_ASSERTION');
+      assert.deepEqual(api.writes, []);
+    }
+  });
+
+  await t.test('main advancing after upload leaves the draft incomplete', async () => {
+    const api = github(head);
+    api.moveAfter = 1;
+    await assert.rejects(run(api), /Main moved/);
+    assert.deepEqual(api.writes, ['POST /releases', 'POST /releases/42/assets']);
+    assert.match(api.releases[0].name, /^INCOMPLETE/);
+  });
+
+  await t.test('retry verifies existing bytes, completes only this run and leaves a complete draft unchanged', async () => {
+    const api = github(head);
+    api.interrupt = 3;
+    await assert.rejects(run(api), /502/);
+    const [release] = api.releases;
+    assert.match(release.name, /^INCOMPLETE/);
+    assert.equal(api.uploads.length, 2);
+    api.interrupt = null;
+    api.writes.length = 0;
+    await assert.rejects(run(api, { GITHUB_RUN_ID: '988', WINDOWS_RUN: '988', LINUX_RUN: '988' }), /Conflicting/);
+    const first = api.uploads[0];
+    first.bytes[0] ^= 1;
+    await assert.rejects(run(api), /asset/);
+    first.bytes[0] ^= 1;
+    first.meta.state = 'starter';
+    await assert.rejects(run(api), /asset/);
+    first.meta.state = 'uploaded';
+    assert.deepEqual(api.writes, []);
+
+    const complete = await run(api);
+    checkAssets(f, complete);
+    assert.equal(api.releases.length, 1);
+    assert.equal(release.draft, true);
+    assert.equal(release.name, tag);
+    assert.ok(release.body.startsWith(complete.notes));
+    assert.ok(release.body.includes(sha256(complete.assets.get('SHA256SUMS'))));
+    assert.deepEqual(api.writes, [...Array(4).fill('POST /releases/42/assets'), 'PATCH /releases/42']);
+    assert.deepEqual(new Map(api.uploads.map(({ meta, bytes }) => [meta.name, bytes])), complete.assets);
+
+    api.writes.length = 0;
+    api.reads.length = 0;
+    await run(api);
+    assert.equal(new Set(api.reads).size, 6);
+    api.uploads.push({ meta: { ...first.meta, name: 'extra' } });
+    await assert.rejects(run(api), /asset/);
+    api.uploads.pop();
+    api.uploads.pop();
+    await assert.rejects(run(api), /Missing release assets/);
+    assert.deepEqual(api.writes, []);
+  });
+
+  await t.test('a published release prevents writing even when the API tag lookup returns 404', async () => {
+    f.git('tag', tag, change);
+    const api = github(head);
+    api.releases = [{ id: 21, draft: false, tag_name: tag, published_at: stamp }];
+    await assert.rejects(run(api), /Conflicting|already exists/);
+    assert.deepEqual(api.writes, []);
+  });
+});

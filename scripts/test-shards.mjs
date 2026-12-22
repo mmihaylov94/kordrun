@@ -78,6 +78,7 @@ export const SHARDS = Object.freeze([
   { id: 4, validate: true, packaging: true, files: [
     ['tests/codex-profile.test.mjs', 1, 'estimated'], ['tests/codex-install.test.mjs', 10, 'estimated'],
     ['tests/codex-runtime.test.mjs', 60, 'estimated'], ['tests/release-bundle.test.mjs', 90, 'estimated'],
+    ['tests/release-automation.test.mjs', 15, 'estimated'],
     ['tests/verification.test.mjs', 56], ['tests/dispatch-profile.test.mjs', 149.5], ['tests/profile-report.test.mjs', 126.5],
     ['tests/rename-compat.test.mjs', 20.8], ['tests/release.test.mjs', 24.8], ['tests/tar-reader.test.mjs', 4.1],
     ['tests/compat.test.mjs', 0.1], ['tests/collector-marker.test.mjs', 0.1], ['tests/kordrun-plugin-only.test.mjs', 11.3],
@@ -193,10 +194,17 @@ export function tapCounts(text) {
   return counts;
 }
 
-function runShard(shard, resultPath) {
+function sourceOption(args) {
+  if (!args.includes('--source')) return undefined;
+  const source = option(args, '--source');
+  if (!/^[a-f0-9]{40}:[1-9][0-9]*$/.test(source)) throw usage('Expected --source SHA:RUN_ID.');
+  return source;
+}
+
+function runShard(shard, resultPath, source) {
   const result = { schema_version: 1, kind: RESULT_KIND, shard: shard.id, shards: SHARDS.length, files: shardFiles(shard),
     validate: shard.validate ? 'failed' : 'not-assigned', tests: null, exit_code: null, packaging: shard.packaging ? 'pending' : 'not-assigned',
-    platform: process.platform, node: process.version };
+    platform: process.platform, node: process.version, source };
   writeJson(resultPath, result);
   if (shard.validate) {
     const validated = spawnSync(process.execPath, [join(ROOT, 'tools', 'workflow', 'validate.mjs')], { cwd: ROOT, stdio: 'inherit' });
@@ -230,7 +238,7 @@ function resultFiles(dir) {
 }
 
 /** Problems with the downloaded shard results (empty when every shard passed and coverage is exact). */
-export function aggregateProblems(dir, root = ROOT, linuxBundle) {
+export function aggregateProblems(dir, root = ROOT, linuxBundle, source) {
   const problems = [...assignmentProblems(root)];
   const listed = packageTestFiles(root);
   const byShard = new Map();
@@ -246,6 +254,7 @@ export function aggregateProblems(dir, root = ROOT, linuxBundle) {
     const result = byShard.get(shard.id);
     const label = 'shard ' + shard.id + ' of ' + SHARDS.length;
     if (!result) { problems.push(label + ': no result (failed, cancelled, skipped or missing)'); continue; }
+    if (source !== undefined && result.source !== source) problems.push(label + ': missing or stale source revision or run');
     if (result.shards !== SHARDS.length) problems.push(label + ': ran with a different shard count (' + result.shards + ')');
     if (result.platform !== 'win32') problems.push(label + ': ran on ' + result.platform + ', not Windows');
     const expected = shardFiles(shard);
@@ -295,7 +304,7 @@ export function main(args = process.argv.slice(2)) {
     if (!process.env.npm_execpath) throw usage('Run shards through npm: npm run test:shard -- <shard> --result <file>');
     const problems = assignmentProblems();
     if (problems.length) throw fail('The Windows shard assignment does not match package.json:\n- ' + problems.join('\n- '));
-    return runShard(shardById(rest[0]), resolve(option(rest, '--result')));
+    return runShard(shardById(rest[0]), resolve(option(rest, '--result')), sourceOption(rest));
   }
   if (command === 'mark-packaging') {
     const path = resolve(option(rest, '--result')), result = readJson(path);
@@ -307,12 +316,12 @@ export function main(args = process.argv.slice(2)) {
     return 0;
   }
   if (command === 'aggregate') {
-    const problems = aggregateProblems(resolve(option(rest, '--dir')), ROOT, option(rest, '--bundle'));
+    const problems = aggregateProblems(resolve(option(rest, '--dir')), ROOT, option(rest, '--bundle'), sourceOption(rest));
     if (problems.length) throw fail('Windows shards are incomplete or failed:\n- ' + problems.join('\n- '));
     console.log('All ' + SHARDS.length + ' Windows shards passed and covered package.json\'s ' + packageTestFiles().length + ' test files exactly once.');
     return 0;
   }
-  throw usage('Usage: node scripts/test-shards.mjs check | run-ordered | list <shard> | run <shard> --result <file> | mark-packaging --result <file> --bundle <hash> | aggregate --dir <dir> --bundle <hash>');
+  throw usage('Usage: node scripts/test-shards.mjs check | run-ordered | list <shard> | run <shard> --result <file> [--source SHA:RUN_ID] | mark-packaging --result <file> --bundle <hash> | aggregate --dir <dir> --bundle <hash> [--source SHA:RUN_ID]');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

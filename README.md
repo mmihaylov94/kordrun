@@ -67,6 +67,10 @@ server archive. Copy only the verified component you need. Neither needs a Kordr
 checkout at run time. Building, verifying and installing the npm package leave providers
 and services inactive.
 
+To review a version before publication, follow [Prepare a GitHub Release](docs/RELEASE.md#prepare-a-github-release).
+The manual workflow defaults to a read-only preview on main. Creating a draft
+requires a separate selection. Only an owner publishes the release.
+
 ## Develop and verify
 
 Node.js 22+ and Git are required. The root package has no npm dependencies; the private `service/` package has one (`pg`) and is installed with `npm ci --ignore-scripts --prefix service` for ingestion, the owner dashboard and real-PostgreSQL tests.
@@ -92,7 +96,7 @@ The npm archive is a development snapshot. npm installation alone copies files w
 Use the explicit [user-level workflow installation](docs/USER_WORKFLOWS.md) to enable `/kordrun:task`,
 `/kordrun:bug` and `/kordrun:follow-up` across local projects. It does not install services or replace the Dayflow collector.
 `private: true` prevents npm publication. The source repository is public; package distribution
-remains local, with no npm publication or hosted package release.
+requires separate owner authorization for public release.
 The release tarball (`npm run release:pack`, installed with `npm install -g --offline --ignore-scripts <tgz>`) and the `kordrun`
 command are described in [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md#packaged-command-line). It manages a Windows scheduled task or a WSL2 systemd user service. Each runs in its own environment and writes to its local audit store.
 
