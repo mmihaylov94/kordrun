@@ -36,17 +36,21 @@ export function inspectProviders(ctx) {
 // Independent removal can leave parked skills and unrelated collector files.
 // A missing record alone does not establish that the live components went away.
 export function checkRemoved(ctx, history, current) {
-  if (!history || current.pending) return;
-  const { selection, locations } = history;
+  if (current.pending) return;
+  // Before adoption there is no recorded selection. Check every absent
+  // component at the same locations its independent installer would use.
+  const selection = history ? history.selection : { codex: true, claude: true, collector: true };
   if (selection.codex && !current.codex && clientCodex(ctx)?.hasLiveSkills()) {
-    fail('not-managed', 'Live Codex skills remain without their installation record. Restore the Codex state before continuing.', 'state');
+    fail('not-managed', 'Live Codex skills remain without their installation record. Restore the Codex state.json before continuing.', 'state');
   }
   if (selection.claude && !current.claude && current.locations.claude && stat(join(current.locations.claude, 'skills', 'kordrun'))) {
     fail('not-managed', 'The Claude plugin remains without its installation record. Restore installation.json before continuing.', 'plugin');
   }
   if (selection.collector && !current.collector) {
-    if (!nativeAbsolute(process.platform, locations.collector)) fail('state-invalid', 'Restore the recorded collector location.');
-    const dir = guardPath(ctx, locations.collector, 'collector install directory');
+    const location = history ? history.locations.collector : lifecycle.collectorInstallDir(ctx);
+    if (!history && location === null) return; // Isolated guard with no collector location configured.
+    if (!nativeAbsolute(process.platform, location)) fail('state-invalid', 'Restore the recorded collector location.');
+    const dir = guardPath(ctx, location, 'collector install directory');
     if (stat(dir)?.isSymbolicLink() || stat(join(dir, 'install.json')) || stat(join(dir, SWITCH_MARKER)) ||
         COLLECTOR_APP_DIRS.some(name => {
           const app = join(dir, name);

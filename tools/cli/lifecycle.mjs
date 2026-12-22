@@ -1721,6 +1721,8 @@ export { probeHealth } from './health-probe.mjs';
 export const clientLifecycle = {
   inspectPlugin, guardState, collectorLocations, pluginStoreDir, compatRefusals,
   supportsCollector, switchPreflight, initPreflight,
+  // Inspect a possible orphan without requiring collector setup options or a service manager.
+  collectorInstallDir(ctx) { return machineDir(ctx, '/machine/collector_install_dir', ctx.flags['install-dir']).dir; },
   context(ctx, selection, pkg) {
     return { ...ctx, [CLIENT_LOCKED]: true, command: 'client', pkgRoot: pkg.pkgRoot, manifest: pkg.manifest,
       cli: { released: true, version: pkg.manifest.version, release_hash: pkg.manifest.release_hash },

@@ -372,7 +372,9 @@ async function operate(ctx, deps, paths, action, result) {
       }
       return withProviderLocks(ctx, selection, async () => {
         verifyPackage(paths.root, { expectHash: active.release_hash });
-        if (!isDeepStrictEqual(current, inspectProviders(ctx))) fail('state-invalid', 'Provider state changed. Plan again.');
+        const locked = inspectProviders(ctx);
+        if (!isDeepStrictEqual(current, locked)) fail('state-invalid', 'Provider state changed. Plan again.');
+        checkRemoved(ctx, history, locked);
         await preflightProviders(ctx, deps, selection, from, to);
         if (!d.changes.length && history && isDeepStrictEqual(history.selection, selection) && previous && !current.legacy && available(paths, history.current)) {
           verifyCommand(paths.root, active, ctx.env);
@@ -406,6 +408,9 @@ export async function client(ctx, deps) {
     const lock = acquireOwnerLock({ file: paths.lock, kind: 'kordrun-client', label: 'CLI prefix' });
     if (!lock.held) fail('kordrun-locked', 'Another client operation may own the CLI prefix. Retry when it finishes.');
     try {
+      // A lost installation record can mean the entire home disappeared.
+      // Refuse stranded live files before creating the home for its lock.
+      if (!stat(home) && !stat(paths.marker)) checkRemoved(ctx, null, inspectProviders(ctx));
       mkdirSync(home, { recursive: true, mode: 0o700 });
       return await withHomeLock(home, 'client', run);
     } finally { lock.release(); }
