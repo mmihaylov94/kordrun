@@ -37,6 +37,9 @@ later.
 the second migration. The rollout notes above describe the original implementation. The
 [current roadmap](WORKFLOW_PLATFORM_ROADMAP.md#next-week-implementation-pipeline) tracks the later import and remaining work.
 
+- The [verified server archive](RELEASE.md#prepare-the-server) supplies the service and its
+  shared modules. Use its extracted root for the relative commands in this guide.
+  Keep operator secrets and API settings outside that tree.
 - `service/` is a **separate private package** (`service/package.json`, `private: true`, no lifecycle scripts) with `pg`
   pinned exactly and a lockfile. Install it with `npm ci --ignore-scripts --prefix service`. It is **not part of the root
   package, the release tarball or the plugin artifact**, which have no dependencies and contain no `service/` path or

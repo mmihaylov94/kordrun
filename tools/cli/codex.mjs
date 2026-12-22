@@ -10,7 +10,7 @@ import { acquireOwnerLock } from '../workflow/owner-lock.mjs';
 import { nativeAbsolute, pathWithin } from '../workflow/machine-local.mjs';
 import { fail } from './errors.mjs';
 import { guardPath, newResult, userHome } from './lifecycle.mjs';
-import { sha256, verifyPackage } from './release.mjs';
+import { PLUGIN_DIR, sha256, stripReleaseSuffix, verifyPackage } from './release.mjs';
 
 const names = ['kordrun-task', 'kordrun-bug', 'kordrun-follow-up'];
 const metadata = 'policy:\n  allow_implicit_invocation: false\n';
@@ -97,10 +97,20 @@ function verifyRuntime(paths, entry) {
 }
 
 function stage(ctx, paths, active) {
-  if (ctx.manifest) verifyPackage(ctx.pkgRoot);
+  // The snapshot below is the rebuild. Bind that exact copy to the verified release
+  // before making any skill live. Source installs have no release manifest.
+  const packaged = ctx.manifest || stripReleaseSuffix(ctx.cli.version) !== ctx.cli.version ||
+    exists(join(ctx.pkgRoot, PLUGIN_DIR));
+  const expected = packaged ? verifyPackage(ctx.pkgRoot, {
+    expectHash: ctx.manifest?.release_hash, rebuildPlugin: false,
+  }).manifest.plugin : null;
   const built = buildPlugin({ root: ctx.pkgRoot, output: paths.releases });
   const entry = { hash: built.source_hash, id: randomUUID(), skills: {} };
-  verifyRuntime(paths, entry);
+  const staged = verifyRuntime(paths, entry);
+  if (expected && (staged.source_hash !== expected.source_hash || staged.version !== expected.version ||
+      staged.install_record_sha256 !== expected.install_record_sha256)) {
+    fail('identity-mismatch', 'The Codex runtime differs from the verified release plugin.');
+  }
   const texts = names.map(name => skillText(name, built.destination));
   names.forEach((name, i) => { entry.skills[name] = digest(texts[i], metadata); });
   if (active?.hash === entry.hash && names.every(name => active.skills[name] === entry.skills[name])) return active;

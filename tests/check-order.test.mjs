@@ -4,10 +4,37 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { put, tempDir } from './config-fixtures.mjs';
-import { runOrdered } from '../scripts/test-shards.mjs';
+import { aggregateProblems, main, runOrdered, SHARDS } from '../scripts/test-shards.mjs';
 import { createOutputDiagnostics } from '../tools/workflow/output-diagnostics.mjs';
 
 const script = new URL('../scripts/test-shards.mjs', import.meta.url).href;
+test('Windows packaging requires a verified identity matching Linux as well as exact shard coverage', t => {
+  const dir = tempDir(t, 'kordrun-bundle-gate-');
+  const hash = 'a'.repeat(64);
+  for (const shard of SHARDS) {
+    put(dir, shard.id + '.json', JSON.stringify({
+      schema_version: 1, kind: 'kordrun-test-shard-result', shard: shard.id, shards: SHARDS.length,
+      platform: 'win32', files: shard.files.map(([file]) => file), exit_code: 0,
+      tests: { tests: 1, pass: 1, fail: 0, cancelled: 0 },
+      validate: shard.validate ? 'passed' : 'not-assigned',
+      packaging: shard.packaging ? 'pending' : 'not-assigned',
+    }));
+  }
+  const name = SHARDS.find(s => s.packaging).id + '.json';
+  const path = join(dir, name);
+  const mark = value => main(['mark-packaging', '--result', path, '--bundle', value]);
+  const problems = value => aggregateProblems(dir, undefined, value);
+  assert.throws(() => mark('bad'), /verified bundle hash/);
+  assert.match(problems(hash).join(), /bundle identities/);
+  assert.equal(mark(hash), 0);
+  assert.deepEqual(problems(hash), []);
+  for (const value of [undefined, '', 'b'.repeat(64)]) assert.match(problems(value).join(), /bundle identities/);
+  const incomplete = JSON.parse(readFileSync(path));
+  incomplete.files.pop();
+  put(dir, name, JSON.stringify(incomplete));
+  assert.match(problems(hash).join(), /file list differs/);
+});
+
 const marked = '// @structural\r\n';
 const ordinary = '// ordinary\n// @structural\n';
 
@@ -33,7 +60,7 @@ function fixture(t) {
   // Do not leak the outer harness's NODE_TEST_CONTEXT, reporter settings or machine environment.
   function check(status, runs, options = '') {
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-      import { runOrdered } from ${JSON.stringify(script)};
+      import { aggregateProblems, main, runOrdered, SHARDS } from ${JSON.stringify(script)};
       process.exitCode = runOrdered(${JSON.stringify(files)}, process.cwd(), {
         ...process.env, npm_execpath: 'fixture-npm', NODE_OPTIONS: ${JSON.stringify(options)}
       });

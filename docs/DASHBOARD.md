@@ -99,8 +99,8 @@ in this database. Do not deploy it for a narrower audience.
 
 1. **Prepare the host.** Use a dedicated unprivileged OS account with read access to a reviewed,
    versioned source distribution and its own private settings directory. Keep the previous
-   version for rollback. Copy `service/` (excluding `node_modules`) and `tools/` from the same
-   reviewed commit, preserving relative paths. No Git metadata or development credentials are
+   version for rollback. Extract the [verified server archive](RELEASE.md#prepare-the-server) into a fresh
+   directory, keeping `service/` and `tools/` together. No Git metadata or development credentials are
    needed. With Node.js 22+ and npm, run `npm ci --ignore-scripts --prefix service` from the
    distribution root. Make code and settings read-only to the process. Keep ingestion credentials,
    audit client files and migration tools' settings inaccessible to this account.

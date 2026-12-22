@@ -58,6 +58,15 @@ use the packaged CLI with an existing named review key. For Kordrun, run
 in Command Prompt, open the printed loopback URL and press **Ctrl+C** in that window to stop.
 Select a task to inspect its timeline, server receipts and observed usage or download the report.
 
+## Build a private release
+
+Run `npm run release:bundle` from a reviewed Git revision with Node.js 22+ and npm.
+The [bundle guide](docs/RELEASE.md) covers offline verification, Windows CMD setup and
+server prerequisites. The manifest links a dependency-free client tarball and a separate
+server archive. Copy only the verified component you need. Neither needs a Kordrun
+checkout at run time. Building, verifying and installing the npm package leave providers
+and services inactive.
+
 ## Develop and verify
 
 Node.js 22+ and Git are required. The root package has no npm dependencies; the private `service/` package has one (`pg`) and is installed with `npm ci --ignore-scripts --prefix service` for ingestion, the owner dashboard and real-PostgreSQL tests.
@@ -89,8 +98,8 @@ command are described in [USER_WORKFLOWS.md](docs/USER_WORKFLOWS.md#packaged-com
 
 ## Codex workflows
 
-From the checkout run `node bin/kordrun.mjs codex setup`, then
-`node bin/kordrun.mjs codex doctor --json`. In a fresh Codex thread use
+With the installed client run `kordrun codex setup` and `kordrun codex doctor --json`.
+For source setup, replace `kordrun` with `node bin/kordrun.mjs`. In a fresh Codex thread use
 `$kordrun-task` or `$kordrun-bug` with the full request. Use `$kordrun-follow-up`
 with the returned task path for corrections. These opt-in skills share the workflow
 and audit runtime with Claude. They require native Codex subagents and a client

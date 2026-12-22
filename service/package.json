@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
-  "description": "Kordrun central audit service and migration command (not shipped, not published)",
+  "description": "Kordrun central audit service and migration command (private server archive)",
   "engines": {
     "node": ">=22"
   },

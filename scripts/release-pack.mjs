@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as collector from '../tools/workflow/collector.mjs';
 import { buildPlugin, renameWithRetry, verifyPlugin } from './plugin-package.mjs';
 import { COMPAT } from '../tools/cli/compat.mjs';
@@ -21,7 +21,7 @@ import {
 } from '../tools/cli/release.mjs';
 import { checkTarball } from '../tools/cli/tar.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
 const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly', 'prepack', 'postpack', 'preversion', 'version', 'postversion'];
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -59,7 +59,7 @@ function difference(a, b) {
   return a.filter(name => !set.has(name));
 }
 
-function readBase() {
+function readBase(root) {
   const text = canonicalText(readFileSync(join(root, 'package.json')));
   if (text === null) refuse('package-invalid', 'package.json is not UTF-8 text.');
   const pkg = JSON.parse(text);
@@ -74,7 +74,7 @@ function readBase() {
   return pkg.version;
 }
 
-function stageFiles(list, stage) {
+function stageFiles(root, list, stage) {
   for (const name of list) {
     const bytes = readFileSync(join(root, name));
     if (bytes.length > MAX_FILE_BYTES) refuse('source-invalid', name + ' is larger than 2 MiB; a release ships text files only.');
@@ -85,9 +85,18 @@ function stageFiles(list, stage) {
   }
 }
 
-function build() {
+export function releaseSummary({ manifest, sha256 }) {
+  const { version, base_version, release_hash, plugin, collector, files } = manifest;
+  return {
+    schema_version: 1, kind: 'kordrun-release-tarball', file: 'kordrun-' + version + '.tgz', version, base_version, release_hash,
+    plugin_version: plugin.version, plugin_source_hash: plugin.source_hash, collector_version: collector.version,
+    tarball_sha256: sha256, file_count: Object.keys(files).length + 1,
+  };
+}
+
+export function buildRelease(root = sourceRoot) {
   if (!process.env.npm_execpath) refuse('usage', 'Run this through npm run release:pack.');
-  const baseVersion = readBase();
+  const baseVersion = readBase(root);
   const dist = join(root, 'dist');
   const stagingRoot = join(dist, 'release-staging');
   const work = join(stagingRoot, randomUUID());
@@ -102,7 +111,7 @@ function build() {
     const sourceList = packList(root, env);
     const generated = sourceList.filter(name => name === MANIFEST_NAME || name === PLUGIN_DIR || name.startsWith(PLUGIN_DIR + '/'));
     if (generated.length) refuse('source-invalid', 'The checkout already contains generated release files (' + generated.slice(0, 3).join(', ') + '); remove them.');
-    stageFiles(sourceList, stage);
+    stageFiles(root, sourceList, stage);
     const stageList = packList(stage, env);
     if (!sameList(stageList, sourceList)) refuse('pack-list-differs', 'The staged file list differs from the checkout file list: ' + [...difference(stageList, sourceList), ...difference(sourceList, stageList)].slice(0, 5).join(', ') + '.');
 
@@ -162,11 +171,7 @@ function build() {
     const checked = checkTarball(tarball);
     if (checked.manifest.release_hash !== hash || sha256(JSON.stringify(checked.manifest)) !== sha256(JSON.stringify(manifest))) refuse('internal', 'The packed manifest differs from the staged one.');
 
-    const summary = {
-      schema_version: 1, kind: 'kordrun-release-tarball', file: filename, version, base_version: baseVersion, release_hash: hash,
-      plugin_version: plugin.version, plugin_source_hash: plugin.source_hash, collector_version: collectorVersion,
-      tarball_sha256: checked.sha256, file_count: expected.length,
-    };
+    const summary = releaseSummary(checked);
     writeFileSync(tarball + '.json', JSON.stringify(summary, null, 2) + '\n');
     return { ...summary, tarball: 'dist/' + filename, sidecar: 'dist/' + filename + '.json' };
   } finally {
@@ -175,12 +180,14 @@ function build() {
   }
 }
 
-try {
-  process.stdout.write(JSON.stringify(build()) + '\n');
-} catch (error) {
-  const converted = fromPluginError(error);
-  const reason = converted instanceof KordrunError || converted instanceof PackError ? converted.reason : 'unexpected';
-  const message = converted instanceof KordrunError || converted instanceof PackError ? converted.message : String(converted?.stack ?? converted);
-  process.stderr.write('kordrun-release-pack: ' + reason + ': ' + message + '\n');
-  process.exitCode = 1;
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    process.stdout.write(JSON.stringify(buildRelease()) + '\n');
+  } catch (error) {
+    const converted = fromPluginError(error);
+    const reason = converted instanceof KordrunError || converted instanceof PackError ? converted.reason : 'unexpected';
+    const message = converted instanceof KordrunError || converted instanceof PackError ? converted.message : String(converted?.stack ?? converted);
+    process.stderr.write('kordrun-release-pack: ' + reason + ': ' + message + '\n');
+    process.exitCode = 1;
+  }
 }

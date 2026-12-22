@@ -14,8 +14,8 @@
 //   npm run test:shard -- <shard> --result <file>               validate (when assigned) and run the shard's files with
 //                                                               node --test, then write the shard result file (npm is
 //                                                               required: tests/package.test.mjs needs npm_execpath)
-//   node scripts/test-shards.mjs mark-packaging --result <file> record that this shard's packaging steps succeeded
-//   node scripts/test-shards.mjs aggregate --dir <dir>          verify the downloaded result files of every shard
+//   node scripts/test-shards.mjs mark-packaging --result <file> --bundle <hash>  record that this shard's packaging steps succeeded
+//   node scripts/test-shards.mjs aggregate --dir <dir> --bundle <hash>           verify the downloaded result files of every shard
 //
 // Weights are the measured Windows per-file sums of top-level test durations in seconds from hosted run 48299003164
 // (head 16fdc9a; docs/tasks/2026-12-09-lightweight-default-batched-bookkeeping/follow-ups/F001/evidence/
@@ -36,7 +36,8 @@ const RESULT_KIND = 'kordrun-test-shard-result';
 // Real-PostgreSQL files: they need `npm ci --prefix service` and PostgreSQL binaries, which the Windows workflow installs
 // and locates on shards 2-4 only. `check` fails when one of them is assigned to shard 1.
 export const SERVICE_FILES = Object.freeze(new Set(['tests/audit-schema.test.mjs', 'tests/audit-service.test.mjs',
-  'tests/audit-e2e-feature.test.mjs', 'tests/audit-e2e-bug.test.mjs', 'tests/audit-search.test.mjs', 'tests/dashboard.test.mjs']));
+  'tests/audit-e2e-feature.test.mjs', 'tests/audit-e2e-bug.test.mjs', 'tests/audit-search.test.mjs', 'tests/dashboard.test.mjs',
+  'tests/release-bundle.test.mjs']));
 
 // [file, weight in seconds]; `estimated` marks a weight that was not measured.
 export const SHARDS = Object.freeze([
@@ -73,10 +74,10 @@ export const SHARDS = Object.freeze([
     ['tests/verify-coordination-race.test.mjs', 150, 'estimated'], ['tests/verify-coordination-sync.test.mjs', 60, 'estimated'],
     ['tests/sync-launcher.test.mjs', 3.4, 'estimated'],
   ] },
-  // The lightest critical path (longest file 210.5 s): it also runs the validator and both packaging steps.
+  // The lightest critical path (longest file 210.5 s): it also runs the validator and the packaging steps.
   { id: 4, validate: true, packaging: true, files: [
     ['tests/codex-profile.test.mjs', 1, 'estimated'], ['tests/codex-install.test.mjs', 10, 'estimated'],
-    ['tests/codex-runtime.test.mjs', 60, 'estimated'],
+    ['tests/codex-runtime.test.mjs', 60, 'estimated'], ['tests/release-bundle.test.mjs', 90, 'estimated'],
     ['tests/verification.test.mjs', 56], ['tests/dispatch-profile.test.mjs', 149.5], ['tests/profile-report.test.mjs', 126.5],
     ['tests/rename-compat.test.mjs', 20.8], ['tests/release.test.mjs', 24.8], ['tests/tar-reader.test.mjs', 4.1],
     ['tests/compat.test.mjs', 0.1], ['tests/collector-marker.test.mjs', 0.1], ['tests/kordrun-plugin-only.test.mjs', 11.3],
@@ -178,6 +179,7 @@ function option(args, name) {
   if (index < 0 || !args[index + 1] || args[index + 1].startsWith('--')) throw usage(name + ' <path> is required.');
   return args[index + 1];
 }
+const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const readJson = path => JSON.parse(readFileSync(path, 'utf8').replace(/^﻿/, ''));
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n', 'utf8');
 
@@ -228,7 +230,7 @@ function resultFiles(dir) {
 }
 
 /** Problems with the downloaded shard results (empty when every shard passed and coverage is exact). */
-export function aggregateProblems(dir, root = ROOT) {
+export function aggregateProblems(dir, root = ROOT, linuxBundle) {
   const problems = [...assignmentProblems(root)];
   const listed = packageTestFiles(root);
   const byShard = new Map();
@@ -256,6 +258,9 @@ export function aggregateProblems(dir, root = ROOT) {
     if (tests.cancelled !== 0) problems.push(label + ': ' + tests.cancelled + ' cancelled tests');
     if (result.validate !== (shard.validate ? 'passed' : 'not-assigned')) problems.push(label + ': validator ' + result.validate);
     if (result.packaging !== (shard.packaging ? 'done' : 'not-assigned')) problems.push(label + ': packaging ' + result.packaging);
+    if (shard.packaging && (!validHash(linuxBundle) || result.bundle_hash !== linuxBundle)) {
+      problems.push(label + ': missing or different Linux and Windows bundle identities');
+    }
   }
   for (const id of byShard.keys()) if (!SHARDS.some(shard => shard.id === id)) problems.push('unknown shard ' + id + ' reported');
   const counts = new Map();
@@ -295,17 +300,19 @@ export function main(args = process.argv.slice(2)) {
   if (command === 'mark-packaging') {
     const path = resolve(option(rest, '--result')), result = readJson(path);
     if (result.kind !== RESULT_KIND || result.packaging !== 'pending') throw fail('This shard result has no pending packaging step.');
+    result.bundle_hash = option(rest, '--bundle');
+    if (!validHash(result.bundle_hash)) throw fail('Expected a verified bundle hash.');
     result.packaging = 'done';
     writeJson(path, result);
     return 0;
   }
   if (command === 'aggregate') {
-    const problems = aggregateProblems(resolve(option(rest, '--dir')));
+    const problems = aggregateProblems(resolve(option(rest, '--dir')), ROOT, option(rest, '--bundle'));
     if (problems.length) throw fail('Windows shards are incomplete or failed:\n- ' + problems.join('\n- '));
     console.log('All ' + SHARDS.length + ' Windows shards passed and covered package.json\'s ' + packageTestFiles().length + ' test files exactly once.');
     return 0;
   }
-  throw usage('Usage: node scripts/test-shards.mjs check | run-ordered | list <shard> | run <shard> --result <file> | mark-packaging --result <file> | aggregate --dir <dir>');
+  throw usage('Usage: node scripts/test-shards.mjs check | run-ordered | list <shard> | run <shard> --result <file> | mark-packaging --result <file> --bundle <hash> | aggregate --dir <dir> --bundle <hash>');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

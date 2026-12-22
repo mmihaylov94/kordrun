@@ -35,23 +35,27 @@ Windows CI still uses four shards and checks their combined coverage.
 ## Job layout
 
 - `Workflow tooling checks (Linux)` runs `npm run check` in one job. That covers validation, the
-  shard assignment check and the full `npm test` list. The job then runs both packaging steps:
-  it builds and verifies the Claude plugin artifact (`scripts/plugin-package.mjs build` and
-  `verify`), then packs and checks the release tarball (`npm run release:pack`).
+  shard assignment check and the full `npm test` list. The job then runs the packaging checks.
+  It builds and verifies the Claude plugin artifact (`scripts/plugin-package.mjs build` and
+  `verify`), then packs and checks the release tarball (`npm run release:pack`). It builds the [bundle](RELEASE.md), checks the client
+  release hash against that tarball and exports the canonical bundle hash as a job output.
 - `Windows tests (shard N of 4)` are four parallel matrix jobs. Each runs one static part of the
   `npm test` list with `npm run test:shard -- N --result <file>` (npm is required because
   `tests/package.test.mjs` needs npm's environment) and uploads a result artifact
   (`windows-shard-N`). The assignment lives in `scripts/test-shards.mjs` and is balanced by
-  measured per-file times. Template validation runs in shard 4, and so do both packaging steps.
-- `Workflow tooling checks (Windows)` is an aggregate job with `needs` on the shards and
+  measured per-file times. Template validation runs in shard 4, and so do the same packaging checks.
+  Shard 4 records its verified bundle hash in its result.
+- `Workflow tooling checks (Windows)` is an aggregate job with `needs` on Linux and all shards and
   `if: always()`. It downloads the shard artifacts and runs
   `node scripts/test-shards.mjs aggregate`. It fails unless every shard succeeded and reported
   passing tests, validation and packaging ran where they were assigned, and together the shards
-  covered the `npm test` list exactly once. This job keeps the required Windows context name; the
+  covered the `npm test` list exactly once. A missing or mismatched Linux and Windows
+  bundle hash also fails this job. Archive byte checksums are platform-specific. This job keeps the required Windows context name; the
   shard jobs are not required contexts.
-- **Real-PostgreSQL files.** Six test files need a PostgreSQL server and the private service package:
+- **Real-PostgreSQL files.** Seven test files need a PostgreSQL server and the private service package:
   `tests/audit-schema.test.mjs`, `tests/audit-service.test.mjs`, `tests/audit-search.test.mjs`, `tests/audit-e2e-feature.test.mjs`,
-  `tests/audit-e2e-bug.test.mjs` and `tests/dashboard.test.mjs` (`SERVICE_FILES` in `scripts/test-shards.mjs`). `KORDRUN_TEST_PG: require` is set in
+  `tests/audit-e2e-bug.test.mjs`, `tests/dashboard.test.mjs` and
+  `tests/release-bundle.test.mjs` (`SERVICE_FILES` in `scripts/test-shards.mjs`). `KORDRUN_TEST_PG: require` is set in
   both required jobs, so a missing server or service dependency fails them instead of skipping. The Linux job runs
   `npm ci --ignore-scripts --prefix service`, finds the newest `/usr/lib/postgresql/*/bin` with `initdb` and exports it as
   `KORDRUN_TEST_PG_BIN`. Windows shards 2, 3 and 4 run the same `npm ci` and take the binaries from the runner image's
@@ -59,7 +63,9 @@ Windows CI still uses four shards and checks their combined coverage.
   these files and skips both steps; `scripts/test-shards.mjs check` fails when a service file is assigned to shard 1. The
   harness starts a throwaway cluster per run (cluster mode). The Linux job's timeout is 40 minutes; the Windows shard
   timeout stays 15 minutes. Shard weights for the new files are estimates until the first hosted run. Hosted results are
-  reported in the pull request. The dashboard suite needs OpenSSL and always creates a disposable cluster.
+  reported in the pull request. Both dashboard and packaged server checks need OpenSSL and always create disposable clusters.
+  The bundle tests copy the already installed service dependencies into an isolated extraction.
+  Packaging itself uses no registry.
 
 `npm run test:shards` (`node scripts/test-shards.mjs check`) fails when a test file in
 `package.json` is missing from the assignment, assigned twice, or assigned but no longer listed.

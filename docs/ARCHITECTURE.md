@@ -5,6 +5,16 @@ the rules. The provider runs the agents. Kordrun records their work and checks t
 evidence for delivery. A project can keep its audit in Git or opt into a private
 audit service.
 
+## Distribution
+
+A single Git snapshot produces [two private archives](RELEASE.md). The client includes
+the workflow runtime, explicit provider setup and the optional collector. The server
+carries the audit API, operator tools and dashboard with just their shared modules.
+They keep the same relative paths as the source tree. Only the server needs `pg`.
+The release manifest binds both file sets to one canonical identity while recording
+transport checksums separately. A server change can therefore leave client rollback
+and provider identities intact. Neither archive supplies deployment credentials.
+
 ## System map
 
 ```mermaid
