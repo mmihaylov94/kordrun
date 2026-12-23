@@ -68,7 +68,9 @@ Hosted notes start after the most recently published reachable release by
 publication time, including prereleases. The workflow resolves tags to commits
 in the full checkout. Missing published tags or no reachable published base stop
 the run. With no published releases, the first notes cover all reachable commits.
-Merged PRs targeting main are matched by merge SHA and identified by number.
+For each commit in the release range, the workflow asks GitHub which PR introduced
+it. It lists merged PRs targeting main once each, in commit order, and links
+the commit itself when no eligible PR is associated with it.
 The generator omits PR bodies, substitutes a link for unavailable metadata and
 withholds titles outside a conservative character and credential filter.
 It highlights changed server migrations and dashboard grants. Check the text
