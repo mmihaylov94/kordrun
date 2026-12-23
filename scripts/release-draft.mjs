@@ -74,6 +74,13 @@ function sameBody(actual, expected) {
     actual.replaceAll('\r\n', '\n') === expected.replaceAll('\r\n', '\n');
 }
 
+// A run marker can expose a changed tag, but never authorizes reuse by itself.
+function hasRunMarker(body, runId) {
+  if (typeof body !== 'string') return false;
+  const marker = /(?:^|\n)<!-- kordrun run=([1-9]\d*) sums=[0-9a-f]{64} -->$/.exec(body);
+  return marker !== null && marker[1] === runId;
+}
+
 function requireMatch(release, id, { body, ...fields }) {
   if (!validId(id) || release.id !== id || !sameBody(release.body, body) ||
       Object.entries(fields).some(([key, value]) => release[key] !== value)) {
@@ -112,8 +119,12 @@ export async function publishDraft({ api, tag, sha, runId, notes, assets }) {
     ...complete, name: 'INCOMPLETE — ' + tag,
     body: '**Incomplete draft. Do not publish. Retry the original run or follow docs/RELEASE.md.**\n\n' + complete.body,
   };
-  const matches = (await api.list('/releases')).filter(release => release.tag_name === tag);
-  if (matches.length > 1) throw new Error('Multiple releases for this tag.');
+  const matches = (await api.list('/releases')).filter(release =>
+    release.tag_name === tag || hasRunMarker(release.body, runId));
+  if (matches.length > 1) throw new Error('Multiple releases for this tag or run.');
+  if (matches.length && matches[0].tag_name !== tag) {
+    throw new Error('Conflicting or missing tag for this run. Review the existing release before proceeding.');
+  }
   await checkRefs(api, tag, sha);
   const release = matches[0] ?? await api.create(pending);
   const { id } = release;

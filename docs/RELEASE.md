@@ -99,6 +99,11 @@ assets. If a request fails, inspect the draft and run summary before acting.
   main still points at the same commit. The run ID, tag, SHA, notes and checksum
   digest must match. Only the release body treats CRLF and LF as equivalent.
   All other edits, including whitespace changes, cause a conflict.
+- If the original run marker appears on a release with a changed or missing tag,
+  or multiple releases match the tag or run, the retry stops before writing.
+  Compare the releases with the original run summary and ask the owner to resolve
+  the conflict. The workflow never retags a release or creates a replacement
+  in these cases.
 - After an interrupted upload, the retry downloads and compares existing files
   byte for byte, including `RELEASE_NOTES.md`. It uploads only missing files and
   finalizes the same draft with the original tag, commit and prerelease flag.

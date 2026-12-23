@@ -94,6 +94,7 @@ function github(head, expectedTag = tag) {
       case 'GET /releases':
         return page(state.releases, url);
       case 'POST /releases': {
+        assert.ok(!state.releases.some(item => item.id === 42), 'attempted second POST /releases');
         const release = { ...JSON.parse(body), id: 42 };
         assert.equal(release.draft, true);
         assert.equal(release.name, 'INCOMPLETE — ' + expectedTag);
@@ -101,7 +102,7 @@ function github(head, expectedTag = tag) {
         assert.equal(release.tag_name, expectedTag);
         assert.equal(release.prerelease, expectedTag === tag);
         if (state.crlfCreate) release.body = release.body.replaceAll('\n', '\r\n');
-        state.releases.push(release);
+        state.releases.unshift(release);
         return Response.json(release, { status: 201 });
       }
       case 'GET /releases/42':
@@ -366,6 +367,70 @@ test('release from a verified main snapshot', async t => {
   const prepared = await run(github(head), { RELEASE_MODE: 'preview' });
   const submit = api => publishDraft({
     api: transport('fake-token', api.request), tag, sha: head, runId: '987', ...prepared,
+  });
+
+  async function expectConflict(api, message = /Conflicting/i) {
+    const before = structuredClone(api.releases);
+    api.writes.length = 0;
+    await assert.rejects(submit(api), message);
+    assert.deepEqual(api.writes, []);
+    assert.deepEqual(api.releases, before);
+  }
+
+  for (const stage of ['interrupted upload', 'lost PATCH response']) {
+    for (const edit of ['changed', 'missing']) {
+      await t.test(stage + ' with ' + edit + ' tag refuses a second draft', async () => {
+        const api = github(head);
+        if (stage === 'interrupted upload') {
+          api.interrupt = 3;
+          await assert.rejects(submit(api), /502/);
+          assert.equal(api.uploads.length, 2);
+          api.interrupt = null;
+        } else {
+          api.crlfFinish = api.loseResponse = true;
+          await assert.rejects(submit(api), /Lost PATCH response/);
+          assert.equal(api.releases[0].name, tag);
+          api.loseResponse = false;
+        }
+        assert.equal(api.releases.length, 1);
+        if (edit === 'changed') api.releases[0].tag_name = 'v9.9.9';
+        else delete api.releases[0].tag_name;
+        await expectConflict(api);
+      });
+    }
+  }
+
+  const marker = '<!-- kordrun run=987 sums=' + 'a'.repeat(64) + ' -->';
+  const sameRun = { id: 11, draft: true, tag_name: 'v1.2.0', body: 'Other notes\r\n' + marker };
+  const sameTag = { id: 12, draft: true, tag_name: tag, body: marker.replace('987', '988') };
+
+  await t.test('a trailing run marker detects drift even with a different checksum', async () => {
+    const api = github(head);
+    api.releases = [sameRun];
+    await expectConflict(api);
+  });
+
+  for (const [kind, first, last] of [
+    ['same tag', sameTag, { ...sameTag, id: 13 }],
+    ['same run', sameRun, { ...sameRun, id: 13, tag_name: 'v1.2.1' }],
+    ['separate tag and run', sameTag, sameRun],
+  ]) {
+    await t.test('ambiguous ' + kind + ' matches across release pages block writes', async () => {
+      const api = github(head);
+      const others = Array.from({ length: 99 }, (_, i) => ({ id: i + 100, draft: true, tag_name: 'v0.0.' + i }));
+      api.releases = [first, ...others, last];
+      await expectConflict(api, /Multiple|ambiguous/i);
+    });
+  }
+
+  await t.test('unrelated run IDs and embedded or malformed markers allow a new draft', async () => {
+    const api = github(head);
+    api.releases = [
+      marker.replace('987', '9870'), marker.replace('987', '1987'),
+      'Notes\n' + marker + '\nMore notes', marker.replace('sums=a', 'sums=x'),
+    ].map((body, i) => ({ id: i + 1, draft: true, tag_name: 'v0.0.' + i, body }));
+    assert.equal(await submit(api), 42);
+    assert.deepEqual(api.writes, ['POST /releases', ...Array(6).fill('POST /releases/42/assets'), 'PATCH /releases/42']);
   });
 
   await t.test('CRLF on create, refresh and pending retry preserves the uploaded bytes', async () => {
