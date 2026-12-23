@@ -97,8 +97,13 @@ assets. If a request fails, inspect the draft and run summary before acting.
 
 - For an interruption, use **Re-run failed jobs** on the **original run** while
   main still points at the same commit. The run ID, tag, SHA, notes and checksum
-  digest must match. Existing files are downloaded and compared first. Only missing
-  files are added. A verified complete draft is left unchanged.
+  digest must match. Only the release body treats CRLF and LF as equivalent.
+  All other edits, including whitespace changes, cause a conflict.
+- After an interrupted upload, the retry downloads and compares existing files
+  byte for byte, including `RELEASE_NOTES.md`. It uploads only missing files and
+  finalizes the same draft with the original tag, commit and prerelease flag.
+- If GitHub applied the final update but the response was lost, the retry
+  verifies the complete draft and all six files without writing anything.
 - Stop on an unexpected file, empty `starter` upload, altered bytes, changed
   metadata, duplicate draft, different run or existing tag. Never publish an
   incomplete draft. An owner can inspect and discard a confirmed obsolete

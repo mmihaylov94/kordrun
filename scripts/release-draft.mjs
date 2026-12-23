@@ -67,8 +67,16 @@ async function checkRefs(api, tag, sha) {
   if (main.object?.sha !== sha) throw new Error('Main moved. Start a new preview.');
 }
 
-function requireMatch(release, id, fields) {
-  if (!validId(id) || release.id !== id || Object.entries(fields).some(([key, value]) => release[key] !== value)) {
+// GitHub can return CRLF for a draft body submitted with LF.
+function sameBody(actual, expected) {
+  return typeof actual === 'string' && typeof expected === 'string' &&
+    !/\r(?!\n)/.test(actual) && !/\r(?!\n)/.test(expected) &&
+    actual.replaceAll('\r\n', '\n') === expected.replaceAll('\r\n', '\n');
+}
+
+function requireMatch(release, id, { body, ...fields }) {
+  if (!validId(id) || release.id !== id || !sameBody(release.body, body) ||
+      Object.entries(fields).some(([key, value]) => release[key] !== value)) {
     throw new Error('Conflicting or changed release. Review the existing version before proceeding.');
   }
 }
@@ -129,7 +137,7 @@ export async function publishDraft({ api, tag, sha, runId, notes, assets }) {
   if (seen.size !== assets.size) throw new Error('Missing release assets. Do not publish.');
   await refresh(expected);
   if (!finished) {
-    requireMatch(await api.finish(id, { draft: true, name: tag, body: complete.body }), id, complete);
+    requireMatch(await api.finish(id, complete), id, complete);
   }
   return id;
 }

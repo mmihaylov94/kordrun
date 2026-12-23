@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { runRelease } from '../scripts/release-automation.mjs';
+import { github as transport, publishDraft } from '../scripts/release-draft.mjs';
 import { put, REPO, runGit, sha256, tempDir } from './config-fixtures.mjs';
 import { npmEnvironment, runNpm } from './kordrun-fixtures.mjs';
 
@@ -53,7 +54,7 @@ function fixture(t) {
   return { run, cwd, env, git, head, base, change, dir, hash, files: ['manifest.json', client.file, client.file + '.json', server.file] };
 }
 
-function github(head) {
+function github(head, expectedTag = tag) {
   const state = {
     head, releases: [], pulls: new Map(), lookups: [], uploads: [], writes: [], reads: [], tagExists: false,
   };
@@ -72,7 +73,9 @@ function github(head) {
     assert.equal(redirect, 'manual');
     if (url.origin === 'https://release-assets.githubusercontent.com') {
       assert.equal(headers?.Authorization, undefined);
-      return new Response(state.uploads[Number(url.pathname.slice(1)) - 1].bytes);
+      const id = Number(url.pathname.slice(1));
+      state.reads.push(id);
+      return new Response(state.uploads[id - 1].bytes);
     }
     assert.equal(headers.Authorization, 'Bearer fake-token');
     assert.ok(url.pathname.startsWith(prefix + '/'));
@@ -86,17 +89,18 @@ function github(head) {
     switch (key) {
       case 'GET /git/ref/heads/main':
         return Response.json({ object: { sha: state.head } });
-      case 'GET /git/ref/tags/' + tag:
+      case 'GET /git/ref/tags/' + expectedTag:
         return state.tagExists ? Response.json({ object: { sha: head } }) : new Response(null, { status: 404 });
       case 'GET /releases':
         return page(state.releases, url);
       case 'POST /releases': {
         const release = { ...JSON.parse(body), id: 42 };
         assert.equal(release.draft, true);
-        assert.equal(release.name, 'INCOMPLETE — ' + tag);
+        assert.equal(release.name, 'INCOMPLETE — ' + expectedTag);
         assert.equal(release.target_commitish, head);
-        assert.equal(release.tag_name, tag);
-        assert.equal(release.prerelease, true);
+        assert.equal(release.tag_name, expectedTag);
+        assert.equal(release.prerelease, expectedTag === tag);
+        if (state.crlfCreate) release.body = release.body.replaceAll('\n', '\r\n');
         state.releases.push(release);
         return Response.json(release, { status: 201 });
       }
@@ -106,11 +110,16 @@ function github(head) {
         const changes = JSON.parse(body);
         assert.equal(changes.draft, true);
         assert.equal(new Set(state.reads).size, 6, 'all assets downloaded before removing the warning');
-        return Response.json(Object.assign(state.releases[0], changes));
+        state.patch = changes;
+        const release = Object.assign(state.releases[0], changes);
+        if (state.crlfFinish) release.body = release.body.replaceAll('\n', '\r\n');
+        if (state.loseResponse) throw new Error('Lost PATCH response');
+        return Response.json({ ...release, ...state.patchResponse });
       }
       case 'GET /releases/42/assets':
         return page(state.uploads.map(item => item.meta), url);
       case 'POST /releases/42/assets': {
+        state.readsBeforeUpload ??= [...state.reads];
         const id = state.uploads.length + 1;
         if (state.interrupt === id) return new Response(null, { status: 502 });
         const name = url.searchParams.get('name');
@@ -124,7 +133,6 @@ function github(head) {
         assert.match(key, /^GET \/releases\/assets\/\d+$/);
         assert.equal(headers.Accept, 'application/octet-stream');
         const id = Number(path.split('/').at(-1));
-        state.reads.push(id);
         return Response.redirect('https://release-assets.githubusercontent.com/' + id);
       }
     }
@@ -139,6 +147,13 @@ function checkAssets(f, { assets, notes }) {
   assert.deepEqual(assets.get('RELEASE_NOTES.md'), Buffer.from(notes));
   assert.deepEqual(assets.get('SHA256SUMS').toString().trimEnd().split('\n').sort(),
     files.map(name => sha256(assets.get(name)) + '  ' + name).sort());
+}
+
+function checkPatch(api, head, version, prerelease, { notes, assets }) {
+  assert.deepEqual(api.patch, {
+    draft: true, tag_name: version, target_commitish: head, prerelease, name: version,
+    body: notes + '\n<!-- kordrun run=987 sums=' + sha256(assets.get('SHA256SUMS')) + ' -->',
+  });
 }
 
 test('only the manually requested main draft gets write permission, separate from PR checks', () => {
@@ -307,9 +322,17 @@ test('release from a verified main snapshot', async t => {
     first.meta.state = 'starter';
     await assert.rejects(run(api), /asset/);
     first.meta.state = 'uploaded';
+    const second = api.uploads[1];
+    const digest = second.meta.digest;
+    second.meta.digest = 'sha256:' + '0'.repeat(64);
+    await assert.rejects(run(api), /asset/);
+    second.meta.digest = digest;
     assert.deepEqual(api.writes, []);
 
+    api.reads.length = 0;
+    api.readsBeforeUpload = null;
     const complete = await run(api);
+    assert.deepEqual(api.readsBeforeUpload.sort(), [1, 2]);
     checkAssets(f, complete);
     assert.equal(api.releases.length, 1);
     assert.equal(release.draft, true);
@@ -329,6 +352,80 @@ test('release from a verified main snapshot', async t => {
     api.uploads.pop();
     await assert.rejects(run(api), /Missing release assets/);
     assert.deepEqual(api.writes, []);
+    checkPatch(api, head, tag, true, complete);
+  });
+
+  await t.test('stable draft pins the full PATCH to the original release and main SHA', async () => {
+    const stable = 'v1.2.3', api = github(head, stable);
+    const complete = await run(api, { RELEASE_TAG: stable });
+    assert.equal(api.writes.at(-1), 'PATCH /releases/42');
+    checkPatch(api, head, stable, false, complete);
+  });
+
+  // Reuse the same verified bytes while varying only GitHub's replies.
+  const prepared = await run(github(head), { RELEASE_MODE: 'preview' });
+  const submit = api => publishDraft({
+    api: transport('fake-token', api.request), tag, sha: head, runId: '987', ...prepared,
+  });
+
+  await t.test('CRLF on create, refresh and pending retry preserves the uploaded bytes', async () => {
+    const api = github(head);
+    api.crlfCreate = true;
+    api.interrupt = 3;
+    await assert.rejects(submit(api), /502/);
+    assert.equal(api.uploads.length, 2);
+    api.interrupt = null;
+    api.writes.length = 0;
+    assert.equal(await submit(api), 42);
+    assert.deepEqual(api.writes, [...Array(4).fill('POST /releases/42/assets'), 'PATCH /releases/42']);
+    assert.deepEqual(new Map(api.uploads.map(({ meta, bytes }) => [meta.name, bytes])), prepared.assets);
+    checkPatch(api, head, tag, true, prepared);
+  });
+
+  for (const lost of [false, true]) {
+    await t.test('CRLF after six uploads permits read-only retry with ' + (lost ? 'lost' : 'received') + ' PATCH response', async () => {
+      const api = github(head);
+      api.crlfFinish = true;
+      api.loseResponse = lost;
+      if (lost) await assert.rejects(submit(api), /Lost PATCH response/);
+      else assert.equal(await submit(api), 42);
+      assert.equal(api.writes.at(-1), 'PATCH /releases/42');
+      api.writes.length = api.reads.length = 0;
+      assert.equal(await submit(api), 42);
+      assert.deepEqual(api.writes, []);
+      assert.deepEqual(api.reads.sort(), [1, 2, 3, 4, 5, 6]);
+    });
+  }
+
+  await t.test('pending retry refuses all body changes beyond CRLF and metadata drift before writing', async () => {
+    const api = github(head);
+    api.interrupt = 1;
+    await assert.rejects(submit(api), /502/);
+    const [pending] = api.releases;
+    const { body } = pending;
+    api.writes.length = 0;
+    for (const changes of [
+      { body: undefined }, { body: null }, { body: [body] }, { body: body.replace('\n', '\r') },
+      { body: body + '\r' }, { body: body + ' ' }, { body: body + '\n' }, { body: body.replace('\n', ' \r\n') },
+      { body: body.replace('run=987', 'run=988') }, { body: body.replace(/sums=\w+/, 'sums=' + '0'.repeat(64)) },
+      { draft: false }, { name: pending.name + ' ' }, { target_commitish: base }, { prerelease: false },
+    ]) {
+      api.releases = [{ ...pending, ...changes }];
+      await assert.rejects(submit(api), /Conflicting/);
+      assert.deepEqual(api.writes, []);
+    }
+  });
+
+  await t.test('PATCH must return the same draft ID and every expected field', async () => {
+    for (const changes of [
+      { id: 43 }, { draft: false }, { tag_name: 'v1.2.3' }, { target_commitish: base },
+      { prerelease: false }, { name: tag + ' ' }, { body: undefined }, { body: 'edited' },
+    ]) {
+      const api = github(head);
+      api.patchResponse = changes;
+      await assert.rejects(submit(api), /Conflicting/, JSON.stringify(changes));
+      assert.equal(api.writes.at(-1), 'PATCH /releases/42');
+    }
   });
 
   await t.test('a published release prevents writing even when the API tag lookup returns 404', async () => {
