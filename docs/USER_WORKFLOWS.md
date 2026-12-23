@@ -147,6 +147,25 @@ command line, see "Packaged command line". The manual steps above remain for a p
 The [private bundle](RELEASE.md) pairs this client with a separate server archive.
 Use [Codex setup](PROVIDERS.md#set-up-codex-with-the-packaged-client), Claude setup below,
 or both. Their activation and removal are independent.
+For an upgrade or rollback including the CLI, follow the
+[offline client guide](RELEASE.md#manage-an-offline-client). For an existing installation with active providers,
+use these Windows CMD commands with the trusted inputs from that guide.
+
+```bat
+kordrun client plan --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%"
+kordrun client apply --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%"
+kordrun client status --json
+```
+
+Choose `--providers claude`, `codex` or `both` on initial setup. The collector needs
+explicit `--collector` with Claude. Keep the original management and provider homes.
+The client journal records the switch under the management home. After a failure
+use `kordrun client recover` to finish it, or use the separate trusted bootstrap
+with `--prefix` when the launcher is unavailable. Use `kordrun client rollback`
+to switch all selected components back. Restart the affected clients.
+
+**Independent Claude commands** below keep their existing behavior.
+
 One client release contains the CLI, the shared tools, the plugin artifact and the collector. `kordrun init` installs
 the plugin (and on Windows the collector service) from it; `kordrun update` and `kordrun rollback` switch both
 together, and restore the previous release when a step fails. It needs Node 22+ and works without a Dayflow
@@ -181,7 +200,7 @@ came from: a tarball edited and re-hashed consistently passes. Pass the trusted 
 to refuse it (`release-mismatch`). There is no signature and the CI line belongs to a pull request head.
 
 **First install and setup.** The tarball can be checked before it is installed only with an existing `kordrun`;
-for a first install compare the file hash with the sidecar, install, then verify the package:
+for a first install authenticate the exact archive SHA-256 independently before npm, then verify the installed package. A sidecar alone is insufficient.
 
 ```powershell
 npm install -g --offline --ignore-scripts dist\kordrun-<version>.tgz

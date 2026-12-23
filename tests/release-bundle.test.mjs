@@ -120,6 +120,7 @@ test('private release bundle', async t => {
     assert.notEqual(changed.manifest.server.content_hash, first.manifest.server.content_hash);
     assert.notEqual(changed.manifest.bundle_hash, hash);
     f.verify(changed, changed.manifest.bundle_hash);
+    serverOnlyUpdate(f, first, changed);
     f.verify(changed, hash, 'wrong trusted identity');
     cpSync(changed.server, first.server);
     f.verify(first, hash, 'mixed releases');
@@ -141,6 +142,29 @@ test('private release bundle', async t => {
     assert.deepEqual(readdirSync(dist), []);
   });
 });
+
+function serverOnlyUpdate({ dir, env }, first, changed) {
+  const prefix = join(dir, 'server-only');
+  const home = join(dir, 'client-state');
+  const isolated = { ...env, KORDRUN_HOME: home, CODEX_HOME: join(dir, 'codex-only'),
+    KORDRUN_AUDIT_HOME: join(dir, 'client-data') };
+  success(runNpm(['install', '--global', '--offline', '--ignore-scripts', '--no-fund', '--no-audit',
+    '--prefix', prefix, first.client], { cwd: dir, env: isolated }));
+  const cli = join(prefix, process.platform === 'win32' ? '' : 'lib', 'node_modules', 'kordrun', 'bin/kordrun.mjs');
+  const apply = (bundle, ...args) => node(dir, isolated, cli, 'client', 'apply', '--bundle', bundle.path,
+    '--bundle-hash', bundle.manifest.bundle_hash, '--json', ...args);
+  const initial = JSON.parse(success(apply(first, '--providers', 'codex')));
+  assert.equal(initial.active.release_hash, first.manifest.client.release_hash);
+  const snapshot = () => [prefix, home, isolated.CODEX_HOME].map(path => snapshotTree(path));
+  const before = snapshot();
+  const result = JSON.parse(success(apply(changed)));
+  assert.equal(result.outcome, 'unchanged');
+  assert.deepEqual(result.details.changes, []);
+  assert.deepEqual(snapshot(), before);
+  const forged = { ...changed, manifest: first.manifest };
+  assert.notEqual(apply(forged).status, 0);
+  assert.deepEqual(snapshot(), before);
+}
 
 function tamper(f, bundle) {
   const { manifest, path } = bundle;

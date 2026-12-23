@@ -24,6 +24,9 @@ const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..'
 const { EXIT, newResult, refuse, exitForReason } = lifecycle;
 
 const OPTIONS = {
+  providers: { type: 'string' }, collector: { type: 'boolean' }, prefix: { type: 'string' },
+  bundle: { type: 'string' }, 'bundle-hash': { type: 'string' }, 'confirm-codex': { type: 'boolean' },
+  'previous-tarball': { type: 'string' }, 'previous-release-hash': { type: 'string' },
   json: { type: 'boolean' }, help: { type: 'boolean' },
   home: { type: 'string' }, 'config-home': { type: 'string' }, 'install-dir': { type: 'string' }, 'data-dir': { type: 'string' },
   port: { type: 'string' }, 'task-name': { type: 'string' }, 'no-collector': { type: 'boolean' }, telemetry: { type: 'boolean' },
@@ -33,6 +36,8 @@ const OPTIONS = {
 
 // Which flags each command accepts (anything else is a usage error).
 const ACCEPTS = {
+  client: ['providers', 'collector', 'prefix', 'bundle', 'bundle-hash', 'tarball', 'release-hash', 'confirm-codex',
+    'previous-tarball', 'previous-release-hash', 'to', 'wait-seconds', 'port', 'task-name'],
   codex: ['home'],
   version: ['home'], verify: ['release-hash', 'tarball', 'sha256'],
   check: ['sha256', 'release-hash', 'home', 'config-home', 'install-dir', 'data-dir', 'port', 'task-name', 'no-collector'],
@@ -44,6 +49,7 @@ const ACCEPTS = {
 };
 
 const HANDLERS = {
+  client: async (ctx, deps) => (await import('./client.mjs')).client(ctx, deps),
   codex,
   version: lifecycle.version, verify: lifecycle.verify, check: lifecycle.check, doctor: lifecycle.doctor, status: lifecycle.status,
   init: lifecycle.init, update: lifecycle.update, rollback: lifecycle.rollback, remove: lifecycle.remove, recover: lifecycle.recover,
@@ -52,6 +58,10 @@ const HANDLERS = {
 
 const USAGE = [
   'kordrun <command> [--json]',
+  '  client plan|apply (--bundle MANIFEST --bundle-hash H | --tarball FILE --release-hash H)',
+  '       [--providers codex|claude|both] [--collector [--task-name NAME] [--port N]] [--confirm-codex]',
+  '       [--previous-tarball FILE --previous-release-hash H]   verified CLI and providers together',
+  '  client status|doctor|rollback [--to VERSION]|recover   all client commands accept --prefix GLOBAL_NPM_PREFIX',
   '  codex setup|status|doctor|update|rollback|remove|recover [--home USER_HOME]   explicit user skills only',
   '  version                                   CLI release, compatibility and the active release',
   '  verify [--release-hash H] | verify --tarball F [--sha256 H]   verify this package or a tarball',
@@ -127,6 +137,18 @@ function printText(result, out, err) {
   if (result.candidate) out(`  candidate: ${result.candidate.version} release_hash=${result.candidate.release_hash}`);
   for (const [name, component] of Object.entries(result.components ?? {})) {
     if (component) out(`  ${name}: ${component.state}${component.version ? ' ' + component.version : ''}${component.healthy === true ? ' (healthy)' : component.healthy === false && name === 'collector' ? ' (not healthy)' : ''}`);
+  }
+  if (result.command === 'client' && result.details) {
+    const d = result.details;
+    if (result.active) out('    release_hash=' + result.active.release_hash);
+    for (const [name, target] of Object.entries(d.targets ?? {})) {
+      out('  ' + name + ': ' + (d.current[name] ?? 'absent') + ' -> ' + (target ?? 'absent'));
+    }
+    out('  changes: ' + (d.changes.join(', ') || 'none'));
+    out('  rollback: ' + (d.rollback.join(', ') || 'unavailable'));
+    out('  compatibility: ' + d.compatibility + ', remote unknown, live discovery unknown');
+    if (d.recovery) out('  recovery required: ' + d.recovery);
+    if (d.transition) out('  pending CLI: ' + d.transition.from.version + ' -> ' + d.transition.to.version);
   }
   const capture = result.details?.collector?.capture;
   if (capture) {
@@ -238,7 +260,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   if (!HANDLERS[command]) return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: 'Unknown command ' + redact(command) + '. Run kordrun --help.' }], EXIT.USAGE));
   const extra = Object.keys(values).filter(name => name !== 'json' && name !== 'help' && !ACCEPTS[command].includes(name));
   if (extra.length) return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: `kordrun ${command} does not accept --${extra.join(', --')}.` }], EXIT.USAGE));
-  if (!['check', 'service', 'project', 'report', 'telemetry', 'permissions', 'codex'].includes(command) && args.length) {
+  if (!['check', 'service', 'project', 'report', 'telemetry', 'permissions', 'codex', 'client'].includes(command) && args.length) {
     return emit(refuse(newResult(ctxBase, command), [{ component: 'usage', reason: 'usage', message: `kordrun ${command} takes no positional arguments.` }], EXIT.USAGE));
   }
 

@@ -164,7 +164,169 @@ the embedded runtime. A server-only change changes the bundle hash even if the
 client release, plugin and collector are identical. Verification recomputes the
 identities and checks both archives before you separate them for use.
 
-## Install the client
+## Manage an offline client
+
+Use **Node.js 22+**, npm and a user-writable global prefix. Run the following in
+Windows CMD outside a checkout. Keep a second, trusted copy of a client that
+supports `client recover`. This is also the bootstrap for an older installation.
+Use separate prefixes and homes inside WSL. Do not share installations across OSes.
+
+### Establish trust and bootstrap
+
+Obtain the expected **bundle hash** independently from the reviewed build.
+To install the bootstrap itself you also need an independently authenticated
+client tarball, for example a copy from a trusted local build with its exact
+file SHA-256 delivered separately. Compare the output of `certutil` with that
+trusted digest before running npm. Stop on any mismatch. Never use a checksum
+downloaded beside the archive as the trust anchor.
+
+```bat
+set "BOOT=%LOCALAPPDATA%\KordrunBootstrap"
+set "TRUSTED=C:\trusted\kordrun-bootstrap.tgz"
+certutil -hashfile "%TRUSTED%" SHA256
+```
+
+Only after the comparison succeeds, install in a new, empty bootstrap prefix.
+Keep it off PATH. Set the other variables to the transfer directory, the
+independently trusted 64-character bundle hash and your global npm prefix.
+
+```bat
+npm install -g --prefix "%BOOT%" --offline --ignore-scripts --no-audit --no-fund "%TRUSTED%"
+set "BUNDLE=C:\transfer\release"
+set "EXPECTED=FULL_BUNDLE_HASH"
+for /f "delims=" %D in ('npm prefix -g') do set "PREFIX=%D"
+"%BOOT%\kordrun.cmd" --help
+```
+
+For a **fresh** installation only, verify the entire bundle before separating
+the client archive. Substitute the verified manifest's client filename. Keep
+the verified files in a private directory under your control until npm finishes.
+Install only into an unused Kordrun slot. On an existing machine skip this block.
+
+```bat
+node "%BOOT%\node_modules\kordrun\scripts\release-bundle.mjs" verify "%BUNDLE%\manifest.json" --expect "%EXPECTED%"
+```
+
+Stop on failure. After successful verification install the package and check command resolution.
+
+```bat
+set "CLIENT=CLIENT_FILENAME.tgz"
+npm install -g --prefix "%PREFIX%" --offline --ignore-scripts --no-audit --no-fund "%BUNDLE%\%CLIENT%"
+where kordrun
+```
+
+Stop if `where kordrun` resolves another installation first. If the installed
+release predates `client`, run both commands through `"%BOOT%\kordrun.cmd"`
+with `--prefix "%PREFIX%"`.
+
+```bat
+kordrun client plan --providers both --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%"
+kordrun client apply --providers both --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%"
+```
+
+Use `codex`, `claude` or `both` in both commands. The collector defaults to off.
+Add `--collector` to both commands only when setting up Claude with a collector
+on Windows or systemd-enabled WSL2. Its initial options include `--task-name`
+and `--port`. Telemetry settings, usage capture, project registration and central
+access are separate decisions. The plan reads managed files and uses temporary
+verification directories. It does not activate anything.
+
+### Upgrade an existing machine
+
+Keep the original user environment, including any `KORDRUN_HOME`, `CODEX_HOME`,
+`CLAUDE_CONFIG_DIR` and audit or collector overrides. Stop provider work first.
+If you originally passed `--home`, set `KORDRUN_HOME` to the Claude management
+directory and `CODEX_HOME` to the Codex user home’s `.codex` directory. Keep both
+values for recovery. Use the separate trusted bootstrap for the first upgrade of an older CLI.
+If the current tarball was never retained or is missing, supply its verified
+copy and independent **release hash** as below. Omit the two previous-package
+options when the matching archive is available locally.
+
+```bat
+set "OLD=C:\trusted\current-client.tgz"
+set "OLDHASH=CURRENT_CLIENT_RELEASE_HASH"
+"%BOOT%\kordrun.cmd" client plan --prefix "%PREFIX%" --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%" --previous-tarball "%OLD%" --previous-release-hash "%OLDHASH%"
+"%BOOT%\kordrun.cmd" client apply --prefix "%PREFIX%" --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%" --previous-tarball "%OLD%" --previous-release-hash "%OLDHASH%"
+```
+
+For an older Codex snapshot without recorded provenance, add `--confirm-codex`
+only after confirming it came from that installed package. A source installation
+must be managed separately. An unexpected version, changed file, corrupt archive
+or unfinished provider operation requires inspection and repair first. Use the
+independent commands for provider setup or removal. With no active providers,
+choose explicitly as in first setup.
+
+For subsequent upgrades, point the variables at the new release. Plan is
+optional. Apply rechecks the installation under locks and preserves the active
+provider and collector choices.
+
+```bat
+kordrun client plan --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%" --json
+kordrun client apply --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%"
+kordrun client status
+kordrun client doctor --json
+```
+
+For a client-only transfer use the independently trusted **release hash** instead.
+This path verifies the client only. For a first client-only bootstrap authenticate
+the exact npm archive separately as above, then include `--providers` on first apply.
+
+```bat
+set "FILE=C:\transfer\client.tgz"
+set "HASH=CLIENT_RELEASE_HASH"
+kordrun client plan --tarball "%FILE%" --release-hash "%HASH%"
+kordrun client apply --tarball "%FILE%" --release-hash "%HASH%"
+```
+
+A different server alone does not reinstall the client. Public tags do not
+select rollback versions. Keep the intended prefix first on PATH and check
+`where kordrun` in a fresh shell. The switch preserves the npm launcher and
+checks the installed command in a new process. Standard npm global layouts
+with an original CMD launcher on Windows or npm symlink on Linux are supported.
+Linked package directories, custom launchers and read-only prefixes are unsupported.
+Do not run npm or another installer against the prefix during a switch.
+
+### Rollback and recovery
+
+The client keeps the current archive and up to two previous releases in the
+management home. Choose one rollback command. For a specific target use the
+content version listed by `client status`.
+
+```bat
+kordrun client rollback
+kordrun client rollback --to RETAINED_CONTENT_VERSION
+```
+
+Recovery **finishes the requested switch**. Exit 6 means a journal remains.
+Keep the prefix, provider locations, retained packages and journal intact.
+Correct the reported problem, then run
+
+```bat
+kordrun client recover
+kordrun client doctor --json
+```
+
+If the CLI is unavailable between directory renames or the selected release
+predates these commands, use the separate trusted bootstrap in the original
+environment. Restore the original variable values in a new CMD window.
+
+```bat
+"%BOOT%\kordrun.cmd" client recover --prefix "%PREFIX%"
+"%BOOT%\kordrun.cmd" client doctor --prefix "%PREFIX%" --json
+kordrun version --json
+```
+
+If cleanup was interrupted after verification, an inactive `kordrun.old-UUID`
+folder may remain beside the package. Inspect it before manual cleanup. Keep
+the retained archives in the management home for rollback.
+
+After a switch, restart Codex, Claude and their editors as applicable. Check
+skill discovery in fresh sessions. File checks cannot establish live provider
+discovery or remote audit-service compatibility. An enabled collector can
+restart briefly and lose events sent during that window. Local client management
+does not require the audit service or change the pending sync queue.
+
+## Install individual components
 
 After verification, substitute the manifest's `client.file` and `client.release_hash`.
 The private client needs Node.js and npm. Workflow projects use Git. GitHub delivery

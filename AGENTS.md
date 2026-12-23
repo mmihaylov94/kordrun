@@ -55,6 +55,12 @@ the read-only preview on main by default. Draft creation needs separate explicit
 authorization. Never dispatch either mode in tests. Use isolated Git fixtures and
 a fake API. Keep packages out of CI artifacts. Tagging and publication are owner actions.
 
+Use [offline client management](docs/RELEASE.md#manage-an-offline-client) for a
+coordinated CLI, Codex, Claude and optional collector upgrade. Verify both archives
+against an independent bundle hash or a client tarball against its trusted release
+hash. Keep a separate bootstrap for interrupted CLI changes. Use isolated prefixes
+and fake services in tests. File verification does not establish client discovery.
+
 For [private bundles](docs/RELEASE.md), use `npm run release:bundle` from one reviewed
 Git snapshot. Keep the two archives separate. The client must stay dependency-free.
 Keep the server inventory explicit and verify both components offline against a trusted

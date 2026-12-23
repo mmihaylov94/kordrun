@@ -5,6 +5,23 @@ project configuration, audit records, verification rules and delivery gates. Cho
 invoking its entry point. Ordinary chats stay outside Kordrun. Claude's existing `/kordrun:task`,
 `/kordrun:bug` and `/kordrun:follow-up` commands keep their installation and task history.
 
+## Manage providers together
+
+Use [offline client management](RELEASE.md#manage-an-offline-client) to install
+the CLI and select providers, then upgrade or roll them back together. For example,
+after a trusted bootstrap and with the variables in that guide, run in Windows CMD
+
+```bat
+kordrun client apply --providers codex --bundle "%BUNDLE%\manifest.json" --bundle-hash "%EXPECTED%"
+kordrun client doctor --json
+```
+
+Use `both` for Codex and Claude. Later applies use the installed selection.
+For an older matching Codex snapshot, confirm its packaged origin before using
+`--confirm-codex`. Keep source setup independent. To move from source, remove the
+source skills explicitly before packaged setup. Restart clients after switching.
+The commands below manage Codex independently and leave the CLI unchanged.
+
 ## Set up Codex with the packaged client
 
 After [verifying the bundle and installing the client](RELEASE.md), run these commands

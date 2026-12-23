@@ -30,6 +30,7 @@ const supportsCollector = ctx => ctx.platform === 'win32' || ctx.wsl === true;
 const GUARDED_PORTS = new Set([4319, 4320]);
 const GUARD_TEXT = 'while KORDRUN_REQUIRE_OVERRIDES or DAYFLOW_REQUIRE_OVERRIDES is 1';
 const KEEP_PREVIOUS = 2;
+const CLIENT_LOCKED = Symbol('client holds home lock');
 const PLUGIN_TARGET_CONTEXT = { where: 'skills/kordrun', kind: 'install', tail: ' Nothing changed.', linkReason: 'link-target', notFolderReason: 'not-managed', missingReason: 'not-managed' };
 
 const fail = (reason, message, component) => { throw new KordrunError(reason, message, component); };
@@ -416,10 +417,15 @@ function stepper(home, state, deps) {
 }
 
 function prune(home, state, result) {
+  // A client transaction defers pruning until the new CLI and every provider verify.
+  if (result.command === 'client') return;
   const keep = new Set([state.current, ...state.previous].filter(Boolean));
   for (const version of Object.keys(state.releases)) {
     if (keep.has(version)) continue;
-    try { deleteRelease(home, version); } catch (error) {
+    try {
+      if (result.command === 'prune') readRelease(home, version);
+      deleteRelease(home, version);
+    } catch (error) {
       if (!(error instanceof KordrunError) || error.reason !== 'release-not-retained') {
         warn(result, 'release-store-invalid', 'Retained release ' + versionShown(version) + ' could not be pruned (' + (error.reason ?? error.code ?? 'error') + '); it was kept.');
         continue;
@@ -553,7 +559,7 @@ async function mutating(ctx, deps, result, home, { preflight, act, recoverOnly =
   mkdirSync(home, { recursive: true });
   let outcome;
   try {
-    outcome = await withHomeLock(home, ctx.command, async ({ staleLock }) => {
+    const locked = async ({ staleLock }) => {
       if (staleLock) warn(result, 'stale-lock', `A stale ${LOCK_LABEL} of process ${staleLock.pid} was taken over (that process has exited).`);
       const state = readStateOrRefuse(home);
       if (state?.pending) {
@@ -570,7 +576,9 @@ async function mutating(ctx, deps, result, home, { preflight, act, recoverOnly =
       if (recoverOnly) return act(state);
       await preflight();
       return act(state);
-    });
+    };
+    // Only the internal client adapter can enter with the home lock already held.
+    outcome = ctx[CLIENT_LOCKED] ? await locked({}) : await withHomeLock(home, ctx.command, locked);
   } catch (error) {
     if (created) { try { if (readdirSync(home).length === 0) rmdirSync(home); } catch { /* kept */ } }
     throw error;
@@ -658,6 +666,9 @@ async function initPreflight(ctx, deps, home, result) {
   const refusals = compatRefusals(ctx, ctx.manifest.compat, plan.state, plan.loc ? plan.loc.dataDir : pluginStoreDir(ctx, plan.state), plan.loc?.installDir ?? null);
   if (plan.loc) refusals.push(...overlapRefusals(ctx, home, plan.configHome.dir, plan.loc.installDir, plan.loc.dataDir));
   const plugin = inspectPlugin(plan.configHome.dir);
+  if (ctx[CLIENT_LOCKED] && !plan.state?.current && plugin.state !== 'absent') {
+    fail('plugin-unmanaged-version', 'The existing Claude plugin has no managed installation. Remove it independently before setup.', 'plugin');
+  }
   if (plugin.state === 'installed' && plugin.source_hash !== ctx.manifest.plugin.source_hash) {
     refusals.push({ component: 'plugin', reason: 'plugin-unmanaged-version', message: 'skills/kordrun is a Kordrun plugin (version ' + versionShown(plugin.version)
       + ') that this installation did not record; init never replaces it. Remove it yourself or use the matching kordrun release. Nothing changed.' });
@@ -1704,3 +1715,38 @@ export async function report(ctx, deps) {
 
 export { dataDirId };
 export { probeHealth } from './health-probe.mjs';
+
+// Internal bridge for the coordinated client. Keep all service and plugin
+// mutations in the established lifecycle, with its own crash records.
+export const clientLifecycle = {
+  inspectPlugin, guardState, collectorLocations, pluginStoreDir, compatRefusals,
+  supportsCollector, switchPreflight, initPreflight,
+  // Inspect a possible orphan without requiring collector setup options or a service manager.
+  collectorInstallDir(ctx) { return machineDir(ctx, '/machine/collector_install_dir', ctx.flags['install-dir']).dir; },
+  context(ctx, selection, pkg) {
+    return { ...ctx, [CLIENT_LOCKED]: true, command: 'client', pkgRoot: pkg.pkgRoot, manifest: pkg.manifest,
+      cli: { released: true, version: pkg.manifest.version, release_hash: pkg.manifest.release_hash },
+      flags: { ...ctx.flags, 'no-collector': !selection.collector, tarball: pkg.tarball ?? undefined } };
+  },
+  async apply(ctx, deps, home, state, stage) {
+    if (!state?.current || (!state.collector && !ctx.flags['no-collector'])) return init(ctx, deps);
+    if (state.current === stage.version) return newResult(ctx);
+    const { prevHash } = switchPreflight(ctx, deps, home, stage.manifest);
+    if (!prevHash) fail('not-managed', 'The managed Claude plugin disappeared. Restore it first.', 'plugin');
+    state.releases[stage.version] = releaseEntry(stage.manifest);
+    const action = state.previous.includes(stage.version) ? 'rollback' : 'update';
+    return switchRelease(ctx, deps, home, state, stage, action, prevHash, newResult(ctx));
+  },
+  async recover(ctx, deps, home, state, staged) {
+    recoveryPreflight(ctx, home, newResult(ctx));
+    state.releases[staged.version] = releaseEntry(staged.manifest);
+    return recoverPending(ctx, deps, home, state, newResult(ctx));
+  },
+  commit(home) {
+    const state = installedState(home);
+    const result = newResult({ command: 'prune' });
+    prune(home, state, result);
+    writeState(home, state);
+    return result.warnings;
+  },
+};

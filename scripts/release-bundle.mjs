@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalDigest, renameWithRetry } from './plugin-package.mjs';
 import { buildRelease, releaseSummary } from './release-pack.mjs';
@@ -30,6 +30,7 @@ function writeFiles(dir, entries) {
 // The existing plugin and collector verifiers already require their own runtime
 // inventories. Check the remaining entry points, CLI and provider definitions
 // explicitly, so a deleted tracked module cannot silently become a new release.
+const manager = ['client', 'client-package', 'client-providers'].map(name => 'tools/cli/' + name + '.mjs');
 const requiredClient = [
   'bin/kordrun.mjs', 'tools/cli/permission-profile.v1.json',
   'tools/workflow/codex-source.mjs', 'tools/workflow/codex-usage.mjs', 'tools/workflow/sync-launcher.mjs',
@@ -128,7 +129,7 @@ function canonicalFiles(entries) {
 // Reconstruct the entire manifest from the two actual archives. Archive hashes
 // identify the local files, content hashes bind every file including generated
 // plugin and release metadata regardless of tar order, timestamps or compression.
-function inspect(dir, clientFile, serverFile) {
+function inspect(dir, clientFile, serverFile, building = false) {
   const clientPath = join(dir, clientFile);
   const serverPath = join(dir, serverFile);
   const packed = checkTarball(clientPath, { strict: true });
@@ -138,26 +139,28 @@ function inspect(dir, clientFile, serverFile) {
   const files = canonicalFiles(service.entries);
   const pkg = JSON.parse(sources.get('package.json'));
   if (!release.source_files.every(clientSource) || pkg.private !== true ||
-      !requiredClient.every(name => sources.has(name))) {
+      !requiredClient.every(name => sources.has(name)) ||
+      // Previously issued bundles have no manager at all. New builds need the complete set.
+      ((building || manager.some(name => sources.has(name))) && !manager.every(name => sources.has(name)))) {
     throw new Error('Client inventory is incomplete or unsafe.');
   }
   const client = {
-    file: tarballName(release.version), size: lstatSync(clientPath).size, sha256: packed.sha256,
+    file: tarballName(release.version), size: packed.bytes.length, sha256: packed.sha256,
     content_hash: canonicalDigest(sources), version: release.version, release_hash: release.release_hash,
     plugin_version: release.plugin.version, plugin_source_hash: release.plugin.source_hash,
     collector_version: release.collector.version,
   };
   const hash = canonicalDigest(files);
   const server = {
-    file: serverName(hash), size: lstatSync(serverPath).size, sha256: service.sha256,
+    file: serverName(hash), size: service.bytes.length, sha256: service.sha256,
     content_hash: hash, version: checkServer(files),
   };
   const bundle_hash = canonicalDigest({ client: client.content_hash, server: server.content_hash });
   const manifest = { kind: 'kordrun-release-bundle', schema_version: 1, bundle_hash, client, server };
-  return { manifest, sources, sidecar: releaseSummary(packed) };
+  return { manifest, packed, sidecar: releaseSummary(packed) };
 }
 
-function verify(path, expected, requireSidecar = false) {
+export function authenticateBundle(path, expected, requireSidecar = false) {
   if (!HEX.test(expected)) throw new Error('Supply the trusted SHA-256 bundle identity with --expect.');
   const dir = dirname(path);
   if (!lstatSync(dir).isDirectory()) throw new Error('Bundle directory must not be a link.');
@@ -167,7 +170,7 @@ function verify(path, expected, requireSidecar = false) {
       ![client?.file, server?.file].every(name => safePath(name) && /^kordrun-[\w.+-]+\.tgz$/.test(name))) {
     throw new Error('Expected bundle identity or archive filenames do not match.');
   }
-  const { manifest, sources, sidecar } = inspect(dir, client.file, server.file);
+  const { manifest, packed, sidecar } = inspect(dir, client.file, server.file);
   if (!isDeepStrictEqual(metadata, manifest)) throw new Error('The manifest does not match the archives.');
 
   // A transferred pair needs just the manifest and archives. A local build
@@ -177,12 +180,27 @@ function verify(path, expected, requireSidecar = false) {
     throw new Error('Client sidecar differs from the release.');
   }
 
+  return { manifest, packed };
+}
+
+// Both bundle verification and client management use trusted local tools for this
+// rebuild. The caller supplies an empty private folder and authenticated entries.
+export function extractClient(dir, packed) {
+  const sources = canonicalFiles(packed.entries);
+  if (!parseJson(sources.get('package.json')).ok || !parseJson(sources.get('kordrun-release.json')).ok) {
+    throw new Error('Invalid or ambiguous package metadata.');
+  }
+  writeFiles(dir, sources);
+  verifyPackage(dir, { expectHash: packed.manifest.release_hash });
+}
+
+function verify(path, expected, requireSidecar = false) {
+  const { manifest, packed } = authenticateBundle(path, expected, requireSidecar);
   // Only authenticated paths/bytes reach disk. Reuse the installed-package
   // checks, including a rebuild of the embedded plugin by trusted local tools.
   const temp = mkdtempSync(join(tmpdir(), 'kordrun-client-'));
   try {
-    writeFiles(temp, sources);
-    verifyPackage(temp, { expectHash: client.release_hash });
+    extractClient(temp, packed);
   } finally { clean(temp); }
   return manifest;
 }
@@ -201,7 +219,7 @@ function build() {
     const output = join(work, 'dist');
     const filename = serverName(canonicalDigest(server));
     writeFileSync(join(output, filename), serverArchive(server), { flag: 'wx' });
-    const { manifest } = inspect(output, client.file, filename);
+    const { manifest } = inspect(output, client.file, filename, true);
     const staged = join(output, 'manifest.json');
     writeFileSync(staged, serializeManifest(manifest), { flag: 'wx' });
     verify(staged, manifest.bundle_hash, true);
@@ -216,15 +234,17 @@ function build() {
   } finally { clean(work); }
 }
 
-try {
-  const args = process.argv.slice(2);
-  let result;
-  if (args.length === 1 && args[0] === 'build') result = build();
-  else if (args.length === 4 && args[0] === 'verify' && args[2] === '--expect') {
-    result = { manifest: args[1], ...verify(resolve(args[1]), args[3]) };
-  } else throw new Error('Use build or verify <manifest> --expect <bundle_hash>.');
-  process.stdout.write(JSON.stringify(result) + '\n');
-} catch (error) {
-  process.stderr.write('kordrun-release-bundle: ' + error.message + '\n');
-  process.exitCode = 1;
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const args = process.argv.slice(2);
+    let result;
+    if (args.length === 1 && args[0] === 'build') result = build();
+    else if (args.length === 4 && args[0] === 'verify' && args[2] === '--expect') {
+      result = { manifest: args[1], ...verify(resolve(args[1]), args[3]) };
+    } else throw new Error('Use build or verify <manifest> --expect <bundle_hash>.');
+    process.stdout.write(JSON.stringify(result) + '\n');
+  } catch (error) {
+    process.stderr.write('kordrun-release-bundle: ' + error.message + '\n');
+    process.exitCode = 1;
+  }
 }

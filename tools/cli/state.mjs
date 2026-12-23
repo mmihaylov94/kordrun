@@ -238,6 +238,13 @@ export function readHomeLock(home) {
   } catch { return { invalid: true }; }
 }
 
+/** A coordinated CLI switch takes this same lock, including across provider changes. */
+function refuseClientPending(home) {
+  if (lstatOrNull(join(home, 'client-pending.json'))) {
+    fail('pending-recovery', 'A client operation was interrupted. Run kordrun client recover before changing providers.', 'state');
+  }
+}
+
 /**
  * Runs `fn({ staleLock })` (sync or async) under the exclusive home lock `<home>/kordrun.lock`; the home must exist.
  * A held, uncertain or invalid lock refuses at once with kordrun-locked (no waiting, no file age). A lock whose owner is
@@ -250,6 +257,7 @@ export async function withHomeLock(home, command, fn) {
     created_at: new Date().toISOString(), token: randomUUID() }) + '\n';
   const staleLock = acquire(path, content, command);
   try {
+    if (command !== 'client') refuseClientPending(home);
     return await fn({ staleLock });
   } finally {
     try { if (readFileSync(path, 'utf8') === content) unlinkSync(path); } catch { /* already gone */ }
