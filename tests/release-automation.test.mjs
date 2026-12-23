@@ -55,7 +55,7 @@ function fixture(t) {
 
 function github(head) {
   const state = {
-    head, releases: [], pulls: [], uploads: [], writes: [], reads: [], tagExists: false,
+    head, releases: [], pulls: new Map(), lookups: [], uploads: [], writes: [], reads: [], tagExists: false,
   };
   const page = (rows, url) => {
     assert.equal(url.searchParams.get('per_page'), '100');
@@ -77,15 +77,17 @@ function github(head) {
     assert.equal(headers.Authorization, 'Bearer fake-token');
     assert.ok(url.pathname.startsWith(prefix + '/'));
     assert.equal(url.origin, key === 'POST /releases/42/assets' ? 'https://uploads.github.com' : 'https://api.github.com');
+    const lookup = /^GET \/commits\/([0-9a-f]{40})\/pulls$/.exec(key);
+    if (lookup) {
+      assert.equal(headers['X-GitHub-Api-Version'], '2026-03-10');
+      state.lookups.push(lookup[1]);
+      return page(state.pulls.get(lookup[1]) ?? [], url);
+    }
     switch (key) {
       case 'GET /git/ref/heads/main':
         return Response.json({ object: { sha: state.head } });
       case 'GET /git/ref/tags/' + tag:
         return state.tagExists ? Response.json({ object: { sha: head } }) : new Response(null, { status: 404 });
-      case 'GET /pulls':
-        assert.equal(url.searchParams.get('base'), 'main');
-        assert.equal(url.searchParams.get('state'), 'closed');
-        return page(state.pulls, url);
       case 'GET /releases':
         return page(state.releases, url);
       case 'POST /releases': {
@@ -204,25 +206,32 @@ test('release from a verified main snapshot', async t => {
     }
   });
 
-  await t.test('first preview uses safe merged titles, deduplicates paginated PRs and links unmatched commits', async () => {
+  await t.test('first preview resolves paginated commit associations without merge_commit_sha', async () => {
     const api = github(head);
-    const pr = { number: 12, title: 'Improve tooling', merge_commit_sha: change, merged_at: stamp };
-    api.pulls = [
-      ...Array(99).fill({ merged_at: null }), pr, // Last item on the first page.
-      pr, { ...pr, number: 16, merge_commit_sha: head },
-      { ...pr, number: 13, merge_commit_sha: head, title: 'unsafe\n@owner [link](https://bad.invalid)' },
-      { ...pr, number: 14, merge_commit_sha: base, merged_at: null, title: 'Closed without merge' },
-      { ...pr, number: 15, merge_commit_sha: head, title: 'secret token' },
-    ];
+    const pr = { number: 12, title: 'Improve tooling', base: { ref: 'main' }, merged_at: stamp };
+    api.pulls.set(base, [
+      { ...pr, number: 14, merged_at: null, title: 'Closed without merge' },
+      { ...pr, number: 17, base: { ref: 'other' }, title: 'Different base' },
+    ]);
+    api.pulls.set(change, [pr]);
+    api.pulls.set(head, [
+      ...Array(99).fill(pr), { ...pr, number: 16 },
+      { ...pr, number: 16 },
+      { ...pr, number: 13, title: 'unsafe\n@owner [link](https://bad.invalid)' },
+      { ...pr, number: 15, title: 'secret token' },
+    ]);
     const preview = await run(api, { RELEASE_MODE: 'preview' });
+    assert.deepEqual(api.lookups, [base, change, head, head]);
     checkAssets(f, preview);
     const { notes } = preview;
     assert.match(notes, /First release/);
     assert.ok(notes.includes('/commit/' + base));
+    assert.ok(!notes.includes('/commit/' + change));
+    assert.doesNotMatch(notes, /\/pull\/(14|17)\)|Different base/);
     assert.equal(notes.match(/Improve tooling/g)?.length, 2);
     assert.equal(notes.match(/\/pull\/16\) Improve tooling/g)?.length, 1);
     assert.equal(notes.match(/\/pull\/12\)/g)?.length, 1);
-    assert.ok(notes.includes('/pull/13)') && notes.includes('/pull/15)'));
+    assert.deepEqual([...notes.matchAll(/\/pull\/(\d+)\)/g)].map(m => m[1]), ['12', '13', '15', '16']);
     assert.doesNotMatch(notes, /private (base|change|head) subject|unsafe|@owner|bad\.invalid|secret token|Closed without merge|fake-token/);
     assert.ok(notes.includes(f.hash) && notes.includes(head) && notes.includes('/actions/runs/987'));
     assert.match(notes, /0004/);
@@ -239,6 +248,7 @@ test('release from a verified main snapshot', async t => {
       { draft: false, prerelease: true, tag_name: 'v1.1.0-beta.1', published_at: '2026-02-01T00:00:00Z' },
     ];
     const { notes } = await run(api, { RELEASE_MODE: 'preview' });
+    assert.deepEqual(api.lookups, [head]);
     assert.ok(notes.includes('/commit/' + change) && !notes.includes(base));
     assert.doesNotMatch(notes, /First release|dashboard grants|Server migrations/i);
     api.releases.pop();

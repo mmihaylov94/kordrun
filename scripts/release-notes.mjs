@@ -44,21 +44,21 @@ async function previousRelease(api, git, sha) {
 }
 
 async function changes(api, git, range) {
-  const pulls = new Map();
-  if (api) {
-    for (const pr of await api.list('/pulls?state=closed&base=main')) {
-      if (!pr.merged_at || !Number.isSafeInteger(pr.number) || pr.number <= 0) continue;
-      if (!pulls.has(pr.merge_commit_sha)) pulls.set(pr.merge_commit_sha, new Map());
-      pulls.get(pr.merge_commit_sha).set(pr.number, safeTitle(pr.title));
-    }
-  }
   const lines = [];
   const seen = new Set();
   const log = git('log', '--reverse', '--topo-order', api ? '--format=%H' : '--format=%H %s', range);
   for (const line of log.trimEnd().split('\n').filter(Boolean)) {
     const id = line.slice(0, 40);
-    const matches = pulls.get(id);
-    if (!matches) {
+    // REST 2026-03-10 removed merge_commit_sha. Ask which PR introduced
+    // this commit on the default branch, only within the release range.
+    const matches = new Map();
+    if (api) {
+      for (const pr of await api.list('/commits/' + id + '/pulls')) {
+        if (!pr.merged_at || pr.base?.ref !== 'main' || !Number.isSafeInteger(pr.number) || pr.number <= 0) continue;
+        matches.set(pr.number, safeTitle(pr.title));
+      }
+    }
+    if (!matches.size) {
       // In this squash-only project a local subject can hint at the PR.
       const hint = !api && /\(#([1-9][0-9]{0,9})\)$/.exec(line);
       lines.push('- ' + (hint ? prLink(hint[1]) + ' ' : '') + commitLink(id));
