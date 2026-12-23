@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../tools/cli/main.mjs';
 import { dataDirId } from '../tools/workflow/collector.mjs';
 import { freePort, readJson } from './kordrun-fixtures.mjs';
 import { A, B, input, install, selection, result } from './client-fixtures.mjs';
 
-for (const providers of ['codex', 'claude', 'both']) {
-  test('global client keeps ' + providers + ' through plan, apply, repeat and rollback', t => {
+for (const [providers, added] of [['codex', 'Claude'], ['claude', 'Codex'], ['both', 'collector']]) {
+  test('global client keeps ' + providers + ' through plan, apply, repeat and rollback', async t => {
     t.diagnostic('Packaged A ' + A.version + ' and B ' + B.version);
     const f = install(t);
     const chosen = selection(providers);
@@ -36,12 +37,64 @@ for (const providers of ['codex', 'claude', 'both']) {
     assert.deepEqual(f.snapshot(), updated, 'repeating B and inspecting it leave rollback history intact');
     f.client('rollback', ...(providers === 'both' ? ['--to', A.version] : []));
     f.active(A, providers);
-    assert.deepEqual(f.client('doctor').details.selection, chosen);
+    const restored = f.client('doctor').details;
+    assert.deepEqual(restored.selection, chosen);
+    assert.deepEqual(restored.rollback, [B.version]);
+
+    // Reuse the real rollback target while history still reflects the old selection.
+    await t.test('missing record after independently adding ' + added, async t => {
+      await independentAddition(t, f, added);
+    });
   });
 }
 
-test('both providers and a managed collector switch together using a simulated scheduler', async t => {
-  const f = install(t);
+async function independentAddition(t, f, added) {
+  const codex = added === 'Codex';
+  const collector = added === 'collector' ? await simulatedCollector(f) : null;
+  const file = codex ? join(f.env.CODEX_HOME, 'kordrun/state.json') : join(f.env.KORDRUN_HOME, 'installation.json');
+  // A collector shares installation.json with Claude. Restore the plugin-only
+  // record to lose just the collector entry while the Claude plugin stays valid.
+  const pluginOnly = collector && readFileSync(file);
+  if (collector) await collector.init();
+  else if (codex) f.cli('codex', 'setup');
+  else f.cli('init', '--no-collector');
+  f.active(A, 'both', !!collector);
+  const bytes = readFileSync(file);
+  if (collector) {
+    assert.equal(readJson(file).collector.install_dir, f.env.KORDRUN_COLLECTOR_HOME);
+    writeFileSync(file, pluginOnly);
+  } else unlinkSync(file);
+
+  const before = f.snapshot();
+  const refuse = collector?.refuse ?? f.refuse;
+  for (const [action, ...flags] of [
+    ['status'], ['doctor'], ['plan', ...input(B)], ['apply', ...input(B)], ['rollback', '--to', B.version],
+  ]) {
+    await t.test(action, async () => {
+      const failure = await refuse(action, ...flags);
+      const { reason, message } = failure.refusals[0];
+      assert.equal(reason, 'not-managed', message);
+      assert.match(message, new RegExp(added, 'i'));
+      assert.ok(message.includes(codex ? 'state.json' : 'installation.json'), message);
+      assert.match(message, /restore/i);
+      assert.deepEqual(f.snapshot(), before);
+      if (collector) assert.deepEqual(collector.started, [A.info.collector_version]);
+    });
+  }
+
+  writeFileSync(file, bytes);
+  const client = collector?.client ?? f.client;
+  const upgraded = await client('apply', ...input(B));
+  assert.deepEqual(upgraded.details.selection, selection('both', !!collector));
+  assert.deepEqual(upgraded.details.rollback, [A.version]);
+  f.active(B, 'both', !!collector);
+  if (collector) {
+    assert.deepEqual(collector.started, [A.info.collector_version, B.info.collector_version]);
+    assert.equal(collector.health().collector_version, B.info.collector_version);
+  }
+}
+
+async function simulatedCollector(f) {
   const port = await freePort();
   const dir = f.env.KORDRUN_COLLECTOR_HOME;
   const task = 'DayflowTest-client';
@@ -73,23 +126,35 @@ test('both providers and a managed collector switch together using a simulated s
       };
     },
   };
-  async function client(...args) {
+  async function run(ok, ...args) {
     let output;
-    const status = await main(['client', ...args, '--json'], {
+    const status = await main([...args, '--json'], {
       env: f.env, cwd: f.dir, platform: 'win32', pkgRoot: f.pkg,
       scheduler, waitMs: 250, stopWaitMs: 0, out: line => { output = line; },
       probe: async requested => { assert.equal(requested, port); return health; },
       exec: () => { throw new Error('No external collector command allowed'); },
     });
-    return result({ status, stdout: output });
+    return result({ status, stdout: output }, ok);
   }
-  await client('apply', '--providers', 'both', '--collector', '--task-name', task, '--port', String(port), ...input(A));
+  const flags = ['--task-name', task, '--port', String(port)];
+  return {
+    tasks, started, flags, health: () => health,
+    init: () => run(true, 'init', ...flags),
+    client: (...args) => run(true, 'client', ...args),
+    refuse: (...args) => run(false, 'client', ...args),
+  };
+}
+
+test('both providers and a managed collector switch together using a simulated scheduler', async t => {
+  const f = install(t);
+  const { client, started, tasks, flags, health } = await simulatedCollector(f);
+  await client('apply', '--providers', 'both', '--collector', ...flags, ...input(A));
   f.active(A, 'both', true);
   assert.deepEqual((await client('plan', ...input(B))).details.selection, selection('both', true));
   assert.deepEqual(started, [A.info.collector_version]);
   await client('apply', ...input(B));
   f.active(B, 'both', true);
-  assert.equal(health.collector_version, B.info.collector_version);
+  assert.equal(health().collector_version, B.info.collector_version);
   assert.deepEqual((await client('apply', ...input(B))).changed, []);
   assert.deepEqual((await client('doctor')).details.selection, selection('both', true));
   await client('rollback');

@@ -37,18 +37,22 @@ export function inspectProviders(ctx) {
 // A missing record alone does not establish that the live components went away.
 export function checkRemoved(ctx, history, current) {
   if (current.pending) return;
-  // Before adoption there is no recorded selection. Check every absent
-  // component at the same locations its independent installer would use.
-  const selection = history ? history.selection : { codex: true, claude: true, collector: true };
-  if (selection.codex && !current.codex && clientCodex(ctx)?.hasLiveSkills()) {
+  // Independent setup can add any component after the last client transaction.
+  if (!current.codex && clientCodex(ctx)?.hasLiveSkills()) {
     fail('not-managed', 'Live Codex skills remain without their installation record. Restore the Codex state.json before continuing.', 'state');
   }
-  if (selection.claude && !current.claude && current.locations.claude && stat(join(current.locations.claude, 'skills', 'kordrun'))) {
+  if (!current.claude && current.locations.claude && stat(join(current.locations.claude, 'skills', 'kordrun'))) {
     fail('not-managed', 'The Claude plugin remains without its installation record. Restore installation.json before continuing.', 'plugin');
   }
-  if (selection.collector && !current.collector) {
-    const location = history ? history.locations.collector : lifecycle.collectorInstallDir(ctx);
-    if (!history && location === null) return; // Isolated guard with no collector location configured.
+  if (current.collector) return;
+  // A previously managed collector may have used a different install directory.
+  const locations = new Set();
+  if (history && (history.locations.collector !== null || history.selection.collector)) {
+    locations.add(history.locations.collector); // A missing required location still fails validation below.
+  }
+  const resolved = lifecycle.collectorInstallDir(ctx);
+  if (resolved !== null) locations.add(resolved); // A guarded trial may have no collector location.
+  for (const location of locations) {
     if (!nativeAbsolute(process.platform, location)) fail('state-invalid', 'Restore the recorded collector location.');
     const dir = guardPath(ctx, location, 'collector install directory');
     if (stat(dir)?.isSymbolicLink() || stat(join(dir, 'install.json')) || stat(join(dir, SWITCH_MARKER)) ||
@@ -201,8 +205,9 @@ export async function applyProviders(ctx, deps, selection, from, to, recovering)
   publishCodex?.();
 }
 
-export async function verifyProviders(ctx, deps, selection, to) {
+export async function verifyProviders(ctx, deps, selection, to, history) {
   const view = inspectProviders(ctx);
+  checkRemoved(ctx, history, view);
   if (view.pending || !!view.codex !== selection.codex || !!view.claude !== selection.claude ||
       !!view.collector !== selection.collector) mismatch();
   await preflightProviders(ctx, deps, selection, to, to);

@@ -171,12 +171,14 @@ function providerCheck(active, current) {
   }
 }
 
-async function finish(ctx, deps, paths, journal, from, to, result, recovering) {
+async function finish(ctx, deps, paths, journal, from, to, result, recovering, history) {
   const { id, selection, next } = journal;
   if (!isDeepStrictEqual(reference(from), journal.from) || !isDeepStrictEqual(reference(to), next.current)) invalid();
   compatible(ctx, from.manifest);
   compatible(ctx, to.manifest);
-  if (!isDeepStrictEqual(journal.locations, inspectProviders(ctx).locations)) invalid();
+  const current = inspectProviders(ctx);
+  if (!isDeepStrictEqual(journal.locations, current.locations)) invalid();
+  if (recovering) checkRemoved(ctx, history, current);
   const marker = readRecord(paths.marker, 'client-prefix-v1');
   if (marker && (marker.id !== id || marker.home !== paths.home)) invalid();
   if (!marker) publish(paths.marker, { kind: 'client-prefix-v1', id, home: paths.home });
@@ -195,7 +197,7 @@ async function finish(ctx, deps, paths, journal, from, to, result, recovering) {
   switchPackage(paths.root, id, from, to, deps);
   step('verification');
   verifyCommand(paths.root, to.manifest, ctx.env);
-  await verifyProviders(ctx, deps, selection, to);
+  await verifyProviders(ctx, deps, selection, to, history);
   const observed = inspectProviders(ctx);
   providerCheck(to.manifest, observed);
   for (const key of ['codex', 'claude', 'collector']) if (!!observed[key] !== selection[key]) invalid();
@@ -230,7 +232,7 @@ async function finish(ctx, deps, paths, journal, from, to, result, recovering) {
   return result;
 }
 
-function recover(ctx, deps, paths, journal, result) {
+function recover(ctx, deps, paths, journal, result, history) {
   if (!/^[a-f0-9-]{36}$/.test(journal.id) || !['apply', 'rollback'].includes(journal.action) ||
       !Array.isArray(journal.retire) || journal.retire.length > 3 ||
       !['codex', 'claude', 'collector'].every(k => typeof journal.selection?.[k] === 'boolean')) invalid();
@@ -243,7 +245,7 @@ function recover(ctx, deps, paths, journal, result) {
     withArchive(retained(paths, journal.next.current), to => withProviderLocks(saved, journal.selection, async () => {
       result.active = identity(from.manifest);
       describe(result, inspectProviders(saved), journal.selection, to.manifest);
-      return finish(saved, deps, paths, journal, from, to, result, true);
+      return finish(saved, deps, paths, journal, from, to, result, true, history);
     })));
 }
 
@@ -281,7 +283,7 @@ async function start(ctx, deps, paths, history, selection, from, to, result) {
   stagePackage(paths.root, id, from, to);
   publish(paths.pending, journal);
   result.details.recovery = journal.phase;
-  return finish(ctx, deps, paths, journal, from, to, result, false);
+  return finish(ctx, deps, paths, journal, from, to, result, false, history);
 }
 
 function targetInput(ctx, paths, history, state) {
@@ -313,7 +315,7 @@ async function operate(ctx, deps, paths, action, result) {
     d.selection = journal.selection;
     d.transition = { from: identity(journal.from), to: identity(journal.next.current) };
     if (action !== 'recover') fail('pending-recovery', 'Run client recover with the original prefix and environment.');
-    return recover(ctx, deps, paths, journal, result);
+    return recover(ctx, deps, paths, journal, result, history);
   }
   if (stat(paths.marker)) fail('pending-recovery', 'Another client home has unfinished work in this prefix. Recover it first.');
   const active = verifyPackage(paths.root).manifest;
@@ -349,7 +351,7 @@ async function operate(ctx, deps, paths, action, result) {
   if (current.legacy) result.warnings.push({ reason: 'codex-origin-unknown', message: 'Codex installation provenance was not recorded.' });
   if (['doctor', 'status', 'recover'].includes(action)) {
     const installed = { manifest: active, pkgRoot: paths.root, tarball: null };
-    await verifyProviders(ctx, deps, existing, installed);
+    await verifyProviders(ctx, deps, existing, installed, history);
     d.compatibility = 'verified locally';
     result.outcome = 'checked';
     return result;
@@ -378,7 +380,7 @@ async function operate(ctx, deps, paths, action, result) {
         await preflightProviders(ctx, deps, selection, from, to);
         if (!d.changes.length && history && isDeepStrictEqual(history.selection, selection) && previous && !current.legacy && available(paths, history.current)) {
           verifyCommand(paths.root, active, ctx.env);
-          await verifyProviders(ctx, deps, selection, to);
+          await verifyProviders(ctx, deps, selection, to, history);
           result.outcome = 'unchanged';
           return result;
         }
