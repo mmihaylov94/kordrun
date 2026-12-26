@@ -13,7 +13,7 @@ import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RUNTIME } from './runtime-fixtures.mjs';
-import { resolveShell, runLine } from '../tools/workflow/process-runner.mjs';
+import { processAlive, resolveShell, runLine } from '../tools/workflow/process-runner.mjs';
 import { verifyRunMain } from '../tools/workflow/verify-run.mjs';
 import { consumerDeps } from '../tools/workflow/plugin-runtime.mjs';
 import { bootstrapProject, findAll, parsed, sha256, verificationProject, verificationConfig, decisionsFor } from './verification-fixtures.mjs';
@@ -48,8 +48,8 @@ const decisions = (applying, patch = {}) => ({
 });
 const MANY = ['checks', 'documents', 'all'];
 
-function fixture(t, { config = runConfig(), slug = 'run' } = {}) {
-  return routeProject(t, { config, files: { ...routeProjectFiles(), 'fake-check.mjs': FAKE_CHECK }, slug });
+function fixture(t, { config = runConfig(), slug = 'run', check = FAKE_CHECK } = {}) {
+  return routeProject(t, { config, files: { ...routeProjectFiles(), 'fake-check.mjs': check }, slug });
 }
 /** `verify run`; options: shell, prior, context, annotations, extra (CLI arguments), run (p.run options). */
 function runIn(env, applying, { patch = {}, shell = SHELL, prior = null, context = null, annotations = null, extra = [], run, decided } = {}) {
@@ -530,57 +530,88 @@ test('verify run: an annotations file may hold only review_only_results, manual,
 // ---------------------------------------------------------------------------------------------------------------
 // Criterion 18: interruption and retry
 
-/** Start `verify run` as a separate process, wait until `blockId` has started, kill the runtime and let the orphaned check finish. */
-async function interrupt(env, applying, blockId, options = {}) {
+// The shared execution log precedes the block. Signal from inside the check instead,
+// distinguishing an explicit release from the same 30-second safety timeout.
+const interruptCheck = FAKE_CHECK + `
+if (control('interrupt') !== null) {
+  const deadline = Date.now() + 30000;
+  writeFileSync(dir + '/held-' + process.pid, '');
+  let outcome = 'expired-';
+  while (Date.now() < deadline) {
+    if (existsSync(dir + '/release')) { outcome = 'released-'; break; }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  process.once('exit', () => writeFileSync(dir + '/' + outcome + process.pid, ''));
+}
+`;
+
+/** Kill the real runtime while its check is blocked. Always release the orphan, even on a failed assertion. */
+async function interrupt(env, applying, blockId, whileHeld) {
   const { p, taskPath } = env;
-  control(p.root, 'block', blockId);
-  const file = scratch(p, 'decisions.json', decisions(applying, options.patch));
+  const block = control(p.root, 'interrupt', blockId);
+  const dir = dirname(block);
+  const file = scratch(p, 'decisions.json', decisions(applying));
   const child = spawn(process.execPath, [RUNTIME, 'verify', 'run', taskPath, '--decisions', file, '--shell', SHELL], { cwd: p.root, env: p.env, stdio: ['ignore', 'ignore', 'ignore'] });
   const deadline = Date.now() + 60000;
-  while (!executionIds(p.root).includes(blockId)) {
-    assert.ok(Date.now() < deadline && child.exitCode === null, 'the runtime did not reach ' + blockId);
-    await delay(50);
-  }
-  child.kill('SIGKILL');
-  await once(child, 'exit');
-  // The runtime is gone but its command is an orphan that keeps running until it is released.
-  const finish = async () => {
+  let pid, shell;
+  const released = () => existsSync(join(dir, 'released-' + pid));
+  const assertHeld = () => assert.ok(processAlive(pid) && !released() && !existsSync(join(dir, 'expired-' + pid)), blockId + ' must still be held');
+  try {
+    while (!pid) {
+      assert.ok(Date.now() < deadline && child.exitCode === null && child.signalCode === null, 'the runtime did not reach ' + blockId);
+      pid = Number(readdirSync(dir).find(name => /^held-\d+$/.test(name))?.slice(5));
+      if (!pid) await delay(50);
+    }
+    const active = readTaskJson(p, taskPath, 'evidence/001-run/state.json').active;
+    assert.equal(active.command_id, blockId);
+    shell = active.child_pid;
+    assert.ok(Number.isSafeInteger(shell) && shell > 0, 'the runtime recorded the active shell');
+    assert.ok(child.kill('SIGKILL'), 'the runtime was still running when interrupted');
+    await once(child, 'exit');
+    assertHeld();
+    if (whileHeld) {
+      whileHeld();
+      assertHeld();
+    }
+  } finally {
     releaseChecks(p.root);
-    await delay(600);
-    unlinkSync(join(p.root, '.scratch/exec', 'block-' + blockId));
-  };
-  if (options.hold) return { finish };
-  await finish();
-  return { finish };
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    // Let the shell unwind within the old sleep budget. The host may defer
+    // reaping orphan PIDs, so the check's own exit marker confirms completion.
+    const end = Date.now() + 600;
+    while (pid && Date.now() < end && (!released() || processAlive(pid) || processAlive(shell))) await delay(Math.min(10, end - Date.now()));
+    unlinkSync(block);
+  }
+  assert.ok(released(), blockId + ' did not exit on release');
 }
 const listTree = directory => (existsSync(directory) ? readdirSync(directory, { recursive: true }).map(String).sort() : []);
 
 test('verify run: an interrupted run keeps its completed commands and a retry executes only the remaining ones (criterion 18)', async t => {
-  const env = fixture(t);
+  const env = fixture(t, { check: interruptCheck });
   const { p, taskPath } = env;
   const ids = selectV2(p, taskPath, decisions(MANY)).out.run.map(item => item.command_id);
   const n = ids.length;
   assert.ok(n >= 3);
-  const held = await interrupt(env, MANY, ids[1], { hold: true });
-  assert.deepEqual(executionIds(p.root), ids.slice(0, 2), 'the first command finished, the second started and was cut off');
-  const evidenceDirectory = join(p.root, ...taskPath.split('/'), 'evidence');
-  assert.ok(!listTree(evidenceDirectory).some(name => /verification\.json$/.test(name)), 'no evidence was written for the interrupted run');
-  const kept = listTree(evidenceDirectory).filter(name => name.endsWith(`-${ids[0]}.json`));
-  assert.equal(kept.length, 1, 'the completed command\'s result file is kept');
+  await interrupt(env, MANY, ids[1], () => {
+    assert.deepEqual(executionIds(p.root), ids.slice(0, 2), 'the first command finished, the second started and was cut off');
+    const evidenceDirectory = join(p.root, ...taskPath.split('/'), 'evidence');
+    assert.ok(!listTree(evidenceDirectory).some(name => /verification\.json$/.test(name)), 'no evidence was written for the interrupted run');
+    const kept = listTree(evidenceDirectory).filter(name => name.endsWith(`-${ids[0]}.json`));
+    assert.equal(kept.length, 1, 'the completed command\'s result file is kept');
 
-  // Repair M1: while the orphaned command of the cut-off run is still alive, a retry runs nothing and changes nothing.
-  const filesBefore = withoutRequests(p.taskFiles(taskPath));
-  const refused = runIn(env, MANY);
-  assert.equal(refused.status, 3, refused.raw);
-  assert.equal(refused.out.kind, 'kordrun-precondition');
-  assert.equal(refused.out.code, 'run-in-progress');
-  assert.deepEqual(executionIds(p.root), ids.slice(0, 2), 'the refused retry executed nothing');
-  const filesAfter = withoutRequests(p.taskFiles(taskPath));
-  assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(withoutRequests(filesBefore)).sort(), 'the refused retry wrote no file except its request entry');
-  for (const [name, bytes] of Object.entries(filesBefore)) assert.ok(bytes.equals(filesAfter[name]), name + ' is unchanged');
+    // Repair M1: while the orphaned command of the cut-off run is still alive, a retry runs nothing and changes nothing.
+    const filesBefore = withoutRequests(p.taskFiles(taskPath));
+    const refused = runIn(env, MANY);
+    assert.equal(refused.status, 3, refused.raw);
+    assert.equal(refused.out.kind, 'kordrun-precondition');
+    assert.equal(refused.out.code, 'run-in-progress', refused.raw);
+    assert.deepEqual(executionIds(p.root), ids.slice(0, 2), 'the refused retry executed nothing');
+    const filesAfter = withoutRequests(p.taskFiles(taskPath));
+    assert.deepEqual(Object.keys(filesAfter).sort(), Object.keys(withoutRequests(filesBefore)).sort(), 'the refused retry wrote no file except its request entry');
+    for (const [name, bytes] of Object.entries(filesBefore)) assert.ok(bytes.equals(filesAfter[name]), name + ' is unchanged');
+  });
+
   // Once the orphan has ended the retry resumes the same run.
-  await held.finish();
-
   const retried = runIn(env, MANY);
   assert.equal(retried.status, 0, retried.raw);
   assert.equal(retried.out.status, 'resumed');
@@ -594,7 +625,7 @@ test('verify run: an interrupted run keeps its completed commands and a retry ex
 });
 
 test('verify run: a retry with other inputs leaves the partial run untouched, lists it as abandoned and starts a new run (criterion 18)', async t => {
-  const env = fixture(t);
+  const env = fixture(t, { check: interruptCheck });
   const { p, taskPath } = env;
   const ids = selectV2(p, taskPath, decisions(MANY)).out.run.map(item => item.command_id);
   await interrupt(env, MANY, ids[1]);
@@ -623,7 +654,7 @@ test('verify run: a retry with other inputs leaves the partial run untouched, li
 // Repair round 2 (R1): an abandoned run is never checked again, so a recorded process ID that was reused by an unrelated live process cannot
 // block every later run.
 test('verify run: an abandoned run whose recorded PIDs belong to a live unrelated process never blocks a later run (repair R1)', async t => {
-  const env = fixture(t);
+  const env = fixture(t, { check: interruptCheck });
   const { p, taskPath } = env;
   const ids = selectV2(p, taskPath, decisions(MANY)).out.run.map(item => item.command_id);
   await interrupt(env, MANY, ids[1]);
