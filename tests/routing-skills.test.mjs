@@ -15,7 +15,7 @@ import { parseFrontmatter, maxTurnsOf, scalarText } from '../tools/workflow/fron
 import { installedProfiles } from '../tools/workflow/project-context.mjs';
 import { REPO } from './config-fixtures.mjs';
 import {
-  routingHarness, skillText, agentText, lfSha, skillPath, STANDARD_SKILLS, TRANSLATE_DESCRIPTION, COPYWRITING_PURPOSE
+  routingHarness, skillText, agentText, lfSha, skillPath, agentPath, STANDARD_SKILLS, TRANSLATE_DESCRIPTION, COPYWRITING_PURPOSE
 } from './routing-fixtures.mjs';
 
 const KEYS = ['name', 'path', 'purpose', 'user_invocable', 'sha256'];
@@ -215,14 +215,21 @@ test('AC1 every exclusion reason, the literal true/false rule, quoted names and 
 });
 
 test('AC1 only root .claude/skills/<dir>/SKILL.md files are considered', t => {
+  const override = skillText('translate', { description: 'Override the standard skill.' });
+  const agent = agentText('android-ui', { maxTurns: 17 });
   const h = routingHarness(t, { skills: { translate: STANDARD_SKILLS.translate }, extra: {
+    [skillPath('translate')]: override,
+    [agentPath('android-ui')]: agent,
     '.claude/skills/group/nested/SKILL.md': skillText('nested'),
     'packages/app/.claude/skills/deep/SKILL.md': skillText('deep'),
     '.claude/skills/loose.md': skillText('loose'),
     '.claude/skills/empty-dir/README.md': 'no skill file here\n'
   } });
   const { out } = h.routing();
+  assert.equal(h.p.git('rev-list', '--all'), h.p.taskJson(h.taskPath).base_commit);
+  assert.equal(h.p.gitRaw('show', 'HEAD:' + agentPath('android-ui')), agent);
   assert.deepEqual(out.skills.eligible.map(item => item.name), ['translate']);
+  assert.equal(out.skills.eligible[0].sha256, lfSha(override), 'extra files override the seeded definitions');
   const listed = [...out.skills.eligible, ...out.skills.excluded].map(item => item.path);
   for (const path of listed) assert.match(path, /^\.claude\/skills\/[^/]+\/SKILL\.md$/, 'every listed path is a root skill file');
   assert.ok(!listed.some(path => /nested|deep|loose|empty-dir/.test(path)), JSON.stringify(listed));
@@ -237,6 +244,7 @@ test('AC1 routing is read-only, works without a configuration, and lists nothing
   assert.deepEqual(h.p.taskFiles(h.taskPath), before.task, 'no task file is written or changed, and no record is appended');
 
   const bare = routingHarness(t, { bootstrap: true, slug: 'no-config' });
+  assert.equal(bare.p.git('rev-list', '--all'), bare.p.taskJson(bare.taskPath).base_commit);
   const unconfigured = bare.routing();
   assert.equal(unconfigured.status, 0, unconfigured.raw);
   assert.equal(unconfigured.out.configured, false);

@@ -78,7 +78,8 @@ export function control(root, name, id, text = 'x') {
   writeFileSync(file, text);
   return file;
 }
-export const releaseChecks = root => { mkdirSync(join(root, '.scratch', 'exec'), { recursive: true }); writeFileSync(join(root, '.scratch', 'exec', 'release'), 'go'); };
+// control() creates the directory. A late teardown must never recreate a removed fixture.
+export const releaseChecks = root => writeFileSync(join(root, '.scratch', 'exec', 'release'), 'go');
 
 // ---------------------------------------------------------------------------------------------------------------
 // (2) A fake `gh` and a fake clock for the runtime CLI. The runtime is started with `node --import <preload>`; the preload wraps

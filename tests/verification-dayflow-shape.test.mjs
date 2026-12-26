@@ -5,11 +5,9 @@
 // device, the network or a real service; the table's "time saving" column is deliberately not asserted (it is not established).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { unlinkSync } from 'node:fs';
-import { join } from 'node:path';
 import { mergeConfig, defaultConfig } from './runtime-fixtures.mjs';
 import {
-  routeProject, selectV2, checkV2, recordEvidence, routeById, actionsOf, countActions, routeOf, copyEvidence, diagnosticCodes, putFile, review,
+  routeProject, selectV2, checkV2, recordEvidence, routeById, actionsOf, countActions, routeOf, copyEvidence, diagnosticCodes, fixtureEdits, review,
   taskFlowsF001, taskFlowsF002, plannerShortcutsF002
 } from './verification-v2-fixtures.mjs';
 
@@ -66,15 +64,7 @@ const COUNTS = { run: 2, covered: 2, reused: 0 };
 
 test('AC17 Dayflow-shaped comparison: route counts for the recorded task shapes, and the device fixtures', async t => {
   const { p, taskPath } = routeProject(t, { config: dayflowShaped(), files: FILES, slug: 'dayflow-shape' });
-  const touched = new Set();
-  const edit = (rel, content) => { touched.add(rel); putFile(p, rel, content); };
-  const restore = () => {
-    for (const rel of touched) {
-      if (p.gitTry('ls-files', '--error-unmatch', rel).status === 0) p.git('checkout', '--', rel);
-      else { try { unlinkSync(join(p.root, rel)); } catch { /* already gone */ } }
-    }
-    touched.clear();
-  };
+  const { edit, restore } = fixtureEdits(p);
   const select = (applying, options = {}) => {
     const { patch, ...rest } = options;
     const r = selectV2(p, taskPath, decisions(applying, patch), { tools: TOOLS, ...rest });

@@ -25,13 +25,14 @@
 // of the same main tests on hosted shard 1 of PR #25, pending a hosted measurement. Tests inside one file run sequentially, so a shard's wall time is at least its
 // longest file; node --test runs about three files at a time on a 4-vCPU runner, so it is also about sum / 3.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RESULT_KIND = 'kordrun-test-shard-result';
+const TEST_FILE = /^(?:tests|tools\/workflow)\/[A-Za-z0-9._-]+\.test\.mjs$/;
 
 // Real-PostgreSQL files: they need `npm ci --prefix service` and PostgreSQL binaries, which the Windows workflow installs
 // and locates on shards 2-4 only. `check` fails when one of them is assigned to shard 1.
@@ -104,7 +105,7 @@ export function packageTestFiles(root = ROOT) {
   const tokens = script.trim().split(/\s+/);
   if (tokens[0] !== 'node' || tokens[1] !== '--test' || tokens.length < 3) throw fail('package.json\'s test script must be exactly "node --test <test files>".');
   const files = tokens.slice(2);
-  const bad = files.filter(file => !/^(?:tests|tools\/workflow)\/[A-Za-z0-9._-]+\.test\.mjs$/.test(file));
+  const bad = files.filter(file => !TEST_FILE.test(file));
   if (bad.length) throw fail('package.json\'s test script names something other than a test file: ' + bad.join(', '));
   return files;
 }
@@ -132,13 +133,34 @@ export function assignmentProblems(root = ROOT, listed = packageTestFiles(root))
   return problems;
 }
 
+// The two groups share a plan, so a stopped run still names files that never started.
+// Diagnostics are optional. Never retry a group or change its result to recover them.
+function progressOptions(root, files) {
+  try {
+    const preload = new URL('./test-progress.mjs', import.meta.url);
+    if (!lstatSync(preload).isFile() || !files.every(file => TEST_FILE.test(file))) return [];
+    const dist = join(root, 'dist');
+    mkdirSync(dist, { recursive: true });
+    if (!lstatSync(dist).isDirectory()) return []; // Reject links and junctions.
+    const dir = mkdtempSync(join(dist, 'check-'));
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ files }) + '\n', { flag: 'wx' });
+    preload.searchParams.set('dir', basename(dir));
+    console.error('Test progress: dist/' + basename(dir));
+    return ['--import', preload.href];
+  } catch {
+    console.error('Test progress unavailable. Continuing without timing records.');
+    return [];
+  }
+}
+
 /** Run one validated package list. A marker changes ordering only, never membership. */
-export function runOrdered(files, root = ROOT, env = process.env) {
+export function runOrdered(files, root = ROOT, env = process.env, platform = process.platform) {
   if (!files.length || new Set(files).size !== files.length) throw fail('Expected a nonempty list of distinct test files.');
   // Node can report success without starting any files when invoked from another test worker.
   if (env.NODE_TEST_CONTEXT !== undefined) throw fail('Cannot run the full check inside a Node test worker.');
+  const options = ['--test'];
   const run = group => {
-    const child = spawnSync(process.execPath, ['--test', ...group], { cwd: root, env, stdio: 'inherit' });
+    const child = spawnSync(process.execPath, [...options, ...group], { cwd: root, env, stdio: 'inherit' });
     if (child.error) console.error(child.error.message);
     if (child.signal) console.error('Test runner terminated by ' + child.signal);
     return child.error || child.signal ? 1 : (child.status ?? 1);
@@ -152,6 +174,11 @@ export function runOrdered(files, root = ROOT, env = process.env) {
   for (const file of files) {
     const marked = /^\/\/ @structural(?:\r?\n|$)/.test(readFileSync(join(root, file), 'utf8'));
     (marked ? structural : remaining).push(file);
+  }
+  if (platform === 'win32') {
+    // Each concurrent file can itself spawn Git, Node and shell processes.
+    const concurrency = Math.max(1, Math.min(3, availableParallelism() - 1));
+    options.push('--test-concurrency=' + concurrency, ...progressOptions(root, files));
   }
   if (structural.length) {
     console.log('Structural tests: ' + structural.join(', '));

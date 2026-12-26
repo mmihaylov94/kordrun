@@ -596,7 +596,16 @@ test('compatibility: a resumed run whose completed entry has no diagnostics (an 
   const file = scratch(p, 'decisions.json', decisionsV2(['checks', 'documents']));
   const args = ['verify', 'run', env.taskPath, '--decisions', file, '--shell', SHELL];
   const owner = startRunner(env, args);
-  t.after(async () => { releaseChecks(p.root); try { owner.child.kill('SIGKILL'); } catch { /* gone */ } await Promise.race([owner.done, delay(8000, undefined, { ref: false })]); });
+  t.after(async () => {
+    try { releaseChecks(p.root); }
+    catch (error) {
+      // The project's cleanup hook may already have removed the control directory.
+      if (error.code !== 'ENOENT') throw error;
+    } finally {
+      try { owner.child.kill('SIGKILL'); } catch { /* gone */ }
+      await Promise.race([owner.done, delay(8000, undefined, { ref: false })]);
+    }
+  });
   assert.ok(await waitFor(() => logLines() >= 2), 'the blocking second command started');
   owner.child.kill('SIGKILL');
   await owner.done;

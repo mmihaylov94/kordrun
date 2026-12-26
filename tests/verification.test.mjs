@@ -24,6 +24,7 @@ import {
   GUIDE, verificationConfig, verificationProject, bootstrapProject, standardDecisions, decisionsFor, select, context, check, selectBuildCheck, buildEvidence,
   saveEvidence, saveManifest, writeTaskFile, readTaskFile, forgeOtherPlatformResolution, configurationReference, argvSha, absoluteForms, parsed, writeScratch, idOf, checkMany, contextCli, selectCli, checkCli
 } from './verification-fixtures.mjs';
+import { fixtureEdits, routeProject } from './verification-v2-fixtures.mjs';
 import { LINUX, WORKFLOW_FILE, DERIVED_WORKFLOW_YAML, writeGhCase, utf16le, utf16be, utf8bom } from './ci-fixtures.mjs';
 
 const HOST = process.platform === 'win32' ? 'windows' : 'linux';
@@ -66,6 +67,57 @@ function installedArtifact(p) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+
+test('verification fixtures seed one clean commit with overrides and a tracked custom remote branch', t => {
+  const config = verificationConfig({ repository: { remote: 'mirror', default_branch: 'stable' } });
+  const files = { 'README.md': 'custom readme\n', [GUIDE]: 'custom guide\n', 'nested/extra.txt': 'extra\n' };
+  const { p, taskPath } = verificationProject(t, { config, remoteName: 'mirror', defaultBranch: 'stable', files, start: false });
+  assert.equal(taskPath, null);
+  assert.equal(p.git('status', '--porcelain=v1', '--branch', '-uall'), '## stable...mirror/stable');
+  assert.equal(p.git('symbolic-ref', 'refs/remotes/mirror/HEAD'), 'refs/remotes/mirror/stable');
+  assert.equal(p.git('rev-list', '--all'), p.git('--git-dir=' + p.remote, 'rev-parse', 'HEAD'));
+  const expected = {
+    '.gitignore': '/.scratch/\n', 'kordrun.config.json': json(config), 'tools/placeholder.txt': 'tools\n',
+    'app/placeholder.txt': 'app\n', 'src/code.txt': 'code\n', ...files
+  };
+  assert.deepEqual(p.git('ls-tree', '-r', '--name-only', 'HEAD').split('\n'), Object.keys(expected).sort());
+  for (const [path, content] of Object.entries(expected)) assert.equal(p.read(path), content, path);
+});
+
+test('route fixtures start on the seeded commit and restore the original bytes for each row', t => {
+  const bytes = Buffer.from([0xff, 0, 13, 10]);
+  const files = { [GUIDE]: '', 'docs/PROCEDURE.md': 'procedure\n', 'assets/sample.bin': bytes };
+  const { p, taskPath } = routeProject(t, { files });
+  assert.equal(p.git('rev-list', '--all'), p.taskJson(taskPath).base_commit);
+  assert.equal(p.read('README.md'), '# Runtime fixture\n');
+  assert.equal(p.read('src/code.txt'), null, 'route files replace the default set');
+  const index = () => readFileSync(join(p.root, '.git/index'));
+  const before = index();
+  const { edit, remove, restore, touched } = fixtureEdits(p);
+  const other = fixtureEdits(p);
+  other.edit('README.md', 'independent edit');
+  edit('assets/sample.bin', 'first');
+  edit('assets/sample.bin', 'second');
+  remove(GUIDE);
+  edit('new/file.txt', 'temporary');
+  assert.equal(p.read('assets/sample.bin'), 'second');
+  assert.equal(p.read(GUIDE), null);
+  assert.equal(p.read('new/file.txt'), 'temporary');
+  assert.deepEqual(index(), before);
+  restore();
+  assert.deepEqual(readFileSync(join(p.root, 'assets/sample.bin')), bytes);
+  assert.equal(p.read(GUIDE), '');
+  assert.equal(p.read('new/file.txt'), null);
+  assert.deepEqual(touched(), []);
+  assert.equal(p.read('README.md'), 'independent edit');
+  other.restore();
+  assert.equal(p.read('README.md'), '# Runtime fixture\n');
+  p.write(GUIDE, 'next baseline');
+  edit(GUIDE, 'another change');
+  restore();
+  assert.equal(p.read(GUIDE), 'next baseline');
+  assert.deepEqual(index(), before);
+});
 
 test('AT-07/AC1-AC8 configured verification flow: context, selection, rendering, evidence checks, reuse, isolation and the installed artifact', async t => {
   const config = verificationConfig({ ci: { required_checks: [LINUX] } });

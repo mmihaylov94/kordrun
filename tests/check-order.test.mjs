@@ -65,23 +65,68 @@ function fixture(t) {
     return existsSync(path) ? readFileSync(path).length : 0;
   });
   // Do not leak the outer harness's NODE_TEST_CONTEXT, reporter settings or machine environment.
-  function check(status, runs, options = '') {
+  function check(status, runs, { options = '', platform = 'win32', cpus = 8 } = {}) {
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-      import { aggregateProblems, main, runOrdered, SHARDS } from ${JSON.stringify(script)};
+      import { runOrdered } from ${JSON.stringify(script)};
+      import processes from 'node:child_process';
+      import os from 'node:os';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { writeFileSync } from 'node:fs';
+      // Observe the actual runner arguments without substituting a fake test result.
+      const spawn = processes.spawnSync, calls = [];
+      processes.spawnSync = (exe, args, opts) => { calls.push(args); return spawn(exe, args, opts); };
+      os.availableParallelism = () => ${cpus};
+      syncBuiltinESMExports();
       process.exitCode = runOrdered(${JSON.stringify(files)}, process.cwd(), {
         ...process.env, npm_execpath: 'fixture-npm', NODE_OPTIONS: ${JSON.stringify(options)}
-      });
+      }, ${JSON.stringify(platform)});
+      writeFileSync('calls.json', JSON.stringify(calls));
     `], { cwd: root, env: { SystemRoot: process.env.SystemRoot }, timeout: 60000 });
     assert.ifError(child.error);
     const output = child.stdout + '\n' + child.stderr;
     assert.equal(child.status, status, output);
     assert.deepEqual(counts(), runs, output);
+    const calls = JSON.parse(readFileSync(join(root, 'calls.json')));
+    assert.ok(calls.length);
+    if (platform === 'win32' && !options) {
+      const expected = { 1: 1, 3: 2, 8: 3 }[cpus];
+      for (const args of calls) assert.deepEqual(args.filter(arg => arg.startsWith('--test-concurrency')), ['--test-concurrency=' + expected]);
+    } else {
+      for (const args of calls) assert.deepEqual(args.filter(arg => arg.startsWith('--')), ['--test']);
+      assert.equal(existsSync(join(root, 'dist')), false);
+    }
     const digest = createOutputDiagnostics({ root });
     digest.push('stdout', child.stdout);
     digest.push('stderr', child.stderr);
     return { output, ...digest.finish() };
   }
-  return { write, check };
+  // Indices follow the package list (other, guard), even when the guard runs first.
+  function progress(result, codes) {
+    const dir = /Test progress: (dist\/check-\w+)/.exec(result.output)?.[1];
+    assert.ok(dir, result.output);
+    const read = name => JSON.parse(readFileSync(join(root, dir, name)));
+    assert.deepEqual(read('plan.json').files, files);
+    files.forEach((file, i) => {
+      for (const event of ['start', 'exit']) {
+        const name = i + '.' + event + '.json';
+        if (codes[i] === null) {
+          assert.equal(existsSync(join(root, dir, name)), false, name);
+          continue;
+        }
+        const record = read(name);
+        assert.equal(record.file, file);
+        assert.ok(Number.isFinite(Date.parse(record.timestamp)));
+        if (event === 'start') {
+          assert.ok(!('code' in record) && !('duration_ms' in record));
+        } else {
+          assert.equal(record.code, codes[i]);
+          assert.ok(Number.isFinite(record.duration_ms) && record.duration_ms >= 0);
+        }
+      }
+    });
+    return dir;
+  }
+  return { root, write, check, progress };
 }
 
 test('clean check, same-workspace follow-up and review repair run both groups once each', t => {
@@ -89,7 +134,7 @@ test('clean check, same-workspace follow-up and review repair run both groups on
   write('guard', marked);
   const order = "assert.equal(readFileSync('guard.runs').length, readFileSync('other.runs').length);";
   write('other', ordinary, order);
-  const clean = check(0, [1, 1]);
+  const clean = check(0, [1, 1], { platform: 'linux' });
   assert.equal(clean.summaries, 2);
   assert.deepEqual(clean.counts, { tests: 2, passed: 2, failed: 0, cancelled: 0, skipped: 0, todo: 0 });
 
@@ -106,10 +151,11 @@ test('clean check, same-workspace follow-up and review repair run both groups on
 });
 
 test('a structural failure names deferred files, and repairing it exposes an independent failure', t => {
-  const { write, check } = fixture(t);
+  const { write, check, progress } = fixture(t);
   write('guard', marked, "assert.fail('broken guard');");
   write('other', ordinary, "assert.fail('later failure');");
-  const early = check(1, [1, 0]);
+  const early = check(1, [1, 0], { cpus: 1 });
+  progress(early, [null, 1]);
   assert.match(early.output, /broken guard/);
   assert.match(early.output, /Structural tests failed\. Not run \(1 files?\): tests\/other\.test\.mjs/);
   assert.doesNotMatch(early.output, /later failure/);
@@ -124,12 +170,26 @@ test('a structural failure names deferred files, and repairing it exposes an ind
 });
 
 test('after an interrupted second group the next check starts again at the structural group', t => {
-  const { write, check } = fixture(t);
+  const { write, check, progress } = fixture(t);
   write('guard', marked);
   write('other', ordinary, 'process.exit(83);');
-  check(1, [1, 1]);
+  const interrupted = check(1, [1, 1], { cpus: 3 });
+  const first = progress(interrupted, [83, 0]);
   write('other', ordinary);
-  assert.equal(check(0, [2, 2]).counts.passed, 2);
+  const next = check(0, [2, 2]);
+  assert.equal(next.counts.passed, 2);
+  assert.notEqual(progress(next, [0, 0]), first);
+  progress(interrupted, [83, 0]);
+});
+
+test('Windows runs both groups once when progress storage is unavailable', t => {
+  const { root, write, check } = fixture(t);
+  put(root, 'dist', 'occupied');
+  write('guard', marked);
+  write('other', ordinary);
+  const result = check(0, [1, 1]);
+  assert.equal(result.summaries, 2);
+  assert.equal(readFileSync(join(root, 'dist'), 'utf8'), 'occupied');
 });
 
 for (const [label, header, options] of [
@@ -140,7 +200,7 @@ for (const [label, header, options] of [
     const { write, check } = fixture(t);
     write('guard', header, "assert.fail('guard failure');");
     write('other', ordinary, "assert.fail('ordinary failure');");
-    const result = check(1, [1, 1], options);
+    const result = check(1, [1, 1], { options });
     assert.equal(result.summaries, 1);
     assert.equal(result.counts.failed, 2);
     assert.match(result.output, /guard failure/);

@@ -6,7 +6,7 @@
 // fixed clock. Nothing here executes a configured command, reads a real checkout other than this repository's own sources, uses the
 // network, a real service or the wall clock for decisions: every time is derived from BASE_MS.
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { defaultConfig, mergeConfig, createProject } from './runtime-fixtures.mjs';
 import { writeScratch, parsed, saveManifest, writeTaskFile, readTaskFile, idOf, GUIDE, sha256, FIXTURE_FILES } from './verification-fixtures.mjs';
@@ -105,10 +105,7 @@ export const routeProjectFiles = () => {
 
 /** A configured, pushed project and one started task. */
 export function routeProject(t, { config = routeConfig(), files = routeProjectFiles(), slug = 'route-demo', remoteName = 'upstream', defaultBranch = 'trunk' } = {}) {
-  const p = createProject(t, { config, remoteName, defaultBranch });
-  for (const [rel, content] of Object.entries(files)) p.write(rel, content);
-  p.commitAll('Fixture files');
-  p.git('push', '-q', remoteName, p.defaultBranch);
+  const p = createProject(t, { config, remoteName, defaultBranch, initialFiles: files });
   const started = p.start(slug);
   return { p, taskPath: started.taskPath, id: idOf(started.taskPath) };
 }
@@ -187,6 +184,31 @@ export function editEvidence(p, taskPath, rel, edit) {
 export function writeSource(p, rel, content) { return p.write(rel, content); }
 export function removeFile(p, rel) { return p.gitRaw('rm', '-q', '-f', rel); }
 export const putFile = (p, rel, content) => { const target = join(p.root, ...rel.split('/')); mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, content); };
+
+/** Undo ordinary file edits within one table row. These fixtures never stage changes or edit links or modes. */
+export function fixtureEdits(p) {
+  const originals = new Map();
+  function remember(rel) {
+    if (originals.has(rel)) return;
+    try { originals.set(rel, readFileSync(join(p.root, rel))); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      originals.set(rel, null);
+    }
+  }
+  return {
+    touched: () => [...originals.keys()],
+    edit(rel, content) { remember(rel); putFile(p, rel, content); },
+    remove(rel) { remember(rel); unlinkSync(join(p.root, rel)); },
+    restore() {
+      for (const [rel, bytes] of originals) {
+        if (bytes === null) rmSync(join(p.root, rel), { force: true });
+        else putFile(p, rel, bytes);
+      }
+      originals.clear();
+    }
+  };
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // (4) Device section fixtures (plan section 4)
