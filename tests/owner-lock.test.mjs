@@ -676,35 +676,49 @@ test('issue #29: a stale lock is still recoverable without hard links', { timeou
   assert.deepEqual(readdirSync(dir), ['ctl']);
 });
 
-test('issue #29: persistent confirmation guard denial reports the error and permits recovery after exit', async t => {
-  const dir = tempDir(t, 'kordrun-owner-lock-');
-  const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
-  mkdirSync(ctl);
-  const denial = { confirmation: true, persistent: true, open: 'EPERM' };
-  const run = await runChild({ name: 'unconfirmed', file, ctl, forcedLinkCode: 'EPERM', denial });
-  const details = diagnostics([run]);
-  assert.ok(run.code === 0 && run.result, details);
-  const { held, verdict, reason, code, links, opens } = run.result;
-  assert.deepEqual([held, verdict, reason, code], [false, 'error', 'fs-error', 'EPERM'], details);
-  assert.equal(links, 2, details);
-  assert.equal(opens, process.platform === 'win32' ? 2 : 1, details);
-  const left = JSON.parse(readFileSync(file, 'utf8'));
-  assert.ok(left.pid === run.pid && left.token, 'the unconfirmed file still names the child');
-  const next = acquireOwnerLock({ file, label: LABEL, kind: KIND, deps: realDeps() });
-  assert.ok(next.held && next.token !== left.token && tokenOnDisk(file) === next.token);
-  next.release();
-  assert.deepEqual(readdirSync(dir), ['ctl']);
-});
+const windows = process.platform === 'win32';
+for (const persistent of [false, true]) {
+  test('issue #29: ' + (persistent ? 'persistent confirmation guard denial reports the error and permits recovery after exit' : 'double confirmation guard denial'), async t => {
+    const dir = tempDir(t, 'kordrun-owner-lock-');
+    const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+    mkdirSync(ctl);
+    const denial = { confirmation: true, persistent, errors: ['EPERM', 'EPERM'] };
+    const run = await runChild({ name: 'unconfirmed', file, ctl, forcedLinkCode: 'EPERM', denial, sentinel: true });
+    const details = diagnostics([run]);
+    assert.ok(run.code === 0 && run.result, details);
+    const { held, verdict, reason, code, links, opens, pauses } = run.result;
+    assert.equal(links, 2, details);
+    assert.equal(opens, windows ? 3 : 1, details);
+    assert.deepEqual(pauses, windows ? [[2, 25]] : [], details);
+    if (windows && !persistent) checkHolds([run], ctl, file, true);
+    else {
+      assert.deepEqual([held, verdict, reason, code], [false, 'error', 'fs-error', 'EPERM'], details);
+      assert.deepEqual(readdirSync(dir), ['ctl', 'sync.lock']);
+      const left = JSON.parse(readFileSync(file, 'utf8'));
+      assert.ok(left.pid === run.pid && left.token, 'the unconfirmed file still names the child');
+      const next = acquireOwnerLock({ file, label: LABEL, kind: KIND, deps: realDeps() });
+      assert.ok(next.held && next.token !== left.token && tokenOnDisk(file) === next.token);
+      next.release();
+    }
+    assert.deepEqual(readdirSync(dir), ['ctl']);
+  });
+}
 
 // Inject only at this lock or its stale token's guard. A fallback confirmation
 // guard belongs to a different chain and must not consume the injected error.
-for (const [label, guard, persistent, link = 'EPERM', open = 'EPERM'] of [
-  ['transient lock denial', false, false],
-  ['persistent lock denial', false, true],
-  ['transient stale guard denial', true, false],
-  ['persistent stale guard denial', true, true],
-  ['other link error', false, false, 'ENOTSUP'],
-  ['other open error', false, false, 'EPERM', 'EACCES'],
+for (const [label, { guard, persistent, link = 'EPERM', errors = ['EPERM'], guardWaitMs = 5000 }, opens, failure] of [
+  ['transient lock denial', {}, 2],
+  ['double lock denial', { errors: ['EPERM', 'EPERM'] }, 3],
+  ['persistent lock denial', { persistent: true }, 3, 'EPERM'],
+  ['transient stale guard denial', { guard: true }, 2],
+  ['double stale guard denial', { guard: true, errors: ['EPERM', 'EPERM'] }, 3],
+  ['persistent stale guard denial', { guard: true, persistent: true }, 3, 'EPERM'],
+  ['zero guard wait keeps only the immediate retry', { persistent: true, guardWaitMs: 0 }, 2, 'EPERM'],
+  ['pause capped by guard wait', { errors: ['EPERM', 'EPERM'], guardWaitMs: 7 }, 3],
+  ['other link error', { link: 'ENOTSUP' }, 1, 'EPERM'],
+  ['other open error', { errors: ['EACCES'] }, 1, 'EACCES'],
+  ['other second error', { errors: ['EPERM', 'EACCES'] }, 2, 'EACCES'],
+  ['other third error', { errors: ['EPERM', 'EPERM', 'EBUSY'] }, 3, 'EBUSY'],
 ]) {
   test('Windows exclusive-create fallback: ' + label, async t => {
     const dir = tempDir(t, 'kordrun-owner-lock-');
@@ -712,24 +726,41 @@ for (const [label, guard, persistent, link = 'EPERM', open = 'EPERM'] of [
     mkdirSync(ctl);
     const stale = guard && schema1(earlierBoot(), { pid: await deadPid(), created_at: new Date(Date.now() - DAY_MS).toISOString() });
     if (guard) writeFileSync(file, JSON.stringify(stale));
-    const denial = { path: guard ? guardPath(file, stale.token) : file, persistent, link, open };
-    const run = await runChild({ name: 'denied', file, ctl, denial, sentinel: true });
-    const retry = process.platform === 'win32' && link === 'EPERM' && open === 'EPERM';
+    const denial = { path: guard ? guardPath(file, stale.token) : file, persistent, link, errors };
+    const run = await runChild({ name: 'denied', file, ctl, denial, sentinel: true, guardWaitMs, pollMs: 19 });
     const details = diagnostics([run]);
     assert.ok(run.code === 0 && run.result, details);
     assert.equal(run.result.links, 1, details);
-    assert.equal(run.result.opens, retry ? 2 : 1, details);
-    if (retry && !persistent) checkHolds([run], ctl, file);
+    assert.equal(run.result.opens, windows ? opens : 1, details);
+    assert.deepEqual(run.result.pauses, windows && opens === 3 ? [[2, Math.min(19, guardWaitMs)]] : [], details);
+    if (windows && !failure) checkHolds([run], ctl, file);
     else {
       assert.equal(run.result.held, false, details);
       assert.equal(run.result.verdict, 'error', details);
       assert.equal(run.result.reason, 'fs-error', details);
-      assert.equal(run.result.code, open, details);
+      assert.equal(run.result.code, windows ? failure : errors[0], details);
       if (guard) assert.ok(readFileSync(file, 'utf8') === JSON.stringify(stale), 'original lock unchanged');
     }
     assert.deepEqual(readdirSync(dir), guard && !run.result.held ? ['ctl', 'sync.lock'] : ['ctl']);
   });
 }
+
+test('Windows exclusive-create fallback: a live owner publishing during the pause keeps the lock', async t => {
+  const dir = tempDir(t, 'kordrun-owner-lock-');
+  const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+  mkdirSync(ctl);
+  // Exercise the Windows publication race on every host. The child uses the same injected platform.
+  const replacement = ownerLock.ownerRecord({ kind: KIND, deps: realDeps({ platform: 'win32' }) });
+  const denial = { path: file, link: 'EPERM', errors: ['EPERM', 'EPERM'], replacement };
+  const run = await runChild({ name: 'contender', file, ctl, denial });
+  const details = diagnostics([run]);
+  assert.ok(run.code === 0 && run.result, details);
+  const { held, verdict, reason, code, links, opens, pauses } = run.result;
+  assert.deepEqual([held, verdict, reason, code], [false, 'live', 'owner-alive', null], details);
+  assert.deepEqual([links, opens, pauses], [1, 3, [[2, 25]]], details);
+  assert.ok(readFileSync(file, 'utf8') === JSON.stringify(replacement), 'live owner unchanged');
+  assert.deepEqual(readdirSync(dir), ['ctl', 'sync.lock']);
+});
 
 for (const [label, withDeadLock, noLinks = false] of [
   ['fresh contenders', false],
