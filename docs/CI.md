@@ -72,13 +72,16 @@ failure remains a failed gate. Record a fresh result after correcting the cause.
 
 With `NODE_OPTIONS` unset or empty, both Windows commands limit concurrent test files
 in each group to `max(1, min(3, availableParallelism() - 1))`. Each file can
-start additional Git, Node and shell processes. Both groups keep their Node
-summaries. Linux, the Windows CI shards, `npm test` and the single invocation
+start additional Git, Node and shell processes. After structural checks, the local
+selection runs the audit search unit suite alone before the remaining files.
+Its worker deadlines include replacement startup, which can time out under
+competing process launches. A failure stops the selection. Each group keeps its
+Node summary. Linux, the Windows CI shards, `npm test` and the single invocation
 with nonempty `NODE_OPTIONS` use their existing scheduling without this cap
 or the timing records below.
 
 The runner prints the run's directory under `dist/check-<unique>/` when available.
-In `plan.json`, `files` lists both groups' files in package order. Its zero-based
+In `plan.json`, `files` lists all groups' files in package order. Its zero-based
 indices identify the workers' `<index>.start.json` and `<index>.exit.json` files.
 Both record `file` and a UTC `timestamp`. The exit record adds the worker's exit
 `code` and `duration_ms` from preload to exit. Concurrent durations overlap.

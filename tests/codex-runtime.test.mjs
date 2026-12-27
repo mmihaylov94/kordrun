@@ -5,8 +5,9 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openStore } from '../tools/workflow/audit-store.mjs';
-import { withTaskLock } from '../tools/workflow/task-record.mjs';
+import { readTaskRecords, withTaskLock } from '../tools/workflow/task-record.mjs';
 import { centralTaskFiles, syncTask, verifyTask } from '../tools/workflow/audit-sync.mjs';
 import { readCodexSource } from '../tools/workflow/codex-source.mjs';
 import { createProject, defaultConfig, readTree, workflowConfig } from './runtime-fixtures.mjs';
@@ -332,6 +333,49 @@ test('F002 missing thread identity fails closed even when CODEX_SESSION_ID still
   p.fail(['bind', task, ...codex, '--session', 'parent-a'], sessionError);
   p.ok(['progress', task]);
   assert.deepEqual(p.taskFiles(task), before);
+});
+
+test('repository recording discovers the linked worktree once and locks it for both entry points', t => {
+  const p = project(t, null);
+  const root = join(p.dir, 'linked');
+  p.git('worktree', 'add', '-q', '-b', 'linked-base', root, p.defaultBranch);
+  const task = p.start('linked', codex, { cwd: root }).taskPath;
+  const cwd = join(root, 'nested');
+  mkdirSync(cwd);
+  p.ok(['bind', task, ...codex, '--session', p.env.CODEX_THREAD_ID], { cwd });
+
+  // An unconfigured task needs no separate loader lookup. Count only Git root
+  // discovery, including the standalone recorder's fallback, in each process.
+  const preload = join(p.dir, 'roots.mjs');
+  writeFileSync(preload, `
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const exec = cp.execFileSync;
+    cp.execFileSync = function (command, args) {
+      if (command === 'git' && args.includes('--show-toplevel')) console.error('root lookup');
+      return exec.apply(this, arguments);
+    };
+    syncBuiltinESMExports();
+  `);
+  const options = { cwd, nodeArgs: ['--import', pathToFileURL(preload).href] };
+  const input = join(cwd, 'event.json');
+  writeFileSync(input, JSON.stringify(route()));
+  const args = ['record', task, '--input', input];
+  const runtime = fileURLToPath(new URL('../tools/workflow/task-record.mjs', import.meta.url));
+  const direct = [task, '--input', 'event.json'];
+  const dir = join(root, task);
+  const before = readTree(dir);
+  withTaskLock(root, task, () => {
+    assert.equal(p.fail(args, /task-locked/, options).status, 3);
+    p.fail(direct, /lock/i, { ...options, runtime });
+  });
+  assert.deepEqual(readTree(dir), before);
+  const recorded = p.ok(args, options);
+  assert.equal(recorded.stderr.match(/root lookup/g)?.length, 1);
+  writeFileSync(input, JSON.stringify({ type: 'checkpoint', stage: 'plan', next_action: 'Continue', open_items: [] }));
+  const standalone = p.ok(direct, { ...options, runtime });
+  assert.equal(standalone.stderr.match(/root lookup/g)?.length, 1);
+  assert.deepEqual(readTaskRecords(root, task).slice(-2).map(r => r.event.type), ['route', 'checkpoint']);
 });
 
 test('F002 bind and record serialize, retired sessions cannot reclaim the task or regenerate views', t => {

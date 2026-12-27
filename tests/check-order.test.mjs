@@ -47,9 +47,9 @@ const ordinary = '// ordinary\n// @structural\n';
 
 // Each check starts in a fresh process against the same disposable workspace. Keep a separate
 // append-only count per test file so concurrent workers in the flat control cannot race.
-function fixture(t) {
+function fixture(t, ...extraNames) {
   const root = tempDir(t, 'kordrun-check-order-');
-  const files = ['tests/other.test.mjs', 'tests/guard.test.mjs'];
+  const files = ['other', 'guard', ...extraNames].map(name => 'tests/' + name + '.test.mjs');
   const write = (name, header, body = '') => put(root, 'tests/' + name + '.test.mjs', header + `
     import test from 'node:test';
     import assert from 'node:assert/strict';
@@ -60,12 +60,12 @@ function fixture(t) {
       ${body}
     });
   `);
-  const counts = () => ['guard', 'other'].map(name => {
+  const counts = () => ['guard', 'other', ...extraNames].map(name => {
     const path = join(root, name + '.runs');
     return existsSync(path) ? readFileSync(path).length : 0;
   });
   // Do not leak the outer harness's NODE_TEST_CONTEXT, reporter settings or machine environment.
-  function check(status, runs, { options = '', platform = 'win32', cpus = 8 } = {}) {
+  function check(status, runs, { options = '', platform = 'win32', cpus = 8, local = false } = {}) {
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
       import { runOrdered } from ${JSON.stringify(script)};
       import processes from 'node:child_process';
@@ -79,7 +79,7 @@ function fixture(t) {
       syncBuiltinESMExports();
       process.exitCode = runOrdered(${JSON.stringify(files)}, process.cwd(), {
         ...process.env, npm_execpath: 'fixture-npm', NODE_OPTIONS: ${JSON.stringify(options)}
-      }, ${JSON.stringify(platform)});
+      }, ${JSON.stringify(platform)}${local ? ', { local: true }' : ''});
       writeFileSync('calls.json', JSON.stringify(calls));
     `], { cwd: root, env: { SystemRoot: process.env.SystemRoot }, timeout: 60000 });
     assert.ifError(child.error);
@@ -98,7 +98,8 @@ function fixture(t) {
     const digest = createOutputDiagnostics({ root });
     digest.push('stdout', child.stdout);
     digest.push('stderr', child.stderr);
-    return { output, ...digest.finish() };
+    const groups = calls.map(args => args.filter(arg => arg.endsWith('.test.mjs')));
+    return { output, groups, ...digest.finish() };
   }
   // Indices follow the package list (other, guard), even when the guard runs first.
   function progress(result, codes) {
@@ -245,6 +246,25 @@ test('local checks include structural files and fail on missing selections witho
   put(root, extra[1], '// @structural-extra\n');
   assert.deepEqual(localTestFiles([...full, ...extra], root), [...unmarked, extra[0]]);
   assert.throws(() => main(['run-local', 'ignored']), /without arguments/);
+});
+
+test('Windows local checks isolate search after structural tests and defer ordinary files on failure', t => {
+  const { write, check, progress } = fixture(t, 'audit-search-unit');
+  const guard = 'tests/guard.test.mjs', other = 'tests/other.test.mjs', search = 'tests/audit-search-unit.test.mjs';
+  write('guard', marked);
+  write('other', ordinary);
+  write('audit-search-unit', ordinary, "assert.fail('search failed');");
+  const failed = check(1, [1, 0, 1], { local: true });
+  assert.deepEqual(failed.groups, [[guard], [search]]);
+  assert.match(failed.output, /Not run \(1 files?\): tests\/other\.test\.mjs/);
+  progress(failed, [null, 0, 1]);
+
+  write('audit-search-unit', ordinary);
+  const repaired = check(0, [2, 1, 2], { local: true });
+  assert.deepEqual(repaired.groups, [[guard], [search], [other]]);
+  progress(repaired, [0, 0, 0]);
+  const full = check(0, [3, 2, 3], { cpus: 1 });
+  assert.deepEqual(full.groups, [[guard], [other, search]]);
 });
 
 test('empty and repeated file lists fail before starting a runner', t => {

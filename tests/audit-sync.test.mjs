@@ -10,10 +10,11 @@ import http from 'node:http';
 import { utimesSync, appendFileSync, chmodSync, closeSync, existsSync, openSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createProject, workflowConfig, RUNTIME } from './runtime-fixtures.mjs';
 import { sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
-import { tempDir } from './config-fixtures.mjs';
-import { lockProcessSpace, sameProcessSpace } from '../tools/workflow/task-record.mjs';
+import { tempDir, treeSnapshot } from './config-fixtures.mjs';
+import { lockProcessSpace, sameProcessSpace, taskWriteLockPath } from '../tools/workflow/task-record.mjs';
 import { centralTaskFiles, syncTask } from '../tools/workflow/audit-sync.mjs';
 
 const PROJECT = 'rt-demo';
@@ -88,9 +89,9 @@ async function fakeService(t) {
   return state;
 }
 
-function runtime(p, args, { env = {}, input, cwd = p.root } = {}) {
+function runtime(p, args, { env = {}, input, cwd = p.root, nodeArgs = [] } = {}) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [RUNTIME, ...args], { cwd, env: { ...p.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [...nodeArgs, RUNTIME, ...args], { cwd, env: { ...p.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -114,6 +115,7 @@ async function world(t, { mode = 'ok', configured = true, summary = true, syncDi
   if (process.platform !== 'win32') chmodSync(credential, 0o600);
   const config = { ...workflowConfig(), schema_version: 3, audit: { storage: 'central', summary } };
   const p = createProject(t, { config, name: 'central' });
+  delete p.env.KORDRUN_AUDIT_SYNC_HOME; // Never let the caller's store override the fixture file.
   const env = { KORDRUN_AUDIT_CENTRAL_FILE: central };
   const w = {
     p, service, syncDir, env, central, dir,
@@ -451,6 +453,144 @@ test('sync verify compares the central index with local hashes', { timeout: 1200
   const mismatch = parse((await verify()).stdout);
   assert.deepEqual(mismatch.mismatched, ['prompts/001.md']);
 });
+
+// Observe real Git calls and the task's records directory in one child. Exclude the
+// sync engine's file inventory, which runs under its own lock after recording.
+function centralTrace(w) {
+  const file = join(w.dir, 'trace.mjs');
+  const lock = w.tree && taskWriteLockPath(join(w.projectDir, 'tree'), w.taskPath);
+  writeFileSync(file, `
+    import fs from 'node:fs';
+    import cp from 'node:child_process';
+    import { basename } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    const trace = event => console.error('trace ' + event);
+    for (const name of ['execFileSync', 'spawnSync']) {
+      const real = cp[name];
+      cp[name] = function (cmd, args) {
+        if (args?.[0] === 'status' && args.at(-1) === 'kordrun.config.json') trace('committed');
+        if (args?.[0] === 'check-ignore' && args.at(-1) === '.scratch/kordrun-probe') trace('load');
+        if (['fetch', 'switch'].includes(args?.[0])) trace(args[0]);
+        return real.apply(this, arguments);
+      };
+    }
+    const read = fs.readdirSync;
+    const lock = ${JSON.stringify(lock)}, sync = ${JSON.stringify(w.folder && join(w.folder, 'sync.lock'))};
+    fs.readdirSync = function (path) {
+      if (lock && basename(String(path)) === 'records' && !fs.existsSync(sync)) trace(fs.existsSync(lock) ? 'locked' : 'scan');
+      return read.apply(this, arguments);
+    };
+    syncBuiltinESMExports();
+  `);
+  return { nodeArgs: ['--import', pathToFileURL(file).href] };
+}
+const traceEvents = run => Array.from(run.stderr.matchAll(/^trace (\w+)/gm), match => match[1]);
+
+test('central runtime validates once before fetch and checks a different target again after switching', { timeout: 180000 }, async t => {
+  const w = await world(t);
+  const target = structuredClone(w.p.config);
+  target.project.name = 'Selected project';
+  target.audit.summary = false;
+  w.p.remoteBranch('variant', { files: { 'kordrun.config.json': JSON.stringify(target) } });
+  const run = await w.rt(['start', 'variant-task', '--prompt-file', w.p.prompt, '--base', 'upstream/variant'], centralTrace(w));
+  assert.equal(run.status, 0, run.out);
+  const calls = traceEvents(run);
+  assert.deepEqual(calls.slice(0, calls.indexOf('fetch') + 1), ['committed', 'load', 'fetch']);
+  assert.ok(calls.indexOf('switch') > calls.indexOf('fetch'));
+  assert.ok(calls.lastIndexOf('committed') > calls.indexOf('switch'), 'the selected project must be committed too');
+  const started = parse(run.stdout);
+  assert.equal(started.audit_sync.status, 'synced');
+  assert.equal(Object.hasOwn(started, 'files'), false);
+  const evidence = parse(readFileSync(join(w.projectDir, 'tree', started.taskPath, 'config/001-resolution.json'), 'utf8'));
+  assert.equal(evidence.resolution.effective.project.name, target.project.name);
+});
+
+test('central runtime rechecks the index, ignored scratch path and sync home within one process', { timeout: 120000 }, async t => {
+  const w = await world(t, { configured: false });
+  await w.start();
+  const script = join(w.dir, 'recheck.mjs');
+  writeFileSync(script, `
+    import assert from 'node:assert/strict';
+    import { execFileSync } from 'node:child_process';
+    import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+    import { filesFor } from ${JSON.stringify(pathToFileURL(RUNTIME).href)};
+    const root = process.cwd(), file = 'kordrun.config.json';
+    const bytes = readFileSync(file), ignore = readFileSync('.gitignore');
+    const first = filesFor(root);
+    assert.ok(first.central);
+    writeFileSync(file, '{}');
+    execFileSync('git', ['add', file]);
+    writeFileSync(file, bytes);
+    assert.throws(() => filesFor(root), { precondition: 'config-uncommitted' });
+    execFileSync('git', ['add', file]);
+    writeFileSync('.gitignore', '');
+    assert.throws(() => filesFor(root), { precondition: 'config-invalid', message: /not ignored/ });
+    writeFileSync('.gitignore', ignore);
+    process.env.KORDRUN_AUDIT_SYNC_HOME = process.argv[2];
+    assert.throws(() => filesFor(root, { create: false }), { precondition: 'audit-task-not-local' });
+    assert.equal(existsSync(process.argv[2]), false);
+    assert.notEqual(filesFor(root).auditRoot, first.auditRoot);
+  `);
+  const checkout = w.p.snapshot(), store = treeSnapshot(w.syncDir);
+  w.p.ok([join(w.dir, 'second home')], { runtime: script, env: w.env });
+  assert.deepEqual(w.p.snapshot(), checkout);
+  assert.deepEqual(treeSnapshot(w.syncDir), store);
+});
+
+for (const summary of [false, true]) {
+  test('central runtime keeps override, verified history and locked reads distinct with summary=' + summary, { timeout: 180000 }, async t => {
+    const w = await world(t, { summary });
+    await w.start();
+    w.service.mode = 'refuse';
+    const input = join(w.dir, 'checkpoint.json');
+    writeFileSync(input, JSON.stringify({ type: 'checkpoint', stage: 'implement', next_action: 'Continue', open_items: [] }));
+    const run = await w.rt(['record', w.taskPath, '--input', input], centralTrace(w));
+    assert.equal(run.status, 0, run.out);
+    const reads = traceEvents(run).filter(event => event !== 'committed');
+    // Overrides before the task-aware load, then one verified history read.
+    // Only with summaries enabled do two additional scans bracket the locked write.
+    assert.deepEqual(reads, summary ? ['load', 'scan', 'load', 'scan', 'scan', 'locked', 'scan']
+      : ['load', 'scan', 'load', 'scan', 'locked']);
+    assert.match(run.stderr, /Kordrun audit sync: offline/);
+    assert.ok(w.outbox().length && w.state().backoff_until);
+    const report = w.taskPath + '.md';
+    assert.equal(w.p.read(report), null);
+    mkdirSync(join(w.tree, 'outcomes'), { recursive: true });
+    const outcome = { type: 'outcome', follow_up_id: null, outcome: 'completed', evidence_path: 'outcomes/001.md' };
+    writeFileSync(join(w.tree, outcome.evidence_path), 'First report.\n');
+    const single = await w.record(outcome);
+    assert.equal(single.status, 0, single.out);
+    if (!summary) {
+      assert.equal(w.p.read(report), null);
+      return;
+    }
+    assert.match(w.p.read(report), /First report/);
+    const next = { ...outcome, evidence_path: 'outcomes/002.md' };
+    writeFileSync(join(w.tree, next.evidence_path), 'Second report.\n');
+    const batch = { type: 'batch', batch_id: 'B001', events: [ROUTE, next] };
+    const send = async status => {
+      const result = await w.record(batch);
+      assert.equal(result.status, 0, result.out);
+      const output = parse(result.stdout);
+      assert.equal(output.status, status);
+      return output;
+    };
+    const recorded = await send('recorded');
+    assert.match(w.p.read(report), /Second report/);
+    // Simulate interruption after the first event, leaving the outcome to the retry.
+    const last = recorded.appended.at(-1).split('/').at(-1);
+    assert.match(last, /^\d{6}\.json$/);
+    rmSync(join(w.tree, 'records', last));
+    w.p.write(report, 'previous summary');
+    await send('completed-retry');
+    assert.match(w.p.read(report), /Second report/);
+    w.p.write(report, 'preserve this summary');
+    await send('already-recorded');
+    assert.equal(w.p.read(report), 'preserve this summary');
+    assert.equal((await w.record()).status, 0);
+    assert.equal(w.p.read(report), 'preserve this summary');
+  });
+}
 
 test('the summary is the only repository file, is deterministic, and the task scanners ignore it', { timeout: 180000 }, async t => {
   const w = await world(t);

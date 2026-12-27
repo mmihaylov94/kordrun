@@ -10,7 +10,7 @@ import { bindTask, readBindings, normalizeHook, writeEvent, userStoreDir, projec
 import { openStore, pathKey } from './audit-store.mjs';
 import { STORE_ERROR_CODES } from './machine-local.mjs';
 import {
-  main as record, bindCodexSession, codexCaller, withEvidenceLock, readTaskRecords, outstandingReviewAreas, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, configResolutions, latestConfigResolution, openItems,
+  main as record, bindCodexSession, codexCaller, withEvidenceLock, readTaskRecords, outstandingReviewAreas, initializeTask, appendConfigResolution, appendTaskOverride, appendProgressStates, readTaskHistory, latestConfigResolution, openItems,
   workerState, OVERRIDE_EVIDENCE_CHANGED, TASK_LOCKED,
 } from './task-record.mjs';
 import { main as report } from './audit-report.mjs';
@@ -116,22 +116,22 @@ function tryGit(root, ...args) { try { return git(root, ...args); } catch { retu
 /** Checkout configuration (S1): bootstrap policy without a file; committed and valid configuration otherwise. */
 function projectContext(root) {
   const detected = ctx.detectConfig(root);
-  if (!detected.present) return { detected, result: null, policy: ctx.BOOTSTRAP_POLICY };
+  if (!detected.present) return { detected, policy: ctx.BOOTSTRAP_POLICY, files: null };
   ctx.requireCommitted(detected, 'commit or restore kordrun.config.json; resolutions record committed configuration only');
   const result = ctx.loadProject(root);
   if (!result.ok) throw ctx.diagnosticsError('kordrun.config.json is invalid; nothing was changed.', result);
-  return { detected, result, policy: ctx.policyFrom(result) };
+  // Only this private startup phase can construct the store from an adjacent, validated project load.
+  return { detected, policy: ctx.policyFrom(result), files: ctx.auditCentral(result) ? centralFiles(root, result.config) : null };
 }
 
 // Task-file root (plan revision 3 section 5.1). Projects that keep their audit in the repository get repositoryTaskFiles(root)
 // after one raw read of kordrun.config.json (no loader, no sync store); an opted-in project (version 3, audit.storage
-// central) is validated by the loader and gets the central tree (audit-sync centralTaskFiles), memoized per configuration.
-const centralFilesCache = new Map();
+// central) is validated afresh. Identical project bytes do not imply the same index, ignore rules or machine settings.
 export function filesFor(root, { create = true } = {}) {
-  const bytes = auditSync.centralOptInBytes(root);
-  if (!bytes) return repositoryTaskFiles(root);
-  const key = root + '\0' + sha256Raw(bytes);
-  if (centralFilesCache.has(key)) return centralFilesCache.get(key);
+  return resolveFiles(root, auditSync.centralOptInBytes(root), create);
+}
+function resolveFiles(root, optInBytes, create = true) {
+  if (!optInBytes) return repositoryTaskFiles(root);
   const detected = ctx.detectConfig(root);
   if (!detected.tracked || detected.modified) throw preconditionError('config-uncommitted', 'commit or restore kordrun.config.json; resolutions record committed configuration only');
   const result = ctx.loadProject(root);
@@ -139,18 +139,32 @@ export function filesFor(root, { create = true } = {}) {
     throw Object.assign(ctx.diagnosticsError('kordrun.config.json is invalid; nothing was changed.', result),
       { code: 'ERR_KORDRUN_PRECONDITION', precondition: result.machineLocal ? 'machine-local-invalid' : 'config-invalid', details: { diagnostics: ctx.diagnosticLines(result) } });
   }
-  const files = auditSync.centralTaskFiles(root, { id: result.config.project.id, tasksRoot: result.config.tasks.root, repositorySlug: result.config.repository.slug,
-    summary: result.config.audit?.summary === true }, { create });
-  centralFilesCache.set(key, files);
-  return files;
+  return centralFiles(root, result.config, create);
+}
+function centralFiles(root, config, create = true) {
+  return auditSync.centralTaskFiles(root, { id: config.project.id, tasksRoot: config.tasks.root, repositorySlug: config.repository.slug,
+    summary: config.audit?.summary === true }, { create });
+}
+
+// Pin follow-on sync/progress to the task store used by this command, not a cached config result.
+// The opt-in recheck preserves full validation on changed bytes, including a different fetched
+// target. S7 and S9 separately validate the target and real checkout. Sync reads its own settings.
+function filesAfterWrite(root, files, initialBytes) {
+  const bytes = auditSync.centralOptInBytes(root);
+  return bytes && files?.central && initialBytes?.equals(bytes) ? files : resolveFiles(root, bytes);
 }
 /** Loader task option: the task path, its overrides and, for a central tree, the task-file root. */
 const loaderTask = (files, taskPath, overrides) => ({ path: taskPath, overrides, ...(files.central ? { root: files.auditRoot } : {}) });
 
-export function prepare(root, context = projectContext(root)) {
-  const { policy } = context;
+export function prepare(root) {
+  return prepareCheckout(root, projectContext(root));
+}
+function prepareCheckout(root, { policy, files }) {
   // Opted-in projects (central audit): no scratch folder and no project store in the checkout; scratch lives in the sync store.
-  if (policy.audit?.storage === 'central') return prepareCentral(root);
+  if (files) {
+    excludeStores(root);
+    return { configured: true, scratch_dir: files.store.scratch, store_dir: null, audit: { storage: 'central' } };
+  }
   const scratch = policy.scratchDir ?? '.kordrun';
   for (const path of [policy.tasksRoot, scratch, LEGACY_PROJECT_STORE, PROJECT_STORE]) safe(root, path);
   // One project store rule (agent-audit.projectStoreDir): the legacy store while it exists; both present is refused.
@@ -180,23 +194,19 @@ function excludeStores(root) {
     if (!ignored) appendFileSync(destination, '\n# Kordrun bootstrap local scratch\n' + pattern + '\n');
   }
 }
-/** prepare for an opted-in project: the Git exclude entries only (outside the working tree); scratch is in the sync store. */
-function prepareCentral(root) {
-  const files = filesFor(root);
-  excludeStores(root);
-  return { configured: true, scratch_dir: files.store.scratch, store_dir: null, audit: { storage: 'central' } };
-}
 
-export function startPortable({ cwd = process.cwd(), ...options }) {
+export function startPortable(options) {
+  return startWithFiles(options).started;
+}
+function startWithFiles({ cwd = process.cwd(), ...options }) {
   const provider = checkProvider(options.provider);
   if (provider === 'codex') codexCaller();
   // S0-S1: read-only checks of the checkout and its configuration.
   const root = rootAt(cwd);
   if (provider === 'claude') requireUnmigratedHooksAbsent(root);
   const context = projectContext(root);
-  const { policy } = context;
-  // Opted-in projects: task files go to the central tree; the sync store must be resolvable before anything is written.
-  const files = policy.audit?.storage === 'central' ? filesFor(root) : null;
+  const { policy, files } = context;
+  const initialBytes = files && auditSync.centralOptInBytes(root);
   const artifactFile = join(pluginRoot, 'kordrun-install.json');
   const artifact = existsSync(artifactFile) ? smallJson(artifactFile) : null;
   const launchArguments = { slug: options.slug ?? null, workflow: options.workflow ?? null, branch: options.branch ?? null, base: options.base ?? null };
@@ -206,7 +216,7 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
     runtimeArtifact: artifact ? { version: artifact.version, source_hash: artifact.source_hash } : null,
     policy: policy.configured ? policy : undefined, launchArguments, writeOrder: 'task-json-last', ...(files ? { files } : {}),
     beforeResolve() {
-      prepare(root, context);
+      prepareCheckout(root, context);
       git(root, 'fetch', '--prune', policy.remote);
       git(root, 'remote', 'set-head', policy.remote, '--auto');
       if (policy.configured) return { defaultBase: policy.newTaskBase };
@@ -262,7 +272,7 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
   const result = { branch: plan.branch, taskPath: plan.taskPath, sessionId: plan.sessionId, workflow: plan.workflow, branchMode: plan.branchMode };
   if (!policy.configured) {
     try { writeTask(plan); } catch (error) { throw stopped('writing the task files failed (' + firstLine(error.message) + ')'); }
-    return { ...result, configuration: NOT_RECORDED };
+    return { started: { ...result, configuration: NOT_RECORDED } };
   }
   let initialized;
   try {
@@ -271,12 +281,13 @@ export function startPortable({ cwd = process.cwd(), ...options }) {
     initialized = initializeTask(files ? files.auditRoot : root, plan.taskPath, { taskBytes, prompt: plan.prompt, resolution: target.resolution, warnings: target.warnings, tasksRoot: policy.tasksRoot });
   } catch (error) { throw stopped('writing the task record failed (' + firstLine(error.message) + ')'); }
   // S11: safe summary from resolution.effective; no absolute root.
-  return { ...result, configuration: ctx.summary({
+  const started = { ...result, configuration: ctx.summary({
     status: 'recorded', resolution: target.resolution, warnings: target.warnings, taskPath: plan.taskPath,
     record: initialized.recordPath ?? 'records/' + String(initialized.record.sequence).padStart(6, '0') + '.json',
     evidence: initialized.evidencePath ?? initialized.record.event.resolution_path,
     installedProfiles: providerProfiles(provider),
   }), ...(files ? { audit: auditSync.auditView(files, plan.taskPath) } : {}) };
+  return { started, files, initialBytes };
 }
 function enforcedDifferences(checkout, target) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -310,8 +321,9 @@ function verifyConfigured(root, taskPath, task, { checkRoot = false, files = fil
   }
   const tasksRoot = current.config.tasks.root;
   if (checkRoot && parentOf(taskPath) !== tasksRoot) throw preconditionError('outside-tasks-root', OUTSIDE_ROOT);
-  const records = readTaskRecords(files.auditRoot, taskPath, { tasksRoot });
-  const history = configResolutions(files.auditRoot, taskPath, { tasksRoot });
+  // The earlier override scan precedes task-aware resolution. Read again at the resolved root,
+  // once for both the records and their history. The recorder still validates afresh under its lock.
+  const { records, history } = readTaskHistory(files.auditRoot, taskPath, { tasksRoot });
   if (!history.length) throw preconditionError('task-invalid', 'initialization incomplete: task.json declares configuration but no config-resolution record exists; inspect and remove the incomplete task directory, then start again.');
   const first = history[0], latest = history.at(-1);
   const fixed = ['workflow', 'branch', 'base', 'branch_mode'];
@@ -514,8 +526,7 @@ function codexSession(files, taskPath) {
   }
   return session;
 }
-function bindCodex(root, taskPath, actual, adopt) {
-  const files = filesFor(root);
+function bindCodex(root, taskPath, actual, adopt, files) {
   const task = taskAt(root, taskPath, undefined, files);
   // A fresh thread must be able to bind before resume can append changed configuration.
   const tasksRoot = isConfiguredTask(files, taskPath, task)
@@ -1170,10 +1181,12 @@ function syncLine(sync) {
 }
 /** record for an opted-in task: the automatic sync (stderr line) and, after outcome records with audit.summary, the summary. */
 async function afterCentralRecord(files, taskPath, before) {
-  try {
-    const records = readTaskRecords(files.auditRoot, taskPath, { tasksRoot: parentOf(taskPath) });
-    if (files.project.summary && records.slice(before).some(record => record.event.type === 'outcome')) auditSync.writeSummary(files, taskPath);
-  } catch { /* the summary never fails the record */ }
+  if (files.project.summary) {
+    try {
+      const records = readTaskRecords(files.auditRoot, taskPath, { tasksRoot: parentOf(taskPath) });
+      if (records.slice(before).some(record => record.event.type === 'outcome')) auditSync.writeSummary(files, taskPath);
+    } catch { /* the summary never fails the record */ }
+  }
   const sync = await autoSyncFor(files, taskPath);
   if (sync) process.stderr.write(syncLine(sync));
 }
@@ -1239,7 +1252,9 @@ async function run(command, args, root, cwd) {
     const { task, tasksRoot } = taskContext(root, args[0], undefined, files);
     const taskPath = typeof args[0] === 'string' ? args[0].replaceAll('\\', '/').replace(/\/+$/, '') : args[0];
     let before = 0;
-    if (files.central) { try { before = readTaskRecords(files.auditRoot, taskPath, { tasksRoot }).length; } catch { before = 0; } }
+    if (files.central && files.project.summary) {
+      try { before = readTaskRecords(files.auditRoot, taskPath, { tasksRoot }).length; } catch { before = 0; }
+    }
     // The running artifact's own agent definitions: the recorder recomputes configured-task profile_evidence from them.
     // The task's workflow (task.json) drives the lightweight-route dispatch rules (P2); a held task lock is exit 3 (P1).
     let code;
@@ -1248,7 +1263,7 @@ async function run(command, args, root, cwd) {
       code = await record(args, root, { tasksRoot, installedProfiles: ctx.installedProfiles(agentsDirectory()), workflow: task.workflow,
         repository: { ...routing.repositoryDeps(root, git), codexSession: () => codexSession(files, taskPath),
           ...codexReview(root, taskPath, tasksRoot, (await import('./verification.mjs')).checkEvidenceSync),
-          explicitProfiles: resolution => ctx.projectProfiles(root, resolution) }, ...(files.central ? { files } : {}),
+          explicitProfiles: resolution => ctx.projectProfiles(root, resolution) }, files,
         ...(typeof taskPath === 'string' ? { verifyLiveness: await verifyLiveness(files, taskPath), writerAdmission: await writerAdmission(files, taskPath) } : {}),
         ...(testRecordHold(cwd) ? { recordHold: testRecordHold(cwd) } : {}) });
     } catch (error) {
@@ -1328,10 +1343,10 @@ async function run(command, args, root, cwd) {
       'prompt-file': { type: 'string' }, provider: { type: 'string' }, workflow: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' } } });
     if (positionals.length !== 1 || !values['prompt-file']) throw new Error('start needs one slug and --prompt-file.');
     const prompt = readFileSync(resolve(cwd, values['prompt-file']), 'utf8').replace(/^\uFEFF/, '');
-    const started = startPortable({ cwd: root, slug: positionals[0], prompt, provider: values.provider, workflow: values.workflow, branch: values.branch, base: values.base });
+    const { started, files, initialBytes } = startWithFiles({ cwd: root, slug: positionals[0], prompt, provider: values.provider, workflow: values.workflow, branch: values.branch, base: values.base });
     if (values.provider) started.provider = values.provider;
     if (started.audit) {
-      const sync = await autoSyncFor(filesFor(root), started.taskPath);
+      const sync = await autoSyncFor(filesAfterWrite(root, files, initialBytes), started.taskPath);
       if (sync) started.audit_sync = sync;
     }
     console.log(JSON.stringify(started, null, 2));
@@ -1344,8 +1359,10 @@ async function run(command, args, root, cwd) {
     if (positionals.length !== 1) throw new Error('Supply one task directory.');
     const provider = checkProvider(values.provider);
     if (command === 'bind' && provider === 'codex') {
-      const binding = bindCodex(root, positionals[0], values.session, values['adopt-codex']);
-      const files = filesFor(root);
+      const initialBytes = auditSync.centralOptInBytes(root);
+      const original = resolveFiles(root, initialBytes);
+      const binding = bindCodex(root, positionals[0], values.session, values['adopt-codex'], original);
+      const files = filesAfterWrite(root, original, initialBytes);
       if (files.central) binding.audit_sync = await autoSyncFor(files, positionals[0]);
       console.log(JSON.stringify(binding));
     } else if (command === 'bind') {
@@ -1353,8 +1370,10 @@ async function run(command, args, root, cwd) {
       console.log(JSON.stringify(bindPortable(root, positionals[0], values.session)));
     }
     else {
+      const initialBytes = auditSync.centralOptInBytes(root);
+      const original = resolveFiles(root, initialBytes);
       let resumed;
-      try { resumed = resumePortable(root, positionals[0], values.workflow, filesFor(root), provider); } catch (error) {
+      try { resumed = resumePortable(root, positionals[0], values.workflow, original, provider); } catch (error) {
         // A changed instruction file of a recorded override is the override-evidence-changed precondition (JSON, exit 3);
         // a held task write lock is the task-locked precondition; every other resume failure keeps its stderr message and exit 1.
         if (error?.code === TASK_LOCKED) return lockedPrecondition(root, error);
@@ -1365,7 +1384,7 @@ async function run(command, args, root, cwd) {
       // C6: only tasks that already have progress records; otherwise the resume output is unchanged.
       const taskPath = positionals[0].replaceAll('\\', '/').replace(/\/+$/, '');
       if (provider === 'codex') resumed.provider = provider;
-      const files = filesFor(root);
+      const files = filesAfterWrite(root, original, initialBytes);
       // Inspection before explicit binding has no progress or sync side effects.
       const owner = provider !== 'codex' || (process.env.CODEX_THREAD_ID && currentSession(files, taskPath) === codexCaller());
       const progress = owner ? await resumeProgress(root, taskPath, files) : null;

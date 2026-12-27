@@ -2570,10 +2570,16 @@ function appendProgressStatesLocked(root, taskPath, events, { tasksRoot, now } =
   return { appended, records, ...writeViews(task, records, targets) };
 }
 
-/** Every resolution, with all record evidence, ordinals and project/task identities verified. */
-export function configResolutions(root, taskPath, { tasksRoot } = {}) {
+/** One verified record list and its configuration history, including evidence, ordinals and project/task identities. */
+export function readTaskHistory(root, taskPath, { tasksRoot } = {}) {
   const task = taskDirectory(root, taskPath, tasksRoot);
-  return readRecords(task).filter(record => record.event.type === 'config-resolution').map(record => resolutionEvidence(task, record));
+  const records = readRecords(task);
+  const history = records.filter(record => record.event.type === 'config-resolution').map(record => resolutionEvidence(task, record));
+  return { records, history };
+}
+
+export function configResolutions(root, taskPath, options) {
+  return readTaskHistory(root, taskPath, options).history;
 }
 
 /** The latest resolution only; verifies that record and its evidence, not the full history. Null when none. */

@@ -167,7 +167,7 @@ function structuralFile(root, file) {
   return /^\/\/ @structural(?:\r?\n|$)/.test(readFileSync(join(root, file), 'utf8'));
 }
 
-// The two groups share a plan, so a stopped run still names files that never started.
+// All groups share a plan, so a stopped run still names files that never started.
 // Diagnostics are optional. Never retry a group or change its result to recover them.
 function progressOptions(root, files) {
   try {
@@ -188,7 +188,7 @@ function progressOptions(root, files) {
 }
 
 /** Run one validated package list. A marker changes ordering only, never membership. */
-export function runOrdered(files, root = ROOT, env = process.env, platform = process.platform) {
+export function runOrdered(files, root = ROOT, env = process.env, platform = process.platform, { local = false } = {}) {
   if (!files.length || new Set(files).size !== files.length) throw fail('Expected a nonempty list of distinct test files.');
   // Node can report success without starting any files when invoked from another test worker.
   if (env.NODE_TEST_CONTEXT !== undefined) throw fail('Cannot run the full check inside a Node test worker.');
@@ -204,10 +204,13 @@ export function runOrdered(files, root = ROOT, env = process.env, platform = pro
     console.log('NODE_OPTIONS set. Running all test files together.');
     return run(files);
   }
-  const structural = [], remaining = [];
+  const structural = [], isolated = [], remaining = [];
   for (const file of files) {
-    const marked = structuralFile(root, file);
-    (marked ? structural : remaining).push(file);
+    if (structuralFile(root, file)) structural.push(file);
+    // The injected worker's job deadline includes starting a replacement worker.
+    // In the Windows selection, keep that suite clear of competing subprocesses.
+    else if (local && platform === 'win32' && file === 'tests/audit-search-unit.test.mjs') isolated.push(file);
+    else remaining.push(file);
   }
   if (platform === 'win32') {
     // Each concurrent file can itself spawn Git, Node and shell processes.
@@ -218,7 +221,16 @@ export function runOrdered(files, root = ROOT, env = process.env, platform = pro
     console.log('Structural tests: ' + structural.join(', '));
     const status = run(structural);
     if (status !== 0) {
-      if (remaining.length) console.error('Structural tests failed. Not run (' + remaining.length + ' files): ' + remaining.join(', '));
+      const unrun = [...isolated, ...remaining];
+      if (unrun.length) console.error('Structural tests failed. Not run (' + unrun.length + ' files): ' + unrun.join(', '));
+      return status;
+    }
+  }
+  if (isolated.length) {
+    console.log('Isolated local suite: ' + isolated.join(', '));
+    const status = run(isolated);
+    if (status !== 0) {
+      if (remaining.length) console.error('Isolated suite failed. Not run (' + remaining.length + ' files): ' + remaining.join(', '));
       return status;
     }
   }
@@ -369,7 +381,7 @@ export function main(args = process.argv.slice(2)) {
     const selected = localTestFiles(files);
     console.log('Local pre-commit selection: ' + selected.length + ' of ' + files.length + ' files. Full CI still required.');
     console.log('Selected: ' + selected.join(', '));
-    return runOrdered(selected);
+    return runOrdered(selected, ROOT, process.env, process.platform, { local: true });
   }
   if (command === 'run') {
     // tests/package.test.mjs requires npm's environment (npm_execpath), so shards run through `npm run test:shard`.
