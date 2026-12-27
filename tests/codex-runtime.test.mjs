@@ -9,7 +9,7 @@ import { openStore } from '../tools/workflow/audit-store.mjs';
 import { withTaskLock } from '../tools/workflow/task-record.mjs';
 import { centralTaskFiles, syncTask, verifyTask } from '../tools/workflow/audit-sync.mjs';
 import { readCodexSource } from '../tools/workflow/codex-source.mjs';
-import { createProject, defaultConfig, readTree } from './runtime-fixtures.mjs';
+import { createProject, defaultConfig, readTree, workflowConfig } from './runtime-fixtures.mjs';
 
 const codex = ['--provider', 'codex'];
 const route = (scope = null) => ({
@@ -17,7 +17,20 @@ const route = (scope = null) => ({
   evidence_path: scope ? `follow-ups/${scope}/prompt.md` : 'prompts/001.md',
 });
 
-function project(t, config = defaultConfig()) {
+test('workflow fixtures omit only custom branch policy and keep independent settings', () => {
+  const standard = defaultConfig();
+  const first = workflowConfig();
+  const second = workflowConfig();
+  first.repository.remote = 'other';
+  first.tasks.root = 'other';
+  assert.deepEqual(standard.repository.protected_branches, ['release']);
+  assert.deepEqual(standard.tasks.branch_prefixes, { feature: 'feature/', bug: 'fix/' });
+  delete standard.repository.protected_branches;
+  delete standard.tasks.branch_prefixes;
+  assert.deepEqual(second, standard);
+});
+
+function project(t, config = workflowConfig()) {
   const p = createProject(t, { config, remoteName: config ? 'upstream' : 'origin' });
   const home = join(p.dir, 'home');
   mkdirSync(home);
@@ -105,7 +118,7 @@ test('one project can bind both providers without sending Codex sessions to the 
 });
 
 test('bootstrap adoption preserves explicit turn caps in preview, dispatch and later overrides', t => {
-  const p = project(t, { ...defaultConfig(), agents: { profiles: { implementer: { max_turns: 80 } } } });
+  const p = project(t, { ...workflowConfig(), agents: { profiles: { implementer: { max_turns: 80 } } } });
   const quote = 'Use at most two agents at a time.';
   writeFileSync(p.prompt, 'Implement a feature. ' + quote);
   const { taskPath: task } = p.start('adoption');
@@ -234,7 +247,6 @@ const coverage = { review_coverage: [{ area: 'docs', status: 'covered', note: nu
 function changeReadme(p, text) {
   p.write('README.md', text + '\n');
   p.git('commit', '-qm', text, '--', 'README.md');
-  return p.git('rev-parse', 'HEAD');
 }
 
 function reviewing(t, config = null) {
@@ -352,7 +364,7 @@ test('F002 current coordinator can bind then resolve changed configuration, form
   const p = project(t);
   const task = p.start('adopt-config', codex).taskPath;
   bind(p, task);
-  p.commitConfig({ ...defaultConfig(), concurrency: { max_active_agents: 2 } });
+  p.commitConfig({ ...workflowConfig(), concurrency: { max_active_agents: 2 } });
   const b = { env: { CODEX_THREAD_ID: 'parent-b' } };
   p.ok(['bind', task, ...codex, '--session', 'parent-b'], b);
   const before = p.taskFiles(task);
@@ -362,7 +374,7 @@ test('F002 current coordinator can bind then resolve changed configuration, form
 });
 
 test('F002 central audit refuses a superseded batch and override without changing private task bytes', t => {
-  const p = project(t, { ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: false } });
+  const p = project(t, centralConfig());
   const quote = 'Use at most two agents at a time.';
   writeFileSync(p.prompt, quote);
   const { taskPath: task, audit } = p.start('central-session', codex);
@@ -478,14 +490,14 @@ test('F002 index-only executable change requires review even with core.filemode 
 });
 
 test('F002 standalone manual acceptance cannot be dropped by omitting evidence', t => {
-  const { record, approve, publish } = reviewing(t, { ...defaultConfig(), schema_version: 2,
+  const { record, approve, publish } = reviewing(t, { ...workflowConfig(), schema_version: 2,
     manual_acceptance: [{ id: 'check', applies_when: 'Any change', requirement: 'Owner checks', procedure: 'README.md' }] });
   approve('D002');
   record(publish(), /verification_path/);
 });
 
 test('F002 configured readiness checks and records the exact verification evidence, reusable after audit-only changes', t => {
-  const config = { ...defaultConfig(), schema_version: 2, commands: { unit: { argv: ['node', '--version'] } },
+  const config = { ...workflowConfig(), schema_version: 2, commands: { unit: { argv: ['node', '--version'] } },
     verification: { rules: [{ id: 'check', applies_when: 'Any change', commands: ['unit'] }] } };
   const { p, task, record, approve, publish, review } = reviewing(t, config);
   approve('D002');
@@ -509,7 +521,7 @@ test('F002 configured readiness checks and records the exact verification eviden
 
 // core.symlinks=false leaves the same ordinary file on disk for both Git types.
 function referenceReview(t, mode, configured, { legacy = false } = {}) {
-  const config = { ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: false } };
+  const config = centralConfig();
   if (configured) {
     config.commands = { unit: { argv: ['node', '--version'] } };
     config.verification = { rules: [{ id: 'check', applies_when: 'Any change', commands: ['unit'] }] };
@@ -796,7 +808,7 @@ test('Codex usage excludes wrong roots, unsupported builds, unsafe rollouts, mal
   assert.doesNotMatch(JSON.stringify(source), privateFields);
 });
 
-const centralConfig = () => ({ ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary: false } });
+const centralConfig = () => ({ ...workflowConfig(), schema_version: 3, audit: { storage: 'central', summary: false } });
 
 function usage(p, task, ...args) {
   const result = p.ok(['usage', task, ...args]);

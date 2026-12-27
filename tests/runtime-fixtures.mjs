@@ -22,6 +22,16 @@ export const defaultConfig = () => ({
   tasks: { root: 'work/audit', scratch_dir: '.scratch', branch_prefixes: { feature: 'feature/', bug: 'fix/' } }
 });
 
+// Workflows that don't exercise custom branch policy can inherit the shared
+// defaults. Each explicit protected branch or prefix costs a real Git
+// check-ref-format on every config load, even for read-only commands.
+export function workflowConfig() {
+  const config = defaultConfig();
+  delete config.repository.protected_branches;
+  delete config.tasks.branch_prefixes;
+  return config;
+}
+
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 /** Deep merge for plain objects; a `null` patch value deletes the member, arrays and scalars replace. */
 export function mergeConfig(base, patch) {
