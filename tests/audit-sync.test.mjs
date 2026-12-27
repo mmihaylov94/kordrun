@@ -10,7 +10,7 @@ import http from 'node:http';
 import { utimesSync, appendFileSync, chmodSync, closeSync, existsSync, openSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { createProject, defaultConfig, RUNTIME } from './runtime-fixtures.mjs';
+import { createProject, workflowConfig, RUNTIME } from './runtime-fixtures.mjs';
 import { sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
 import { tempDir } from './config-fixtures.mjs';
 import { lockProcessSpace, sameProcessSpace } from '../tools/workflow/task-record.mjs';
@@ -112,7 +112,7 @@ async function world(t, { mode = 'ok', configured = true, summary = true, syncDi
   const credential = join(credDir, PROJECT + '.json');
   writeFileSync(credential, JSON.stringify({ schema_version: 1, kind: 'kordrun-audit-credential', project: PROJECT, credential: 'kordrun-ak1.0123456789abcdef.' + 'x'.repeat(43) }), { mode: 0o600 });
   if (process.platform !== 'win32') chmodSync(credential, 0o600);
-  const config = { ...defaultConfig(), schema_version: 3, audit: { storage: 'central', summary } };
+  const config = { ...workflowConfig(), schema_version: 3, audit: { storage: 'central', summary } };
   const p = createProject(t, { config, name: 'central' });
   const env = { KORDRUN_AUDIT_CENTRAL_FILE: central };
   const w = {
@@ -150,6 +150,8 @@ test('a task starts, records and resumes with the service down: exit 0, a pendin
   const w = await world(t, { mode: 'refuse' });
   const started = await w.start();
   assert.equal(started.audit.storage, 'central');
+  assert.deepEqual(started.configuration.enforced.branch_prefixes, { feature: 'feat/', bug: 'bug/' });
+  assert.deepEqual(started.configuration.enforced.protected_branches, []);
   assert.ok(started.audit_sync, 'start reports audit_sync');
   assert.ok(!existsSync(join(w.p.root, started.taskPath)), 'the task directory is not in the checkout');
   const recorded = await w.record();
@@ -1462,9 +1464,9 @@ test('AC10: refused, 5xx and a recovery report their categories; only genuine fa
   const synced = await w.sync();
   assert.equal(synced.status, 0, synced.out.slice(0, 1500));
   assert.equal(jsonOf(synced).category, 'synced');
-  assert.equal((await w.status()).last_category, 'synced');
-  // A busy lock is not a failure: the failure count does not move.
   const before = await w.status();
+  assert.equal(before.last_category, 'synced');
+  // A busy lock is not a failure: the failure count does not move.
   const pid = await liveOwner(t);
   plantSchema2(w, 'sync.lock', pid);
   const busy = await w.sync();
@@ -1535,7 +1537,7 @@ test('AC29: an explicit sync cuts a request that never answers at its own reques
   const w = await world(t, { mode: 'refuse' });
   await w.start();
   w.service.mode = 'hang';
-  const config = defaultConfig();
+  const config = w.p.config;
   const env = { ...process.env, ...w.env };
   const files = centralTaskFiles(w.p.root, { id: config.project.id, tasksRoot: config.tasks.root, repositorySlug: config.repository.slug, summary: true }, { env });
   const limits = { connectMs: 2000, requestMs: 1500, totalMs: 40000 };
