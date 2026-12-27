@@ -180,10 +180,9 @@ async function world(t) {
   writeFileSync(central, JSON.stringify({ schema_version: 1, sync_dir: syncDir, credential_dir: credDir, service_url: service.url }));
   writeFileSync(join(credDir, PROJECT + '.json'), JSON.stringify({ schema_version: 1, kind: 'kordrun-audit-credential', project: PROJECT, credential: 'kordrun-ak1.0123456789abcdef.' + 'x'.repeat(43) }), { mode: 0o600 });
   const patch = { schema_version: 3, audit: { storage: 'central', summary: false }, commands: Object.fromEntries(IDS.map(id => [id, { argv: ['node', 'coord-check.mjs', id] }])) };
-  const p = createProject(t, { config: mergeConfig(config(), patch), name: 'central' });
-  for (const [rel, content] of Object.entries({ ...routeProjectFiles(), 'coord-check.mjs': CHECK })) p.write(rel, content);
-  p.commitAll('Fixture files');
-  p.git('push', '-q', 'upstream', 'trunk');
+  const p = createProject(t, {
+    config: mergeConfig(config(), patch), name: 'central', initialFiles: { ...routeProjectFiles(), 'coord-check.mjs': CHECK }
+  });
   const env = { KORDRUN_AUDIT_CENTRAL_FILE: central };
   const w = { p, service, env, central, syncDir, children: tracker(t, p) };
   const rt = (args, extra = {}) => start(p, w.children, args, { env, ...extra }).done;
@@ -196,6 +195,22 @@ async function world(t) {
   return w;
 }
 const walk = (dir, prefix = '') => readdirSync(dir).flatMap(name => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name), prefix + name + '/') : [prefix + name]));
+
+test('releaseChecks signals a live check, surfaces write failures and never recreates a removed worktree', t => {
+  const root = join(tempDir(t, 'kordrun-coord-release-'), 'worktree');
+  const marker = join(root, '.scratch', 'exec', 'release');
+  control(root, 'block', 'unit');
+  releaseChecks(root);
+  assert.equal(readFileSync(marker, 'utf8'), 'go');
+
+  rmSync(marker);
+  mkdirSync(marker);
+  assert.throws(() => releaseChecks(root), { path: marker });
+
+  rmSync(root, { recursive: true });
+  assert.throws(() => releaseChecks(root), { code: 'ENOENT' });
+  assert.equal(existsSync(root), false);
+});
 
 test('AC19: request entries, the coordination file and join files of a verify run in central storage sync and verify like other task files', { timeout: 300000 }, async t => {
   const w = await world(t);

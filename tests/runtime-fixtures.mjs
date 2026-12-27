@@ -54,8 +54,9 @@ export const readText = path => (existsSync(path) ? readFileSync(path, 'utf8') :
 /**
  * Create an isolated project. Options: `config` (object, serialized and committed on trunk; `null` for an
  * unconfigured project), `remoteName` (default `upstream`), `defaultBranch` (default `trunk`).
+ * Write `initialFiles` over the defaults before the first commit and push.
  */
-export function createProject(t, { config = defaultConfig(), remoteName = 'upstream', defaultBranch = 'trunk', name = 'project' } = {}) {
+export function createProject(t, { config = defaultConfig(), remoteName = 'upstream', defaultBranch = 'trunk', name = 'project', initialFiles = {} } = {}) {
   const dir = tempDir(t, 'kordrun-runtime-');
   const tmp = join(dir, 'tmp');
   mkdirSync(tmp);
@@ -69,6 +70,12 @@ export function createProject(t, { config = defaultConfig(), remoteName = 'upstr
   for (const name of ['CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE']) delete env[name];
   const remote = join(dir, name + '-remote.git');
   const root = join(dir, name);
+  const write = (rel, content) => {
+    const target = join(root, ...rel.split('/'));
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+    return target;
+  };
   const gitRaw = (cwd, ...args) => {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8', env, timeout: 60000 });
     assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr || result.error?.message}`);
@@ -82,10 +89,12 @@ export function createProject(t, { config = defaultConfig(), remoteName = 'upstr
   writeFileSync(join(root, 'README.md'), '# Runtime fixture\n');
   writeFileSync(join(root, '.gitignore'), '/.scratch/\n');
   if (config) writeFileSync(join(root, 'kordrun.config.json'), typeof config === 'string' ? config : json(config));
+  for (const [rel, content] of Object.entries(initialFiles)) write(rel, content);
   gitRaw(root, 'add', '-A');
   gitRaw(root, 'commit', '-q', '-m', 'Initial');
   gitRaw(root, 'push', '-q', '-u', remoteName, defaultBranch);
-  gitRaw(root, 'remote', 'set-head', remoteName, '--auto');
+  // Both repositories were initialized on this branch. No remote discovery needed.
+  gitRaw(root, 'remote', 'set-head', remoteName, defaultBranch);
 
   const project = {
     dir, root, remote, tmp, env, remoteName, defaultBranch, config,
@@ -93,12 +102,7 @@ export function createProject(t, { config = defaultConfig(), remoteName = 'upstr
     gitRaw: (...args) => gitRaw(root, ...args),
     git: (...args) => gitRaw(root, ...args).trim(),
     gitTry: (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', env, timeout: 60000 }),
-    write(rel, content) {
-      const target = join(root, ...rel.split('/'));
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, content);
-      return target;
-    },
+    write,
     read: rel => readText(join(root, ...rel.split('/'))),
     commitAll(message) { project.git('add', '-A'); project.git('commit', '-q', '-m', message); return project.git('rev-parse', 'HEAD'); },
     /** Write, stage and commit kordrun.config.json on the current branch. */

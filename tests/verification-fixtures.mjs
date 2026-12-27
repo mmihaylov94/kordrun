@@ -51,10 +51,7 @@ export const FIXTURE_FILES = { [GUIDE]: '# Guide\n', 'tools/placeholder.txt': 't
  * Options: config, slug, files (extra files to commit before the start), start (false: no task).
  */
 export function verificationProject(t, { config = verificationConfig(), slug = 'verify-demo', files = {}, start = true, remoteName = 'upstream', defaultBranch = 'trunk' } = {}) {
-  const p = createProject(t, { config, remoteName, defaultBranch });
-  for (const [rel, content] of Object.entries({ ...FIXTURE_FILES, ...files })) p.write(rel, content);
-  p.commitAll('Fixture files');
-  p.git('push', '-q', remoteName, p.defaultBranch);
+  const p = createProject(t, { config, remoteName, defaultBranch, initialFiles: { ...FIXTURE_FILES, ...files } });
   if (!start) return { p, taskPath: null, id: null, branch: null };
   const started = p.start(slug);
   return { p, taskPath: started.taskPath, id: idOf(started.taskPath), branch: started.branch };
@@ -62,9 +59,7 @@ export function verificationProject(t, { config = verificationConfig(), slug = '
 
 /** An unconfigured (bootstrap) project with one started task. */
 export function bootstrapProject(t, { slug = 'bootstrap-demo', files = {} } = {}) {
-  const p = createProject(t, { config: null, remoteName: 'origin' });
-  for (const [rel, content] of Object.entries(files)) p.write(rel, content);
-  if (Object.keys(files).length) { p.commitAll('Fixture files'); p.git('push', '-q', 'origin', p.defaultBranch); }
+  const p = createProject(t, { config: null, remoteName: 'origin', initialFiles: files });
   const started = p.start(slug);
   return { p, taskPath: started.taskPath, id: idOf(started.taskPath), branch: started.branch };
 }

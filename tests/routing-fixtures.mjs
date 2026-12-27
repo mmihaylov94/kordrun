@@ -85,12 +85,11 @@ export const fullRoute = (extra = {}) => ({ type: 'route', scope: null, route: '
  * The runtime is this checkout's plugin-runtime.mjs (installed agent definitions come from plugin/agents).
  */
 export function routingHarness(t, { config = specialistsConfig(), bootstrap = false, skills = STANDARD_SKILLS, agents = STANDARD_AGENTS, extra = {}, slug = 'routing', workflow = 'feature' } = {}) {
-  const p = bootstrap ? createProject(t, { config: null, remoteName: 'origin' }) : createProject(t, { config });
-  for (const [name, text] of Object.entries(skills)) p.write(skillPath(name), text);
-  for (const [name, text] of Object.entries(agents)) p.write(agentPath(name), text);
-  for (const [path, text] of Object.entries(extra)) p.write(path, text);
-  if (p.gitRaw('status', '--porcelain', '-uall').trim()) p.commitAll('Project skills and agents');
-  p.git('push', '-q', p.remoteName, p.defaultBranch);
+  const definitions = {};
+  for (const [name, text] of Object.entries(skills)) definitions[skillPath(name)] = text;
+  for (const [name, text] of Object.entries(agents)) definitions[agentPath(name)] = text;
+  const initialFiles = { ...definitions, ...extra };
+  const p = bootstrap ? createProject(t, { config: null, remoteName: 'origin', initialFiles }) : createProject(t, { config, initialFiles });
   const taskPath = p.start(slug, workflow === 'bug' ? ['--workflow', 'bug'] : []).taskPath;
   const parse = result => { let out = null; try { out = JSON.parse(result.stdout); } catch { /* the caller's assertions report it */ } return { ...result, out, raw: result.out }; };
   const h = {

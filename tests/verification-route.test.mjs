@@ -6,7 +6,7 @@
 // in one isolated configured project with a version 2 configuration (nothing configured is ever executed).
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, unlinkSync, existsSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, PROJECT_CONFIG_FILE } from '../tools/workflow/config-loader.mjs';
 import { validateDecisions, computeSelection } from '../tools/workflow/verification.mjs';
@@ -16,7 +16,7 @@ import {
 import { REPO, tempDir, put, minimal, json, fakeGit } from './config-fixtures.mjs';
 import {
   HOST, SHELL, hex, manifestOf, withFiles, BASE_FILES, NEUTRAL_PATHS, PROCEDURES, routeConfig, routeProject, decisionsV2, review, selectV2, checkV2, recordEvidence,
-  routeById, actionsOf, copyEvidence, evidenceHash, putFile, diagnosticCodes
+  routeById, actionsOf, copyEvidence, evidenceHash, fixtureEdits, diagnosticCodes
 } from './verification-v2-fixtures.mjs';
 
 const suite = { after };
@@ -555,16 +555,7 @@ test('computeRoute is deterministic and does not modify its inputs', () => {
 test('AC3/AC5-AC10 verify select --prior/--context and verify check on a version 2 configuration', async t => {
   const { p, taskPath } = routeProject(t);
   const TOOLS = { node: '22.1.0', gradle: '8.5' };
-  const touched = new Set();
-  const edit = (rel, content) => { touched.add(rel); putFile(p, rel, content); };
-  const remove = rel => { touched.add(rel); unlinkSync(join(p.root, rel)); };
-  const restore = () => {
-    for (const rel of touched) {
-      if (p.gitTry('ls-files', '--error-unmatch', rel).status === 0) p.git('checkout', '--', rel);
-      else rmSync(join(p.root, rel), { force: true });
-    }
-    touched.clear();
-  };
+  const { edit, remove, restore, touched } = fixtureEdits(p);
   const step = (title, fn) => t.test(title, fn);
   const dec = decisionsV2(['code']);
   const select = (decisions, options = {}) => selectV2(p, taskPath, decisions, { tools: TOOLS, ...options });
@@ -668,7 +659,7 @@ test('AC3/AC5-AC10 verify select --prior/--context and verify check on a version
       mutate();
       const selected = ok(select(dec, { prior: E1 }));
       assert.deepEqual(actionsOf(selected), { build: 'run', unit: 'covered', 'lint-check': 'covered', assemble: 'run' }, expected);
-      assert.deepEqual(reasons(selected, 'build'), [expected], [...touched].join());
+      assert.deepEqual(reasons(selected, 'build'), [expected], touched().join());
       assert.deepEqual(reasons(selected, 'unit'), ['covered-by-run']);
       assert.deepEqual(selected.out.run.map(item => item.command_id), ['build', 'assemble']);
       restore();

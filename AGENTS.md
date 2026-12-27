@@ -49,6 +49,8 @@ Use relevant Node tests and `npm run check` for full tooling changes. The [full 
 runs structural tests first by default. Report any unrun files after a failure and run the complete
 check on repaired content. For focused inventory and contract checks use
 `node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
+Use [local Windows timings](docs/CI.md#local-windows-checks) for diagnosis only.
+They cannot establish worker liveness or satisfy verification.
 
 For [manual GitHub releases](docs/RELEASE.md#prepare-a-github-release), use
 the read-only preview on main by default. Draft creation needs separate explicit

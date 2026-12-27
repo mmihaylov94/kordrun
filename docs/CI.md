@@ -53,6 +53,55 @@ list together. Run the full check outside a Node test worker. The ordered runner
 `NODE_TEST_CONTEXT` because Node can skip a nested test run and exit successfully.
 Windows CI still uses four shards and checks their combined coverage.
 
+### Local Windows checks
+
+With `NODE_OPTIONS` unset or empty, `npm run check` limits concurrent test files
+in each group to `max(1, min(3, availableParallelism() - 1))`. Each file can
+start additional Git, Node and shell processes. Both groups keep their Node
+summaries. Linux, the Windows CI shards, `npm test` and the single invocation
+with nonempty `NODE_OPTIONS` use their existing scheduling without this cap
+or the timing records below.
+
+The runner prints the run's directory under `dist/check-<unique>/` when available.
+In `plan.json`, `files` lists both groups' files in package order. Its zero-based
+indices identify the workers' `<index>.start.json` and `<index>.exit.json` files.
+Both record `file` and a UTC `timestamp`. The exit record adds the worker's exit
+`code` and `duration_ms` from preload to exit. Concurrent durations overlap.
+Use the full command's elapsed time for comparisons.
+
+From the repository root in PowerShell, substitute the printed directory to see
+the ten longest recorded durations and any missing exits after an interruption.
+
+```powershell
+$run = 'dist/check-Ab12Cd'
+$files = (Get-Content -Raw "$run/plan.json" | ConvertFrom-Json).files
+Get-ChildItem $run -Filter '*.exit.json' |
+    ForEach-Object { Get-Content -Raw $_.FullName | ConvertFrom-Json } |
+    Sort-Object duration_ms -Descending | Select-Object -First 10 file, duration_ms, code
+for ($i = 0; $i -lt $files.Count; $i++) {
+    if (Test-Path "$run/$i.exit.json") { continue }
+    if (Test-Path "$run/$i.start.json") { "Started without recorded exit  $($files[$i])" }
+    else { "No recorded start  $($files[$i])" }
+}
+```
+
+These local diagnostics can be incomplete. Missing records cannot establish
+whether a worker is still running or a file was skipped. Use the runner's
+status, test summaries and current verification evidence for delivery.
+
+### Verification fixtures
+
+Each `createProject` call creates a private repository and bare remote.
+Pass setup files in `initialFiles` when the test needs only one revision.
+This takes seven direct Git calls instead of eleven by avoiding a second
+`add`, `commit`, `rev-parse` and `push` before task startup. Keep separate commits
+when testing history.
+
+The route and Dayflow-shaped tables use `fixtureEdits(p)` to save each file’s bytes
+or absence before its first edit and restore them between cases. This avoids
+per-file `ls-files` and `checkout` calls. Use it only for ordinary unstaged files.
+Changes to the index, links or file modes need their own cleanup.
+
 ## Job layout
 
 - `Workflow tooling checks (Linux)` runs `npm run check` in one job. That covers validation, the
