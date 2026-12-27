@@ -55,15 +55,33 @@ Windows CI still uses four shards and checks their combined coverage.
 
 ### Local Windows checks
 
-With `NODE_OPTIONS` unset or empty, `npm run check` limits concurrent test files
+The Windows `workflow-checks` pre-commit command uses `npm run check:local`. It runs
+the same definition validation and full shard assignment checks as `npm run check`.
+It then runs all structural files and a fixed set of fast tests for configuration,
+audit, locks, permissions and the runner. The selection in `scripts/test-shards.mjs`
+must belong to the full inventory. It prints its scope and fails on a missing entry.
+Run and record additional focused tests for the changes, including relevant integration
+cases. The file-link integration suites in `tests/audit-review.test.mjs` and
+`tools/workflow/agent-audit.test.mjs` run in full CI on hosts with link support.
+Keep focused evidence separate from a complete test result.
+
+Linux still uses `npm run check`. On either platform that command runs the complete list.
+The local selection cannot satisfy a hosted check. Require Linux, every Windows shard and
+the aggregate on the exact PR head before marking a PR ready. A timeout, interruption or
+failure remains a failed gate. Record a fresh result after correcting the cause.
+
+With `NODE_OPTIONS` unset or empty, both Windows commands limit concurrent test files
 in each group to `max(1, min(3, availableParallelism() - 1))`. Each file can
-start additional Git, Node and shell processes. Both groups keep their Node
-summaries. Linux, the Windows CI shards, `npm test` and the single invocation
+start additional Git, Node and shell processes. After structural checks, the local
+selection runs the audit search unit suite alone before the remaining files.
+Its worker deadlines include replacement startup, which can time out under
+competing process launches. A failure stops the selection. Each group keeps its
+Node summary. Linux, the Windows CI shards, `npm test` and the single invocation
 with nonempty `NODE_OPTIONS` use their existing scheduling without this cap
 or the timing records below.
 
 The runner prints the run's directory under `dist/check-<unique>/` when available.
-In `plan.json`, `files` lists both groups' files in package order. Its zero-based
+In `plan.json`, `files` lists all groups' files in package order. Its zero-based
 indices identify the workers' `<index>.start.json` and `<index>.exit.json` files.
 Both record `file` and a UTC `timestamp`. The exit record adds the worker's exit
 `code` and `duration_ms` from preload to exit. Concurrent durations overlap.

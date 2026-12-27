@@ -45,9 +45,12 @@ Kordrun workflows or apply their Android-specific instructions to this repositor
 definitions live in plugin/ and load through explicit provider setup. Do not copy or
 rewrite historical Dayflow task audits. Preserve extraction provenance and append decision evidence.
 
-Use relevant Node tests and `npm run check` for full tooling changes. The [full check](docs/CI.md#test-order)
-runs structural tests first by default. Report any unrun files after a failure and run the complete
-check on repaired content. For focused inventory and contract checks use
+For tooling changes run the configured `workflow-checks` and focused tests for the changed
+behavior before committing. On Windows this uses [the local selection](docs/CI.md#local-windows-checks)
+via `npm run check:local`. Linux uses the [full check](docs/CI.md#test-order) via `npm run check`.
+Report the scope, any unrun files and failures. Recheck repaired content. A local pass covers only
+the checks run. Require full Linux and Windows CI for the exact PR head before readiness.
+For focused inventory and contract checks use
 `node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
 Use [local Windows timings](docs/CI.md#local-windows-checks) for diagnosis only.
 They cannot establish worker liveness or satisfy verification.

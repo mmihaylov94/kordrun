@@ -275,6 +275,11 @@ test('OV-09 a changed instruction file of a recorded override is the override-ev
     assert.notEqual(result.status, 0, `${args[0]} must not decide on changed override evidence: ${result.out}`);
     assert.match(result.out, /override-evidence-changed|task override O001/, args[0]);
   }
+  const before = p.taskFiles(taskPath);
+  const refused = recordEvent(p, taskPath, { type: 'checkpoint', stage: 'plan', next_action: 'Continue', open_items: [] });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.out, /override-evidence-changed|task override O001/);
+  assert.deepEqual(p.taskFiles(taskPath), before, 'record must leave the entire task untouched');
   assert.equal(readFileSync(promptPath, 'utf8'), original.toString('utf8') + 'Added later.\n', 'the runtime did not rewrite the instruction file');
   writeFileSync(promptPath, original);
   assert.equal(p.run(['resume', taskPath]).status, 0, 'restored from git: resume works again');
