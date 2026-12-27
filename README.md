@@ -89,6 +89,11 @@ npm run check
 npm run pack:local
 ```
 
+On Windows the configured pre-commit command is `npm run check:local`. It validates the
+definitions and shard inventory, then runs the [local selection](docs/CI.md#local-windows-checks).
+Also test the behavior you changed. Both full CI checks must pass on the PR head before readiness.
+Use `npm run check` on either platform to run the complete local suite.
+
 For a focused check of the plugin inventory, collector identity, audit boundaries and
 configuration contract, run `node --test tests/audit-invariants.test.mjs tests/config-contract.test.mjs`.
 The [full check](docs/CI.md#test-order) runs structural tests first by default. If they fail,

@@ -10,6 +10,7 @@
 // Commands (exit 0 on success, 1 on a failed check or failed tests, 2 on invalid usage):
 //   node scripts/test-shards.mjs check                          package.json's list and the assignment agree exactly
 //   npm run check                                              validate and run the complete list via run-ordered
+//   npm run check:local                                        validate and run the Windows pre-commit selection
 //   node scripts/test-shards.mjs list <shard>                   the files of one shard, one per line
 //   npm run test:shard -- <shard> --result <file>               validate (when assigned) and run the shard's files with
 //                                                               node --test, then write the shard result file (npm is
@@ -133,6 +134,39 @@ export function assignmentProblems(root = ROOT, listed = packageTestFiles(root))
   return problems;
 }
 
+// The required Windows pre-commit selection. The complete lists for CI, releases
+// and npm run check are independent of this subset. A rename must not silently
+// remove a required local file.
+const LOCAL_FILES = Object.freeze([
+  'tests/audit-config.test.mjs',
+  'tests/audit-invariants.test.mjs',
+  'tests/audit-search-unit.test.mjs',
+  'tests/audit-service-unit.test.mjs',
+  'tests/check-order.test.mjs',
+  'tests/command-render.test.mjs',
+  'tests/config-contract.test.mjs',
+  'tests/config-json.test.mjs',
+  'tests/config-loader.test.mjs',
+  'tests/config-specialists.test.mjs',
+  'tests/config-v2.test.mjs',
+  'tests/owner-lock.test.mjs',
+  'tests/permission-profile.test.mjs',
+  'tests/progress-classifier.test.mjs',
+  'tests/validator-profiles.test.mjs',
+]);
+
+export function localTestFiles(files, root = ROOT) {
+  const required = new Set(LOCAL_FILES);
+  for (const file of required) {
+    if (!files.includes(file)) throw fail('Missing required local test in the full inventory: ' + file);
+  }
+  return files.filter(file => required.has(file) || structuralFile(root, file));
+}
+
+function structuralFile(root, file) {
+  return /^\/\/ @structural(?:\r?\n|$)/.test(readFileSync(join(root, file), 'utf8'));
+}
+
 // The two groups share a plan, so a stopped run still names files that never started.
 // Diagnostics are optional. Never retry a group or change its result to recover them.
 function progressOptions(root, files) {
@@ -172,7 +206,7 @@ export function runOrdered(files, root = ROOT, env = process.env, platform = pro
   }
   const structural = [], remaining = [];
   for (const file of files) {
-    const marked = /^\/\/ @structural(?:\r?\n|$)/.test(readFileSync(join(root, file), 'utf8'));
+    const marked = structuralFile(root, file);
     (marked ? structural : remaining).push(file);
   }
   if (platform === 'win32') {
@@ -323,12 +357,19 @@ export function main(args = process.argv.slice(2)) {
     return 0;
   }
   if (command === 'list') { console.log(shardFiles(shardById(rest[0])).join('\n')); return 0; }
-  if (command === 'run-ordered') {
-    if (rest.length || !process.env.npm_execpath) throw usage('Run the complete check through npm run check without arguments.');
+  if (command === 'run-ordered' || command === 'run-local') {
+    const local = command === 'run-local';
+    if (rest.length || !process.env.npm_execpath) throw usage(local
+      ? 'Run the pre-commit selection through npm run check:local without arguments.'
+      : 'Run the complete check through npm run check without arguments.');
     const files = packageTestFiles();
     const problems = assignmentProblems(ROOT, files);
     if (problems.length) throw fail('The Windows shard assignment does not match package.json:\n- ' + problems.join('\n- '));
-    return runOrdered(files);
+    if (!local) return runOrdered(files);
+    const selected = localTestFiles(files);
+    console.log('Local pre-commit selection: ' + selected.length + ' of ' + files.length + ' files. Full CI still required.');
+    console.log('Selected: ' + selected.join(', '));
+    return runOrdered(selected);
   }
   if (command === 'run') {
     // tests/package.test.mjs requires npm's environment (npm_execpath), so shards run through `npm run test:shard`.
@@ -352,7 +393,7 @@ export function main(args = process.argv.slice(2)) {
     console.log('All ' + SHARDS.length + ' Windows shards passed and covered package.json\'s ' + packageTestFiles().length + ' test files exactly once.');
     return 0;
   }
-  throw usage('Usage: node scripts/test-shards.mjs check | run-ordered | list <shard> | run <shard> --result <file> [--source SHA:RUN_ID] | mark-packaging --result <file> --bundle <hash> | aggregate --dir <dir> --bundle <hash> [--source SHA:RUN_ID]');
+  throw usage('Usage: node scripts/test-shards.mjs check | run-ordered | run-local | list <shard> | run <shard> --result <file> [--source SHA:RUN_ID] | mark-packaging --result <file> --bundle <hash> | aggregate --dir <dir> --bundle <hash> [--source SHA:RUN_ID]');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

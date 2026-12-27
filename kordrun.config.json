@@ -28,7 +28,7 @@
           "argv": [
             "npm.cmd",
             "run",
-            "check"
+            "check:local"
           ]
         }
       }
