@@ -74,27 +74,35 @@ async function main(specFile) {
   let links = 0, opens = 0;
   if (forcedLinkCode || denial) {
     const { linkSync, openSync, renameSync: rename } = fs;
+    let displaced = false;
     if (denial?.displace) {
-      // Only a stale displacement can consume the sharing violation. Let the
-      // initial publication see EEXIST before denying the fresh publication.
       let denied = false;
       fs.renameSync = (src, dest) => {
-        if (src === spec.file && dest.startsWith(spec.file + '.stale-') && (!denied || denial.displace === 'always')) {
+        if (src !== spec.file || !dest.startsWith(spec.file + '.stale-')) return rename(src, dest);
+        if (!denied || denial.displace === 'always') {
           denied = true;
           throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
         }
-        return rename(src, dest);
+        rename(src, dest);
+        displaced = true;
       };
     }
     let target = denial?.confirmation ? null : denial?.path ?? spec.file;
+    let plantedPrimary = !!denial?.displace;
     fs.linkSync = (src, dest) => {
+      // Windows can deny hard links with EPERM even for an existing destination.
+      // Make only the initial collision deterministic, before any forced denial.
+      if (plantedPrimary && dest === spec.file) {
+        plantedPrimary = false;
+        if (existsSync(dest)) throw Object.assign(new Error('Planted lock'), { code: 'EEXIST' });
+      }
       // A fresh fallback publication derives its confirmation guard from the new file's identity.
       if (denial?.confirmation && dest.startsWith(spec.file + '.break-')) target = dest;
       if (denial?.blockGuard && dest.startsWith(spec.file + '.break-')) {
         if (!existsSync(dest)) writeFileSync(dest, 'partial', { flag: 'wx' });
         return linkSync(src, dest);
       }
-      if (!forcedLinkCode && (dest !== denial.path || (denial.displace && existsSync(dest)))) return linkSync(src, dest);
+      if (!forcedLinkCode && dest !== denial.path) return linkSync(src, dest);
       links++;
       throw Object.assign(new Error('Hard links unavailable'), { code: denial?.link ?? forcedLinkCode });
     };
@@ -112,6 +120,8 @@ async function main(specFile) {
     fs.openSync = (path, flags, ...args) => {
       if (flags === 'wx' && path === target) {
         opens++;
+        // Count unexpected early opens but reserve EACCES for after the real rename.
+        if (denial?.displace && !displaced) return openSync(path, flags, ...args);
         const code = denial?.persistent ? 'EPERM' : denial?.errors?.[opens - 1];
         if (code) throw Object.assign(new Error('Exclusive open denied'), { code });
         if (denial?.close) {

@@ -813,17 +813,19 @@ test('a blocked confirmation leaves the publication unconfirmed, without an I/O 
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, run.pid);
 });
 
-for (const displace of ['always', 'once']) {
-  test('stale displacement ' + (displace === 'always' ? 'times out' : 'succeeds before a fresh denial'), async t => {
+for (const [displace, forcedLinkCode] of [['always'], ['once'], ['always', 'EPERM'], ['once', 'EPERM']]) {
+  const outcome = displace === 'always' ? 'times out' : 'succeeds before a fresh denial';
+  test('stale displacement ' + outcome + (forcedLinkCode ? ' without hard links' : ''), async t => {
     const { dir, file, bytes } = plant(t, schema1(earlierBoot()));
     const ctl = join(dir, 'ctl');
     mkdirSync(ctl);
     const denial = { displace, path: file, link: 'EPERM', errors: ['EACCES'] };
-    const run = await runChild({ name: 'busy', file, ctl, denial, pollMs: 7, guardWaitMs: 7 });
+    const run = await runChild({ name: 'busy', file, ctl, denial, forcedLinkCode, pollMs: 7, guardWaitMs: 7 });
     assert.equal(run.code, 0, diagnostics([run]));
     const { held, diagnostic: d, pauses, opens } = run.result;
     assert.equal(held, false);
     assert.deepEqual(pauses, [[0, 7]]);
+    if (forcedLinkCode) assert.equal(run.result.links, displace === 'always' ? 1 : 2, 'guard and any fresh publication must use fallback');
     assert.equal(d.recovery_attempted, true);
     assert.equal(d.open_attempts, opens);
     if (displace === 'always') {
