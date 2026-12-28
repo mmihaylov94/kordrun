@@ -15,7 +15,7 @@
 //   pauseGuard  'written' pauses after writing the first guard temp, 'both' also pauses just before the write
 //   pauseReplacement  pause before publishing the replacement lock after stale recovery
 //   forcedLinkCode  fail every link with this code, leaving real exclusive opens intact
-//   denial      inject link/open failures for one exact destination, counting each publication attempt
+//   denial      inject link/open failures for one destination, recording attempts and pauses on a fake clock
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -85,7 +85,8 @@ async function main(specFile) {
     fs.openSync = (path, flags, ...args) => {
       if (flags === 'wx' && path === target) {
         opens++;
-        if (denial && (opens === 1 || denial.persistent)) throw Object.assign(new Error('Exclusive open denied'), { code: denial.open });
+        const code = denial?.persistent ? 'EPERM' : denial?.errors[opens - 1];
+        if (code) throw Object.assign(new Error('Exclusive open denied'), { code });
       }
       return openSync(path, flags, ...args);
     };
@@ -111,6 +112,24 @@ async function main(specFile) {
     syncBuiltinESMExports();
   }
   const deps = realDeps({ testExit: point => { if (spec.crashAt && point === spec.crashAt) { mark(spec.name + '.crashing'); process.exit(75); } } });
+  const pauses = [];
+  if (denial) {
+    let elapsed = 0;
+    deps.monotonic = () => elapsed;
+    deps.pause = ms => {
+      pauses.push([opens, ms]);
+      elapsed += ms;
+      if (denial.replacement && pauses.length === 1) {
+        // Publish the live parent's record without using the contender's instrumented 'wx'.
+        const { O_CREAT, O_EXCL, O_WRONLY } = fs.constants;
+        writeFileSync(spec.file, JSON.stringify(denial.replacement), { flag: O_CREAT | O_EXCL | O_WRONLY });
+      }
+    };
+    if (denial.replacement) {
+      deps.platform = denial.replacement.machine.platform;
+      deps.processStart = pid => pid === denial.replacement.pid ? { ms: denial.replacement.owner_start_ms } : 'unknown';
+    }
+  }
   if (spec.barrier && !waitFor([spec.barrier], 60000)) { mark(spec.name + '.result.json', JSON.stringify({ error: 'barrier timeout' })); process.exit(3); }
   const result = module.acquireOwnerLock({ file: spec.file, label: spec.label, kind: spec.kind, waitMs: spec.waitMs ?? 0, guardWaitMs: spec.guardWaitMs ?? 5000, pollMs: spec.pollMs ?? 25, deps });
   const errors = [];
@@ -127,7 +146,7 @@ async function main(specFile) {
     if (spec.hold) { mark(spec.name + '.acquired'); waitFor(['stop'], 120000); }
     result.release();
   }
-  mark(spec.name + '.result.json', JSON.stringify({ held: result.held, token: result.token ?? null, verdict: result.report?.verdict ?? null, reason: result.report?.reason ?? null, code: result.report?.code ?? null, pid: process.pid, links, opens, errors }));
+  mark(spec.name + '.result.json', JSON.stringify({ held: result.held, token: result.token ?? null, verdict: result.report?.verdict ?? null, reason: result.report?.reason ?? null, code: result.report?.code ?? null, pid: process.pid, links, opens, pauses, errors }));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

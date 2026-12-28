@@ -439,9 +439,11 @@ and its file identity stayed unchanged for 5 s. The first matching row wins; onl
   has exited. For a complete lock or guard record, the PID must match the filename and rows 2–7 must give
   `dead`. For an incomplete record, the PID in the filename must no longer exist (`ESRCH`). Cleanup leaves
   live and unverifiable writers’ files alone, with no age threshold or extra wait.
-- **Exclusive creation on Windows.** When publishing a lock or guard, the writer retries the exclusive open
-  (`wx`) only if both the hard link and the first open return `EPERM`. It tries once more immediately.
-  An existing file still blocks creation, and a persistent denial remains an error.
+- **Exclusive creation on Windows.** If the hard link and the first exclusive open (`wx`) both return `EPERM`
+  when publishing a lock or guard, the writer retries `wx` immediately. If that also returns `EPERM`, the writer
+  waits one poll interval capped by `guardWaitMs` and tries `wx` one final time. This last attempt requires a
+  positive, finite delay, so `guardWaitMs=0` allows only the immediate retry. At any step, `EEXIST` sends the
+  writer back to the usual owner or guard checks. A persistent denial remains an error.
 - **Sharing violations** (Windows: `EBUSY`, `EPERM`, `EACCES` while another program holds the dead lock or an
   acknowledged outbox file open) are retried for up to 5 s. The retry is reported as `retry: { code, attempts,
   waited_ms }` (inside `lock` for a lock, as `outbox_retry` for the outbox), also when it succeeded. If it still fails

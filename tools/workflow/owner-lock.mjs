@@ -332,6 +332,12 @@ function invalidStale(info, ctx) {
 // ------------------------------------------------------------------------------------------------------------------
 // Publication, guards and recovery
 
+// Lock and guard publication share the caller's poll interval and sharing limit.
+function publicationContext(deps, guardWaitMs, pollMs) {
+  const delay = Math.min(guardWaitMs, pollMs);
+  return { ...resolveDeps(deps), openRetryMs: Number.isFinite(delay) ? delay : 0 };
+}
+
 /**
  * Exclusive creation with the full content: a written temporary file hard-linked into place. `point` names the test crash
  * point after the temporary file is written. -> { status: 'created' | 'exists' } | { status: 'created-unlinked', identity }
@@ -348,13 +354,17 @@ function createExclusive(path, content, ctx, point = null) {
     if (error?.code === 'EEXIST') return { status: 'exists' };
     if (!NO_HARD_LINKS.has(error?.code)) return { status: 'error', code: error?.code ?? 'error' };
     let fd;
-    // On Windows contention can coincide with EPERM on both the
-    // link and the exclusive open. Recheck that exact pair once, still
-    // exclusively. No sleep, no new deadline, and a real denial propagates.
+    // Windows contention can outlast two back-to-back exclusive opens. Only
+    // after EPERM on the link and both opens, allow one poll before a final
+    // exclusive attempt. EEXIST always returns to normal owner/guard checks.
+    const retry = ctx.platform === 'win32' && error.code === 'EPERM';
     for (let attempt = 0; ; attempt++) {
       try { fd = openSync(path, 'wx'); break; } catch (second) {
         if (second?.code === 'EEXIST') return { status: 'exists' };
-        if (attempt === 0 && ctx.platform === 'win32' && error.code === 'EPERM' && second?.code === 'EPERM') continue;
+        if (retry && second?.code === 'EPERM') {
+          if (attempt === 0) continue;
+          if (attempt === 1 && ctx.openRetryMs > 0) { ctx.pause(ctx.openRetryMs); continue; }
+        }
         return { status: 'error', code: second?.code ?? 'error' };
       }
     }
@@ -586,7 +596,7 @@ const errorFields = (code, extra = {}) => ({ verdict: 'error', reason: SHARING_C
  */
 export function acquireOwnerLock({ file, label, kind, waitMs = 0, guardWaitMs = 5000, pollMs = 50, expensive = true, deps } = {}) {
   try {
-    const ctx = resolveDeps(deps);
+    const ctx = publicationContext(deps, guardWaitMs, pollMs);
     const name = basename(file);
     const started = ctx.monotonic();
     const token = randomUUID();
@@ -714,7 +724,7 @@ export function inspectOwnerLock({ file, label, kind, deps } = {}) {
  */
 export function removeJudgedLock({ file, label, kind, token, identity, guardWaitMs = 5000, pollMs = 50, deps } = {}) {
   try {
-    const ctx = resolveDeps(deps);
+    const ctx = publicationContext(deps, guardWaitMs, pollMs);
     const state = readLock(file, kind);
     if (state.missing) return { removed: false, report: null };
     const info = statInfo(file);
