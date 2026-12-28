@@ -1025,6 +1025,10 @@ test('F2 an unverifiable launcher.lock over 16 runs: exit 5 every run, nothing p
   const planted = foreignLockText(rg);
   const steps = await lockTimeline(rg, at(0, 75));
   assert.equal(steps.length, 16);
+  const { diagnostic } = steps[0].latest.lock;
+  assert.equal(diagnostic.stage, 'owner-check');
+  assert.equal(diagnostic.verdict, 'unverifiable');
+  assert.ok(!JSON.stringify(diagnostic).includes(JSON.parse(planted).token));
   assert.deepEqual(steps.map(step => step.exit), steps.map(() => 5), 'every run exits 5');
   assert.equal(rg.calls.probes, 0, 'a run that does not hold the lock never probes');
   assert.equal(rg.calls.spawns.length, 0, 'and never syncs');
@@ -1057,6 +1061,9 @@ test('F2 a live launcher.lock older than the longest possible run is stuck: exit
   assert.ok(steps.every(step => step.exit === 5), 'exit codes ' + steps.map(step => step.exit));
   assert.deepEqual(steps.filter(step => step.sent.length).map(step => [step.min, step.sent.length]), [[10, 1]], 'decision 003 R2: the ledger time is the lock creation (3 h ago), so the notice is due at the third keyed run');
   assert.equal(stuck.calls.spawns.length, 0);
+  const notice = steps.flatMap(step => step.sent)[0].body;
+  assert.match(notice, /verify the scheduled task and process identity/i);
+  assert.doesNotMatch(notice, /end that process/i);
   const since = alertFiles(stuck).find(name => name.endsWith('.since'));
   assert.ok(since && Math.abs(Date.parse(readFileSync(join(stuck.root, 'alerts', since), 'utf8').trim()) - (T0 - 3 * HOUR)) <= 2000, 'the since marker is the lock creation time');
 });
@@ -1148,6 +1155,7 @@ test('F2 status shows the blocked launcher.lock: exit 4, a launcher_lock block w
   let status = readLauncherStatus({ root: rg.root, config: rg.config, nowMs: rg.clock.now });
   assert.equal(status.exitCode, 4, 'a pre-lock condition is exit 4 from the first blocked run');
   assert.equal(status.status.launcher_lock.verdict, 'unverifiable');
+  assert.equal(status.status.launcher_lock.diagnostic.stage, 'owner-check');
   assert.equal(status.status.launcher_lock.reason, 'another-machine-or-os');
   assert.equal(status.status.launcher_lock.holder_pid, 987654);
   assert.equal(typeof status.status.launcher_lock.since, 'string');

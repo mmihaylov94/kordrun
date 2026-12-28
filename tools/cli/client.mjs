@@ -8,11 +8,11 @@ import { renameWithRetry } from '../../scripts/plugin-package.mjs';
 import { pathWithin } from '../workflow/machine-local.mjs';
 import { acquireOwnerLock } from '../workflow/owner-lock.mjs';
 import { COMPAT, checkCompatibility } from './compat.mjs';
-import { fail, toRefusal } from './errors.mjs';
+import { fail, lockError, refusalLock, toRefusal } from './errors.mjs';
 import { compareVersions, EXIT, exitForReason, homeOf, newResult, refuse } from './lifecycle.mjs';
 import { readRelease, sha256, sha256File, verifyPackage } from './release.mjs';
 import { MAX_TARBALL_BYTES } from './tar.mjs';
-import { readHomeLock, readState, withHomeLock } from './state.mjs';
+import { lockStat, readHomeLock, readState, withHomeLock } from './state.mjs';
 import { packageRoot, withArchive, stagePackage, switchPackage, finishPackage, verifyCommand } from './client-package.mjs';
 import { checkRemoved, inspectProviders, withProviderLocks, preflightProviders, applyProviders, verifyProviders, commitProviders } from './client-providers.mjs';
 
@@ -324,8 +324,8 @@ async function operate(ctx, deps, paths, action, result) {
   const state = readState(paths.home);
   const existing = { codex: !!current.codex, claude: !!current.claude, collector: !!current.collector };
   describe(result, current, existing, active);
-  if (readOnly && (readHomeLock(paths.home) || stat(paths.lock) ||
-      (current.locations.codex && stat(join(current.locations.codex, 'install.lock'))))) {
+  if (readOnly && (readHomeLock(paths.home) || lockStat(paths.lock, 'cli-prefix', 'client-' + action) ||
+      (current.locations.codex && lockStat(join(current.locations.codex, 'install.lock'), 'codex-install', 'client-' + action)))) {
     result.warnings.push({ reason: 'kordrun-locked', message: 'A lock is present. Wait for any active changes and recheck before applying.' });
   }
   if (history && !same(history.current, active)) fail('mixed-versions', 'The CLI changed outside client management. Restore the recorded CLI package first.');
@@ -408,13 +408,13 @@ export async function client(ctx, deps) {
     const run = () => operate(ctx, deps, paths, action, result);
     if (['status', 'doctor', 'plan'].includes(action)) return await run();
     const lock = acquireOwnerLock({ file: paths.lock, kind: 'kordrun-client', label: 'CLI prefix' });
-    if (!lock.held) fail('kordrun-locked', 'Another client operation may own the CLI prefix. Retry when it finishes.');
+    if (!lock.held) throw lockError('cli-prefix', 'client-' + action, lock.report?.diagnostic);
     try {
       // A lost installation record can mean the entire home disappeared.
       // Refuse stranded live files before creating the home for its lock.
       if (!stat(home) && !stat(paths.marker)) checkRemoved(ctx, null, inspectProviders(ctx));
       mkdirSync(home, { recursive: true, mode: 0o700 });
-      return await withHomeLock(home, 'client', run);
+      return await withHomeLock(home, 'client', run, 'client-' + action);
     } finally { lock.release(); }
   } catch (error) {
     const pending = result.details.recovery;
@@ -423,7 +423,9 @@ export async function client(ctx, deps) {
     ];
     if (pending) result.next.push('Run kordrun client recover, using the trusted bootstrap with --prefix if the CLI is unavailable.');
     if (refusals.some(item => item.component === 'compat')) result.details.compatibility = 'incompatible';
-    return refuse(result, refusals.map(({ component, reason, message }) => ({ component, reason, message })),
+    return refuse(result, refusals.map(({ component, reason, message, lock }) => ({
+      component, reason, message, ...(lock && { lock: refusalLock(lock) }),
+    })),
       pending ? EXIT.RESTORE_FAILED : exitForReason(refusals[0].reason));
   }
 }

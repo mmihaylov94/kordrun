@@ -315,6 +315,8 @@ test('AC-09/AC-23: service and project honor the home lock; the lock names the h
     for (const args of [['service', 'stop'], ['service', 'start'], ['project', 'register', repo], ['project', 'unregister', repo], ['update'], ['remove'], ['recover']]) {
       const run = await runCli(world, pkg, withHome(world, ...args));
       assertRefused(run, 'kordrun-locked', { component: 'state' });
+      assert.equal(run.result.refusals[0].lock.scope, 'management-home');
+      assert.equal(run.result.refusals[0].lock.operation, args.slice(0, 2).join('-'));
       assert.match(run.result.refusals[0].message, /process \d+/);
       assert.doesNotMatch(run.result.refusals[0].message, /[A-Za-z]:\\/, 'no path in the message');
     }

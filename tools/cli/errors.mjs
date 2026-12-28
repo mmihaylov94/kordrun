@@ -1,6 +1,8 @@
 // Kordrun CLI errors: one class carrying a stable machine reason, the component it belongs to and a sentence.
 // Messages never contain absolute paths; callers build them from fixed text and sanitized values only.
 
+import { lockDiagnostic } from '../workflow/owner-lock.mjs';
+
 // Default component per reason (plan revision 2, section 2 "Full refusal reason list"). A few reasons exist in
 // more than one component (content-changed, missing-files, unowned-files); the default is `release`, and plugin
 // errors converted with fromPluginError() carry `plugin`.
@@ -36,6 +38,7 @@ export class KordrunError extends Error {
     super(text, fields.cause !== undefined ? { cause: fields.cause } : undefined);
     this.name = 'KordrunError';
     this.reason = reason;
+    if (fields.lock) this.lock = refusalLock(fields.lock);
     this.component = typeof fields.component === 'string' && fields.component ? fields.component : componentFor(reason);
   }
 }
@@ -56,9 +59,60 @@ export function fromPluginError(error, prefix = '') {
   return error;
 }
 
-/** `{component, reason, message}` for the CLI result's `refusals` array. */
+// The operator's LockReport contains private identity and unlock data. Project only
+// the diagnostic, including when a caller supplies an incomplete or older report.
+const SCOPES = new Map([
+  ['cli-prefix', 'CLI prefix'], ['codex-install', 'Codex installation'], ['management-home', 'management home'],
+]);
+const OPERATIONS = new Set([
+  'client-status', 'client-doctor', 'client-plan', 'client-apply', 'client-rollback', 'client-recover',
+  'codex-setup', 'codex-update', 'codex-remove', 'codex-rollback', 'codex-recover',
+  'init', 'update', 'rollback', 'recover', 'remove', 'permissions-apply', 'permissions-remove',
+  'service-start', 'service-stop', 'project-register', 'project-unregister', 'telemetry-setup', 'telemetry-revert',
+]);
+
+export function refusalLock(value, scope = value?.scope, operation = value?.operation) {
+  return {
+    scope: SCOPES.has(scope) ? scope : null,
+    operation: OPERATIONS.has(operation) ? operation : null,
+    ...lockDiagnostic(value),
+  };
+}
+
+function lockMessage(lock, pid) {
+  const { stage, code, reason, verdict, open_attempts: opens } = lock;
+  const label = SCOPES.get(lock.scope) ?? 'operation';
+  const attempts = opens > 0 ? opens + (opens === 1 ? ' exclusive open' : ' exclusive opens') : null;
+  const facts = [...new Set([stage, lock.guard_stage, reason, lock.guard_reason, code, attempts].filter(Boolean))].join(', ');
+  const prefix = (stage === 'owner-stat' ? 'Could not inspect the ' : 'Could not acquire the ') + label + ' lock' + (facts ? ' (' + facts + ')' : '') + '. ';
+  const conflict = lock.unconfirmed ? 'Lock publication was not confirmed. ' : 'Recovery is blocked. ';
+  if (reason === 'home-appeared') return prefix + 'The management home appeared during setup. Retry the command.';
+  if (reason === 'lock-changed') return prefix + 'The lock changed during inspection. Retry shortly.';
+  if (lock.blocked || lock.unconfirmed) {
+    return prefix + conflict +
+      (code ? 'Check permissions and open handles, then retry.' : 'Wait and retry. If this persists, check for unfinished operations.');
+  }
+  if (reason === 'fs-error' || code) return prefix + 'Check folder permissions and open handles, then retry.';
+  if (verdict === 'live') {
+    const holder = lock.scope === 'management-home' && Number.isSafeInteger(pid) && pid > 0 ? 'process ' + pid : 'the owner';
+    return prefix + 'Kordrun treats ' + holder + ' as live. Wait for it to finish and retry.';
+  }
+  if (reason === 'invalid-record') return prefix + 'The record is invalid or incomplete. Wait and retry. If this persists, check the installation.';
+  if (verdict === 'unverifiable' || verdict === 'unverified') {
+    return prefix + 'The owner could not be verified. Check for active operations wherever this installation is shared before retrying.';
+  }
+  return prefix + 'Check for unfinished operations and retry.';
+}
+
+export function lockError(scope, operation, diagnostic, { pid, reason = 'kordrun-locked', component = 'state' } = {}) {
+  const lock = refusalLock(diagnostic, scope, operation);
+  return new KordrunError({ reason, component, message: lockMessage(lock, pid), lock });
+}
+
+/** A refusal with optional lock diagnostics for the CLI result's `refusals` array. */
 export function toRefusal(error) {
-  if (error instanceof KordrunError) return { component: error.component, reason: error.reason, message: error.message };
+  if (error instanceof KordrunError) return { component: error.component, reason: error.reason, message: error.message,
+    ...(error.lock && { lock: refusalLock(error.lock) }) };
   const converted = fromPluginError(error);
   if (converted instanceof KordrunError) return toRefusal(converted);
   return null;

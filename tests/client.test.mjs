@@ -1,11 +1,145 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tempDir } from './config-fixtures.mjs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../tools/cli/main.mjs';
 import { dataDirId } from '../tools/workflow/collector.mjs';
 import { freePort, readJson } from './kordrun-fixtures.mjs';
 import { A, B, input, install, selection, result } from './client-fixtures.mjs';
+
+test('lock diagnostics discard untrusted report fields and represent missing facts explicitly', async () => {
+  const { lockError, toRefusal } = await import('../tools/cli/errors.mjs');
+  const secret = 'PRIVATE_FIXTURE_CODE';
+  for (const data of [null, {}, { stage: secret, reason: secret, code: secret, verdict: secret,
+    token: secret, identity: secret, label: secret, guidance: secret, open_attempts: -2,
+    waited_ms: Number.MAX_SAFE_INTEGER, recovery_attempted: 'true', stack: secret }]) {
+    const refusal = toRefusal(lockError(secret, secret, data));
+    assert.equal(refusal.reason, 'kordrun-locked');
+    assert.ok(!JSON.stringify(refusal).includes(secret));
+    for (const field of ['scope', 'operation', 'stage', 'reason', 'code', 'verdict', 'open_attempts', 'waited_ms', 'recovery_attempted']) {
+      assert.equal(refusal.lock[field], null, field);
+    }
+    assert.doesNotMatch(refusal.message, /is running|is held by/);
+  }
+});
+
+test('guarded takeover of a dead home owner reports a conflicting claim without removing it', async t => {
+  const { withHomeLock } = await import('../tools/cli/state.mjs');
+  const home = tempDir(t, 'kr-claim-');
+  const path = join(home, 'kordrun.lock');
+  let owner;
+  await withHomeLock(home, 'update', () => { owner = readJson(path); });
+  const pid = process.pid + 1;
+  t.mock.method(process, 'kill', (target, signal) => {
+    assert.deepEqual([target, signal], [pid, 0]);
+    throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  });
+  writeFileSync(path, JSON.stringify({ ...owner, pid, command: 'secret command' }));
+  writeFileSync(path + '.takeover', 'private claim');
+  await assert.rejects(withHomeLock(home, 'rollback', () => assert.fail('must refuse')), error => {
+    assert.equal(error.reason, 'kordrun-locked');
+    assert.equal(error.lock.stage, 'home-takeover');
+    assert.equal(error.lock.blocked, true);
+    assert.equal(error.lock.recovery_attempted, true);
+    assert.doesNotMatch(JSON.stringify(error) + error.message, /secret command|private claim/);
+    return true;
+  });
+  assert.equal(readJson(path).token, owner.token);
+  assert.equal(readFileSync(path + '.takeover', 'utf8'), 'private claim');
+});
+
+test('home process denial protects the lock without suggesting filesystem failure', async t => {
+  const { withHomeLock } = await import('../tools/cli/state.mjs');
+  const home = tempDir(t, 'kr-live-');
+  await withHomeLock(home, 'update', async () => {
+    const path = join(home, 'kordrun.lock');
+    const before = readFileSync(path);
+    const probe = t.mock.method(process, 'kill', (pid, signal) => {
+      assert.deepEqual([pid, signal], [process.pid, 0]);
+      throw Object.assign(new Error('private probe'), { code: 'EPERM' });
+    });
+    await assert.rejects(withHomeLock(home, 'remove', () => assert.fail('must refuse')), error => {
+      assert.equal(error.reason, 'kordrun-locked');
+      assert.equal(error.lock.reason, 'process-denied');
+      assert.equal(error.lock.code, null);
+      assert.equal(error.lock.recovery_attempted, false);
+      assert.doesNotMatch(error.message, /permissions|private probe|EPERM/);
+      return true;
+    });
+    assert.equal(probe.mock.callCount(), 1);
+    assert.deepEqual(readFileSync(path), before);
+  });
+});
+
+test('Codex lock preflight sanitizes the stat error for standalone and client commands', async t => {
+  const f = install(t);
+  const target = join(f.env.CODEX_HOME, 'kordrun', 'install.lock');
+  const stat = fs.lstatSync;
+  let code;
+  try {
+    fs.lstatSync = (path, ...args) => {
+      if (path === target) throw Object.assign(new Error('private preflight ' + target), { code });
+      return stat(path, ...args);
+    };
+    syncBuiltinESMExports();
+    for (const [args, reason, fault] of [
+      [['codex', 'setup'], 'unexpected', 'EACCES'],
+      [['client', 'apply', '--providers', 'codex', ...input(A)], 'client-failed', 'PRIVATE_CODE'],
+    ]) {
+      code = fault;
+      let output;
+      const exit = await main([...args, '--json'], { pkgRoot: f.pkg, env: f.env, out: line => { output = line; } });
+      assert.equal(exit, 1);
+      const refusal = JSON.parse(output).refusals[0];
+      assert.equal(refusal.reason, reason);
+      assert.doesNotMatch(output, /PRIVATE_CODE|private preflight|kr-client-/);
+      const lock = refusal.lock;
+      assert.equal(lock.scope, 'codex-install');
+      assert.equal(lock.operation, args.slice(0, 2).join('-'));
+      assert.deepEqual([lock.stage, lock.code, lock.publication, lock.open_attempts],
+        ['owner-stat', fault === 'EACCES' ? fault : null, null, 0]);
+    }
+  } finally {
+    fs.lstatSync = stat;
+    syncBuiltinESMExports();
+  }
+});
+
+test('management home I/O failures keep each command contract without exposing exceptions', async t => {
+  const f = install(t);
+  const home = f.env.KORDRUN_HOME;
+  mkdirSync(home);
+  const write = fs.writeFileSync;
+  const secret = 'PRIVATE_FIXTURE_CODE';
+  try {
+    fs.writeFileSync = (path, ...args) => {
+      if (path === join(home, 'kordrun.lock')) throw Object.assign(new Error('secret stack ' + home), { code: secret });
+      return write(path, ...args);
+    };
+    syncBuiltinESMExports();
+    for (const [command, action, reason] of [
+      ['client', 'recover', 'client-failed'], ['codex', 'recover', 'unexpected'], ['permissions', 'remove', 'permissions-io-failed'],
+    ]) {
+      let output;
+      const exit = await main([command, action, '--json'], {
+        pkgRoot: f.pkg, env: f.env, managedRoot: join(home, 'policy'), out: line => { output = line; },
+      });
+      assert.equal(exit, 1);
+      const refusal = JSON.parse(output).refusals[0];
+      assert.equal(refusal.reason, reason);
+      assert.doesNotMatch(output, /PRIVATE_FIXTURE_CODE|secret stack/);
+      assert.equal(refusal.lock.scope, 'management-home');
+      assert.equal(refusal.lock.operation, command + '-' + action);
+      assert.equal(refusal.lock.stage, 'exclusive-create');
+      assert.equal(refusal.lock.code, null);
+    }
+  } finally {
+    fs.writeFileSync = write;
+    syncBuiltinESMExports();
+  }
+});
 
 for (const [providers, added] of [['codex', 'Claude'], ['claude', 'Codex'], ['both', 'collector']]) {
   test('global client keeps ' + providers + ' through plan, apply, repeat and rollback', async t => {

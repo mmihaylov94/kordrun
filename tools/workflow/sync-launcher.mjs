@@ -64,7 +64,7 @@ import { performance } from 'node:perf_hooks';
 import { resolveAuditCentral } from './audit-central-config.mjs';
 import { decodeUtf8, parseJson } from './config-json.mjs';
 import { nativeAbsolute, requireOverridesGuard } from './machine-local.mjs';
-import { acquireOwnerLock, removeJudgedLock } from './owner-lock.mjs';
+import { acquireOwnerLock, lockDiagnostic, removeJudgedLock } from './owner-lock.mjs';
 
 export const LAUNCHER_LOCK_KIND = 'kordrun-sync-launcher-lock';
 export const LAUNCHER_LOCK_LABEL = 'sync-launcher/launcher.lock';
@@ -1373,7 +1373,7 @@ export function prelockGuidance(cls, report) {
   const r = isObject(report) ? report : {};
   const unlock = safeToken(r.token) ? ' then run: kordrun sync-launcher unlock --token ' + r.token + '.' : ' then follow "Sync launcher lock" in docs/AUDIT_BACKEND.md.';
   if (cls === 'stuck') {
-    return 'A launcher run (PID ' + (r.holder_pid ?? 'unknown') + ') has held the lock longer than any run can take. End that process, for example by ending the running "Kordrun sync launcher" task in Task Scheduler; the next run then recovers the lock.';
+    return 'Verify the scheduled task and process identity. A reused PID can belong to unrelated work. Wait for the verified owner to exit or escalate to the operator.';
   }
   switch (r.verdict) {
     case 'unverifiable':
@@ -1393,7 +1393,7 @@ export function prelockGuidance(cls, report) {
 export function prelockText({ kind, since, cls, report }) {
   const when = typeof since === 'string' ? since.replace(/\.\d{3}Z$/, 'Z') : 'an earlier run';
   const r = isObject(report) ? report : {};
-  const what = cls === 'stuck' ? 'is held by a launcher run that is stuck' : 'cannot be taken (' + (safeCode(r.verdict) ?? 'error') + (r.reason ? ', ' + safeCode(r.reason) : '') + (r.code ? ', ' + safeCode(r.code) : '') + ')';
+  const what = cls === 'stuck' ? 'has exceeded the expected hold time' : 'cannot be taken (' + (safeCode(r.verdict) ?? 'error') + (r.reason ? ', ' + safeCode(r.reason) : '') + (r.code ? ', ' + safeCode(r.code) : '') + ')';
   const guidance = ' ' + prelockGuidance(cls, r) + DETAILS;
   return kind === 'reminder'
     ? { title: 'Kordrun sync launcher is still failing', body: 'The sync launcher lock has blocked the scheduled audit sync since ' + when + '; it ' + what + '.' + guidance }
@@ -1456,7 +1456,8 @@ function countKeyedLogs(logDir, key, limit) {
 const lockFields = (report, ageMs) => {
   const r = isObject(report) ? report : {};
   return { verdict: safeCode(r.verdict) ?? 'error', reason: safeCode(r.reason), code: safeCode(r.code), holder_pid: Number.isSafeInteger(r.holder_pid) ? r.holder_pid : null,
-    age_ms: Number.isFinite(ageMs) ? ageMs : null, token: safeToken(r.token) ? r.token : null };
+    age_ms: Number.isFinite(ageMs) ? ageMs : null, token: safeToken(r.token) ? r.token : null,
+    ...(r.diagnostic && { diagnostic: lockDiagnostic(r.diagnostic) }) };
 };
 
 /**
@@ -1509,6 +1510,7 @@ function prelockStatus(root) {
   return {
     health: typeof end?.health === 'string' ? end.health : (pre.class === 'stuck' ? 'launcher-stuck' : 'launcher-lock-blocked'),
     lock: { verdict: pre.verdict ?? null, reason: pre.reason ?? null, code: pre.code ?? null, holder_pid: pre.holder_pid ?? null, age_ms: pre.age_ms ?? null,
+      ...(pre.diagnostic && { diagnostic: lockDiagnostic(pre.diagnostic) }),
       since: iso(since), notified: markerTime(base + '.notified') !== null, token: pre.token ?? null, class: pre.class ?? null,
       guidance: prelockGuidance(pre.class, { verdict: pre.verdict, reason: pre.reason, code: pre.code, token: pre.token, holder_pid: pre.holder_pid }) },
   };

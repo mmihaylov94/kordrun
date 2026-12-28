@@ -9,7 +9,7 @@ import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import { lockProcessSpace, sameProcessSpace } from '../workflow/task-record.mjs';
-import { KordrunError } from './errors.mjs';
+import { KordrunError, lockError } from './errors.mjs';
 import { COMPAT } from './compat.mjs';
 
 export const STATE_FILE = 'installation.json';
@@ -18,7 +18,6 @@ export const LOCK_LABEL = '<kordrun-home>/kordrun.lock';
 const LOCK_KIND = 'kordrun-home-lock';
 const CLAIM_KIND = 'kordrun-home-lock-takeover';
 const MAX_STATE_BYTES = 4 * 1024 * 1024;
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 
 const set = value => typeof value === 'string' && value !== '';
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -138,51 +137,46 @@ const createExclusive = (path, content) => {
 };
 const lockPid = info => (isPlainObject(info) && Number.isSafeInteger(info.pid) && info.pid > 0 ? info.pid : null);
 
-function lockedError(info, reason) {
-  const pid = lockPid(info);
-  const since = pid !== null && typeof info.created_at === 'string' && ISO_INSTANT.test(info.created_at) ? ' since ' + info.created_at : '';
-  const what = pid !== null && typeof info.command === 'string' && /^[a-z -]{1,40}$/.test(info.command) ? ' (kordrun ' + info.command + ')' : '';
-  const holder = pid !== null ? 'process ' + pid + since + what : 'an unidentified process';
-  const message = 'Another Kordrun lifecycle command ' + (reason ? 'may be' : 'is') + ' running (home lock held by ' + holder + '); nothing was changed.'
-    + (reason ? ' This command cannot check that holder: ' + reason + '.' : '')
-    + ' Retry when it has finished. If you are sure no Kordrun command is running for this home in any environment that shares it'
-    + ' (another terminal, WSL distribution, container or machine), remove ' + LOCK_LABEL + ' (and ' + LOCK_LABEL + '.takeover if it exists) and retry.';
-  return new KordrunError({ reason: 'kordrun-locked', component: 'state', message });
+// Preserve the distinction between an observed lock conflict and an I/O failure.
+// Only acquisition is wrapped. Errors from the work under the lock pass through.
+class HomeConflict extends Error {
+  constructor(info, reason, code = null) {
+    super(reason);
+    this.pid = lockPid(info);
+    this.code = code;
+  }
 }
 
 function readLock(path) {
   let stat;
   try { stat = lstatSync(path); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  if (!stat.isFile() || stat.size > 4096) throw lockedError(null, 'the lock path is not a small regular file (an invalid lock file)');
+  if (!stat.isFile() || stat.size > 4096) throw new HomeConflict(null, 'invalid-record');
   let text;
   try { text = readFileSync(path, 'utf8'); } catch (error) {
     if (error.code === 'ENOENT') return null;
-    throw lockedError(null, 'the lock file cannot be read (an invalid lock file)');
+    throw new HomeConflict(null, 'fs-error', error.code);
   }
   let info = null;
   try { info = JSON.parse(text); } catch { /* malformed or partly written: never reclaimed */ }
   return { text, info: isPlainObject(info) ? info : null };
 }
 
-// { stale } only for a schema 1 record of our kind, in the caller's own process space, whose PID reports ESRCH.
+// Only a matching schema and process space with ESRCH permits takeover.
 function judgeLock(info) {
-  if (info === null) return { reason: 'the lock record is not a JSON object (it may be malformed or partly written)' };
-  if (info.kind !== LOCK_KIND || info.schema_version !== 1 || !isPlainObject(info.process_space) || lockPid(info) === null) {
-    return { reason: 'the lock record does not identify its process space (an older or malformed lock record)' };
+  if (!info || info.kind !== LOCK_KIND || info.schema_version !== 1 || !isPlainObject(info.process_space) || lockPid(info) === null) {
+    return 'invalid-record';
   }
   const own = lockProcessSpace();
-  if (own === null) return { reason: 'this command cannot identify its own process space on this platform' };
-  if (!sameProcessSpace(own, info.process_space)) {
-    return { reason: 'it ran in another process space (another OS, WSL distribution, container, machine or boot), where this command cannot check its process' };
-  }
-  try { process.kill(info.pid, 0); return { alive: true }; } catch (error) {
-    if (error?.code === 'ESRCH') return { stale: true };
-    if (error?.code === 'EPERM') return { alive: true };
-    return { reason: 'its process could not be checked' };
+  if (own === null) return 'process-space-unknown';
+  if (!sameProcessSpace(own, info.process_space)) return 'other-process-space';
+  try { process.kill(info.pid, 0); return 'owner-alive'; } catch (error) {
+    if (error?.code === 'ESRCH') return 'no-such-process';
+    // EPERM protects the owner too, but cannot confirm the identity.
+    return error?.code === 'EPERM' ? 'process-denied' : 'process-check-failed';
   }
 }
 
-const CHANGED = 'the lock changed while this command was checking it';
+const CHANGED = 'lock-changed';
 function currentText(path) {
   let stat;
   try { stat = lstatSync(path); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
@@ -190,42 +184,83 @@ function currentText(path) {
   try { return readFileSync(path, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-function refuseExisting(path) {
+function refuseExisting(path, facts) {
+  facts.stage = 'owner-read';
   const again = readLock(path);
-  const verdict = again === null ? { reason: CHANGED } : judgeLock(again.info);
-  return lockedError(again?.info ?? null, verdict.stale ? CHANGED : verdict.reason ?? null);
+  facts.stage = 'owner-check';
+  const reason = again === null ? CHANGED : judgeLock(again.info);
+  return new HomeConflict(again?.info, reason === 'no-such-process' ? CHANGED : reason);
 }
 
-function takeOver(path, held, content, command) {
+function takeOver(path, held, content, command, facts) {
+  facts.recovery_attempted = true;
+  facts.stage = 'home-takeover';
   const claim = path + '.takeover';
   const claimContent = JSON.stringify({ kind: CLAIM_KIND, schema_version: 1, command, pid: process.pid, process_space: lockProcessSpace(),
     created_at: new Date().toISOString(), token: randomUUID() }) + '\n';
   if (!createExclusive(claim, claimContent)) {
     let stat = null;
     try { stat = lstatSync(claim); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (stat !== null && (!stat.isFile() || stat.size > 4096)) throw lockedError(held.info, 'the takeover claim path is not a small regular file (an invalid claim file)');
-    throw lockedError(held.info, 'another Kordrun command is taking over this lock');
+    if (stat !== null && (!stat.isFile() || stat.size > 4096)) throw new HomeConflict(held.info, 'invalid-record');
+    throw new HomeConflict(held.info, 'recovery-in-progress');
   }
   try {
-    if (currentText(path) !== held.text) throw lockedError(held.info, CHANGED);
+    if (currentText(path) !== held.text) throw new HomeConflict(held.info, CHANGED);
+    facts.stage = 'displacement';
     unlinkSync(path);
-    if (!createExclusive(path, content)) throw refuseExisting(path);
+    facts.stage = 'exclusive-create';
+    facts.publication++;
+    if (!createExclusive(path, content)) throw refuseExisting(path, facts);
   } finally {
     try { if (readFileSync(claim, 'utf8') === claimContent) unlinkSync(claim); } catch { /* already gone */ }
   }
   return { pid: held.info.pid, created_at: held.info.created_at ?? null };
 }
 
-function acquire(path, content, command) {
+function acquire(path, content, command, facts) {
   if (createExclusive(path, content)) return null;
+  facts.stage = 'owner-read';
   const held = readLock(path);
   if (held === null) {
+    facts.stage = 'exclusive-create';
+    facts.publication++;
     if (createExclusive(path, content)) return null;
-    throw refuseExisting(path);
+    throw refuseExisting(path, facts);
   }
-  const verdict = judgeLock(held.info);
-  if (!verdict.stale) throw lockedError(held.info, verdict.reason ?? null);
-  return takeOver(path, held, content, command);
+  facts.stage = 'owner-check';
+  const reason = judgeLock(held.info);
+  if (reason !== 'no-such-process') throw new HomeConflict(held.info, reason);
+  return takeOver(path, held, content, command, facts);
+}
+
+// Never forward a native exception from a lock probe. The client, permissions
+// and standalone handlers have different existing refusal reasons for I/O.
+function ioRefusal(operation) {
+  if (operation.startsWith('client-')) return { reason: 'client-failed', component: 'client' };
+  if (operation.startsWith('permissions-')) return { reason: 'permissions-io-failed', component: 'permissions' };
+  return { reason: 'unexpected' };
+}
+
+export function lockStat(path, scope, operation) {
+  try { return lstatSync(path, { throwIfNoEntry: false }); } catch (error) {
+    throw lockError(scope, operation, {
+      stage: 'owner-stat', reason: 'fs-error', code: error?.code,
+      recovery_attempted: false, blocked: false, unconfirmed: false, open_attempts: 0,
+    }, ioRefusal(operation));
+  }
+}
+
+function homeLockError(error, facts, operation) {
+  const conflict = error instanceof HomeConflict;
+  const reason = conflict ? error.message : 'fs-error';
+  const blocked = facts.stage === 'home-takeover' || facts.stage === 'displacement';
+  const verdict = blocked ? 'dead' : reason === 'owner-alive' ? 'live'
+    : ['process-space-unknown', 'other-process-space', 'process-denied', 'process-check-failed'].includes(reason) ? 'unverifiable' : null;
+  const options = conflict ? { pid: error.pid } : ioRefusal(operation);
+  return lockError('management-home', operation, {
+    ...facts, verdict, reason, owner_reason: blocked ? 'no-such-process' : verdict ? reason : null,
+    code: error?.code, blocked, unconfirmed: false, open_attempts: 1,
+  }, options);
 }
 
 /** The current lock holder for diagnostics (read-only): null, { invalid: true } or { pid, command, created_at }. */
@@ -251,11 +286,13 @@ function refuseClientPending(home) {
  * proven dead in the caller's own process space is taken over once, under `<home>/kordrun.lock.takeover`, and reported in
  * staleLock. The lock is released in finally, only while it still holds our bytes.
  */
-export async function withHomeLock(home, command, fn) {
+export async function withHomeLock(home, command, fn, operation = command.replace(' ', '-')) {
   const path = join(home, LOCK_FILE);
   const content = JSON.stringify({ kind: LOCK_KIND, schema_version: 1, command, pid: process.pid, process_space: lockProcessSpace(),
     created_at: new Date().toISOString(), token: randomUUID() }) + '\n';
-  const staleLock = acquire(path, content, command);
+  const facts = { stage: 'exclusive-create', publication: 1, recovery_attempted: false };
+  let staleLock;
+  try { staleLock = acquire(path, content, command, facts); } catch (error) { throw homeLockError(error, facts, operation); }
   try {
     if (command !== 'client') refuseClientPending(home);
     return await fn({ staleLock });

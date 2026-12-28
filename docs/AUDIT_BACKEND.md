@@ -397,6 +397,15 @@ namespace). The writer normally publishes the complete record by hard-linking a 
 links are unavailable, it creates the lock exclusively (`wx`), writes the record, then confirms its token under a guard
 for that file identity before claiming ownership. A crash during this fallback can leave an incomplete lock.
 
+For a refused acquisition, inspect `lock.diagnostic` in sync or launcher run
+JSON. The [failure stages and attempt counts](RELEASE.md#diagnose-a-lock-refusal)
+also apply here. The surrounding report identifies the lock. Only the diagnostic
+projection is suitable for sharing. Operator reports can include private tokens,
+file identities and unlock guidance. Keep the full report private. A missing
+diagnostic in older evidence leaves the failure stage unknown. Verification
+output can also be truncated or withheld. A test failure location by itself
+cannot establish a lock verdict.
+
 A lock is **never recovered because it is old**.
 It is recovered only when its owner is proven dead (below) or when it is invalid
 and its file identity stayed unchanged for 5 s. The first matching row wins; only `dead` is recovered:
@@ -825,7 +834,7 @@ an open incident, a pending notification, a stale run or an active `launcher_loc
   on the runs without a window success, so the incident does not reset and alerts much sooner. New mode counts only
   the run's own acknowledged batches and is not affected.
 - A recovery guard (`launcher.lock.break-*`) left by an owner that cannot be verified also blocks `sync-launcher unlock`
-  (outcome `recovering`); it is cleared by hand like the sync lock guards.
+  (outcome `recovering`). Preserve the guard and follow [Safe manual recovery](#safe-manual-recovery).
 
 ## Sync launcher lock
 
@@ -912,12 +921,11 @@ active and no manual `run` is open):
 - **A directory named `launcher.lock`:** remove that empty directory by hand (`unlock` refuses it).
 - **An unreadable lock file or another file system error** (the report shows a code): check the permissions of the state
   folder and that no other program holds the file open, then run again.
-- **A stuck live holder:** end that process, for example by ending the running task in Task Scheduler. The next run
-  recovers the lock as dead. Do not delete the file while the process lives.
-- **An incomplete (invalid) lock file:** wait; it is recovered after 5 s. If it persists, and no launcher runs, delete it
-  by hand.
-- Anything that `unlock` cannot name (an invalid lock has no token, a stuck recovery guard or claim) is cleared by hand
-  only after confirming that no launcher runs: see [Safe manual recovery](#safe-manual-recovery).
+- **A stuck live holder:** Verify the scheduled task and process identity before intervening. A reused PID can
+  belong to unrelated work. Wait for the verified owner to exit or escalate to the operator.
+- **An incomplete (invalid) lock file:** wait for automatic recovery after the
+  identity has stayed unchanged for five seconds. If it persists or a guard
+  cannot be verified, preserve the files and escalate to the operator.
 
 ## Safe manual recovery
 
@@ -943,16 +951,14 @@ Nothing here is automated, and every step is safe to repeat. Check first, change
    that shares the store. A `live` lock is refused; wait for it.
 6. **A recovery guard is stuck** (the lock report keeps showing `recovering` / `guard-unverifiable`, also from
    `runtime sync unlock`). The guard's owner cannot be verified, for example because it was left by another machine or OS.
-   Only when no Kordrun sync of that task runs on any machine, delete the `<lock>.break-*` guard file(s) next to the
-   lock in the task's sync folder by hand (the report does not name the files), then run `runtime sync` again.
+   Check for active recoveries on every environment sharing the store. Wait and retry.
+   Preserve the guard and escalate persistent conflicts to the operator.
    **Residual risk:** a stuck recovery guard (of a sync lock, or `launcher.lock.break-*` for the launcher lock) is the
    one case Kordrun cannot clear itself or through an unlock command.
 7. **The launcher lock is blocked or stuck** (`kordrun sync-launcher status` shows `launcher_lock`, or runs exit 5; a
    notice titled `Kordrun sync launcher needs attention` arrived). Follow the case in
-   [Sync launcher lock](#sync-launcher-lock): `kordrun sync-launcher unlock --token <token from status>` for an
-   unverifiable or recovering lock, remove an empty directory by hand, check permissions for an unreadable file, or end
-   the process or the running task for a stuck holder. Rarely a `live` lock names an owner that died within 5 s of
-   starting whose PID was reused by another process; it stays until that process exits, and then reads as stuck.
+   [Sync launcher lock](#sync-launcher-lock). Verify the scheduled task and process identity.
+   A reused PID can belong to unrelated work. Wait for the owner to exit or escalate to the operator.
 8. **A task was removed on purpose and `task-missing` keeps the incident open** (or a project's tasks were all removed
    and `listing-empty` does). There is **no command to acknowledge a removed task**, and `state.json` must not be edited
    by hand. The condition clears only when the task is listed again and observed `resolved` or `progressing`, so:

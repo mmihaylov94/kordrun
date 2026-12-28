@@ -167,6 +167,10 @@ test('AC4 row 8: the start-time rule is one-sided: schema 2 dead only when the p
   const edge = at(START + 5000);
   assert.equal(edge.result.held, false, '5000 ms after is still the owner');
   assert.equal(edge.result.report.verdict, 'live');
+  const d = edge.result.report.diagnostic;
+  assert.deepEqual([d.stage, d.verdict, d.reason, d.code], ['owner-check', 'live', 'owner-alive', null]);
+  assert.equal(d.recovery_attempted, false);
+  assert.deepEqual(edge.calls.processStart, [4321]);
   const before = at(START - 600000);
   assert.equal(before.result.held, false, 'a process created before the owner started must be the owner');
   assert.equal(before.result.report.verdict, 'live');
@@ -371,6 +375,9 @@ test('AC28 / m1: with expensive false the lookup is never made: after the poll t
   const run = acquire(t, record(), { alive: true, processStart: { ms: START + 99_999 } }, { waitMs: 500, expensive: false });
   assert.equal(run.calls.processStart.length, 0, 'no lookup on the observer path');
   expectBusy(run, 'unverified', null, 'a lock that would need the lookup');
+  const d = run.result.report.diagnostic;
+  assert.deepEqual([d.stage, d.verdict, d.reason], ['owner-check', 'unverified', 'lookup-deferred']);
+  assert.equal(d.waited_ms, 500);
   assert.ok(run.calls.pause.length >= 1, 'the poll for release still happens');
   const cheap = acquire(t, record({ machine: { host_hash: 'ffffffffffffffff' } }), { alive: true }, { waitMs: 500, expensive: false });
   expectBusy(cheap, 'unverifiable', 'another-machine-or-os', 'a cheap verdict is still given');
@@ -395,6 +402,7 @@ test('AC5: an empty, partial or ownerless lock is invalid: invalid-young for 5 s
     const young = acquire(t, text, { alive: true }, { ageMs: 0 });
     assert.equal(young.result.held, false, label + ': a young invalid lock may be mid-creation by an older runtime');
     assert.equal(young.result.report.verdict, 'invalid-young', label);
+    assert.equal(young.result.report.diagnostic.verdict, 'invalid-young', label);
     assert.equal(readFileSync(young.file, 'utf8'), text);
     const old = acquire(t, text, { alive: true }, { ageMs: 60000 });
     assert.equal(old.result.held, true, label + ': an old invalid lock names no owner and is recovered');
@@ -455,6 +463,7 @@ test('removeJudgedLock removes only the named instance, and never a live one', t
   const refused = removeJudgedLock({ file: live.file, label: LABEL, kind: KIND, token: live.token, deps: d.deps });
   assert.equal(refused.removed, false, 'a live owner is never unlocked by hand');
   assert.equal(refused.report.verdict, 'live');
+  assert.equal(refused.report.diagnostic.verdict, 'live');
   assert.equal(readFileSync(live.file, 'utf8'), live.bytes);
 });
 
@@ -477,6 +486,8 @@ test('review major 1: a guard with this process\'s PID but another host or platf
   for (const [what, machine] of [['another host identity', { host_hash: hostHashOf('another-host') }], ['another platform', { platform: 'linux' }]]) {
     const run = guardRun(t, { machine: { platform: 'win32', host_hash: HASH, boot_id: null, pid_namespace: null, ...machine } });
     expectBusy(run, 'recovering', 'guard-unverifiable', 'a guard of our PID with ' + what);
+    const d = run.result.report.diagnostic;
+    assert.deepEqual([d.stage, d.verdict, d.blocked, d.recovery_attempted], ['recovery-guard', 'dead', true, true]);
     assert.equal(readFileSync(run.guardFile, 'utf8'), run.guardBytes, what + ': the foreign guard is left in place');
   }
 });
@@ -693,6 +704,13 @@ for (const persistent of [false, true]) {
     if (windows && !persistent) checkHolds([run], ctl, file, true);
     else {
       assert.deepEqual([held, verdict, reason, code], [false, 'error', 'fs-error', 'EPERM'], details);
+      const d = run.result.diagnostic;
+      assert.equal(d?.stage, 'confirmation-guard', details);
+      assert.equal(d.code, code);
+      assert.equal(d.open_attempts, opens);
+      assert.equal(d.waited_ms, windows ? 25 : 0);
+      assert.equal(d.publication, 1);
+      assert.equal(d.unconfirmed, true);
       assert.deepEqual(readdirSync(dir), ['ctl', 'sync.lock']);
       const left = JSON.parse(readFileSync(file, 'utf8'));
       assert.ok(left.pid === run.pid && left.token, 'the unconfirmed file still names the child');
@@ -739,9 +757,89 @@ for (const [label, { guard, persistent, link = 'EPERM', errors = ['EPERM'], guar
       assert.equal(run.result.verdict, 'error', details);
       assert.equal(run.result.reason, 'fs-error', details);
       assert.equal(run.result.code, windows ? failure : errors[0], details);
+      const d = run.result.diagnostic;
+      assert.equal(d?.stage, guard ? 'recovery-guard' : 'exclusive-create', details);
+      assert.equal(d.verdict, guard ? 'dead' : null);
+      assert.equal(d.code, run.result.code);
+      assert.equal(d.publication, 1);
+      assert.equal(d.open_attempts, run.result.opens);
+      assert.equal(d.waited_ms, windows && opens === 3 ? Math.min(19, guardWaitMs) : 0);
+      assert.equal(d.recovery_attempted, !!guard);
+      assert.equal(d.unconfirmed, false);
       if (guard) assert.ok(readFileSync(file, 'utf8') === JSON.stringify(stale), 'original lock unchanged');
     }
     assert.deepEqual(readdirSync(dir), guard && !run.result.held ? ['ctl', 'sync.lock'] : ['ctl']);
+  });
+}
+
+test('a hard-link failure has no exclusive opens or owner verdict', async t => {
+  const dir = tempDir(t, 'kordrun-owner-lock-');
+  const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+  mkdirSync(ctl);
+  const run = await runChild({ name: 'link', file, ctl, denial: { path: file, link: 'EACCES' } });
+  assert.equal(run.code, 0, diagnostics([run]));
+  const { held, opens, links, diagnostic: d } = run.result;
+  assert.deepEqual([held, opens, links], [false, 0, 1]);
+  assert.deepEqual([d.stage, d.code, d.verdict, d.open_attempts], ['hard-link', 'EACCES', null, 0]);
+  assert.deepEqual(readdirSync(dir), ['ctl']);
+});
+
+test('exclusive close failure leaves the fallback publication unconfirmed', async t => {
+  const dir = tempDir(t, 'kordrun-owner-lock-');
+  const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+  mkdirSync(ctl);
+  const denial = { path: file, link: 'ENOTSUP', close: 'EIO' };
+  const run = await runChild({ name: 'close', file, ctl, denial });
+  assert.equal(run.code, 0, diagnostics([run]));
+  const { held, opens, links, code, diagnostic: d } = run.result;
+  assert.deepEqual([held, opens, links, code], [false, 1, 1, 'EIO']);
+  assert.deepEqual([d.stage, d.unconfirmed, d.code], ['exclusive-close', true, 'EIO']);
+  assert.deepEqual([d.open_attempts, d.publication], [1, 1]);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, run.pid);
+  assert.deepEqual(readdirSync(dir), ['ctl', 'sync.lock']);
+});
+
+test('a blocked confirmation leaves the publication unconfirmed, without an I/O failure', async t => {
+  const dir = tempDir(t, 'kordrun-owner-lock-');
+  const ctl = join(dir, 'ctl'), file = join(dir, 'sync.lock');
+  mkdirSync(ctl);
+  const run = await runChild({ name: 'blocked', file, ctl, guardWaitMs: 7,
+    forcedLinkCode: 'ENOTSUP', denial: { blockGuard: true } });
+  assert.equal(run.code, 0, diagnostics([run]));
+  const { held, code, reason, diagnostic: d } = run.result;
+  assert.deepEqual([held, code, reason], [false, null, 'unconfirmed']);
+  assert.equal(d.guard_verdict, 'invalid-young');
+  assert.deepEqual([d.stage, d.unconfirmed, d.blocked, d.waited_ms], ['confirmation', true, true, 7]);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, run.pid);
+});
+
+for (const [displace, forcedLinkCode] of [['always'], ['once'], ['always', 'EPERM'], ['once', 'EPERM']]) {
+  const outcome = displace === 'always' ? 'times out' : 'succeeds before a fresh denial';
+  test('stale displacement ' + outcome + (forcedLinkCode ? ' without hard links' : ''), async t => {
+    const { dir, file, bytes } = plant(t, schema1(earlierBoot()));
+    const ctl = join(dir, 'ctl');
+    mkdirSync(ctl);
+    const denial = { displace, path: file, link: 'EPERM', errors: ['EACCES'] };
+    const run = await runChild({ name: 'busy', file, ctl, denial, forcedLinkCode, pollMs: 7, guardWaitMs: 7 });
+    assert.equal(run.code, 0, diagnostics([run]));
+    const { held, diagnostic: d, pauses, opens } = run.result;
+    assert.equal(held, false);
+    assert.deepEqual(pauses, [[0, 7]]);
+    if (forcedLinkCode) assert.equal(run.result.links, displace === 'always' ? 1 : 2, 'guard and any fresh publication must use fallback');
+    assert.equal(d.recovery_attempted, true);
+    assert.equal(d.open_attempts, opens);
+    if (displace === 'always') {
+      assert.deepEqual([d.stage, d.verdict, d.code, d.publication], ['displacement', 'dead', 'EBUSY', 1]);
+      assert.deepEqual([d.displacement_retries, d.displacement_waited_ms], [1, 7]);
+      assert.equal(d.waited_ms, 7);
+      assert.equal(readFileSync(file, 'utf8'), bytes);
+      assert.deepEqual(readdirSync(dir), ['ctl', 'sync.lock']);
+    } else {
+      assert.deepEqual([d.stage, d.verdict, d.code, d.publication], ['exclusive-create', null, 'EACCES', 2]);
+      assert.equal(d.displacement_retries, null);
+      assert.equal(d.open_attempts, 1);
+      assert.deepEqual(readdirSync(dir), ['ctl']);
+    }
   });
 }
 
@@ -758,6 +856,9 @@ test('Windows exclusive-create fallback: a live owner publishing during the paus
   const { held, verdict, reason, code, links, opens, pauses } = run.result;
   assert.deepEqual([held, verdict, reason, code], [false, 'live', 'owner-alive', null], details);
   assert.deepEqual([links, opens, pauses], [1, 3, [[2, 25]]], details);
+  const d = run.result.diagnostic;
+  assert.deepEqual([d.stage, d.verdict, d.reason, d.code], ['owner-check', 'live', 'owner-alive', null]);
+  assert.deepEqual([d.open_attempts, d.waited_ms, d.publication, d.recovery_attempted], [3, 25, 1, false]);
   assert.ok(readFileSync(file, 'utf8') === JSON.stringify(replacement), 'live owner unchanged');
   assert.deepEqual(readdirSync(dir), ['ctl', 'sync.lock']);
 });

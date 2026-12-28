@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, mk
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { KordrunError, fromPluginError } from './errors.mjs';
+import { KordrunError, fromPluginError, toRefusal } from './errors.mjs';
 import { COMPAT, checkCompatibility } from './compat.mjs';
 import { deleteRelease, listReleases, readRelease, stageRelease, verifyPackage } from './release.mjs';
 import { checkTarball } from './tar.mjs';
@@ -58,9 +58,8 @@ function finish(result, exit, outcome) {
 }
 
 function refusalOf(error) {
-  if (error instanceof KordrunError) return { component: error.component, reason: error.reason, message: error.message };
-  const converted = fromPluginError(error);
-  if (converted instanceof KordrunError) return refusalOf(converted);
+  const refusal = toRefusal(error);
+  if (refusal) return refusal;
   if (error && STORE_ERROR_CODES.includes(error.code)) {
     return { component: 'compat', reason: 'audit-store-unresolved', message: 'The audit store could not be resolved (' + error.code + '); check KORDRUN_AUDIT_HOME, DAYFLOW_AUDIT_HOME and the machine-local file. Nothing changed.' };
   }
@@ -1545,7 +1544,7 @@ export async function doctor(ctx, deps) {
     try { readRelease(home, version); } catch (error) { problem(error.reason ?? 'release-store-invalid', error.message ?? 'A retained release failed verification.'); }
   }
   const lock = readHomeLock(home);
-  if (lock) problem('kordrun-locked', lock.invalid ? `An invalid ${LOCK_LABEL} exists.` : `${LOCK_LABEL} is held by process ${lock.pid}${lock.created_at ? ' since ' + lock.created_at : ''}.`);
+  if (lock) problem('kordrun-locked', lock.invalid ? `An invalid ${LOCK_LABEL} exists.` : `${LOCK_LABEL} is present. Check for active operations.`);
   for (const item of result.warnings) if (['pending-recovery', 'content-changed', 'interrupted-switch', 'marker-not-file', 'plugin-missing', 'plugin-unmanaged-version', 'plugin-invalid', 'metadata-invalid', 'missing-files', 'unowned-files', 'not-managed', 'link-target', 'identity-mismatch'].includes(item.reason)) problems.push(item.reason);
   result.details = { ...(result.details ?? {}), problems: [...new Set(problems)] };
   if (problems.length) return finish(result, EXIT.REFUSED, 'checked');

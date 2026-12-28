@@ -439,7 +439,7 @@ changes nothing, except `record-not-finalized` (the settings file may already be
 | `settings-invalid` | The settings file is not valid JSON, has comments or duplicate keys, a non-array rule list, is a link, or is over 1 MiB. It also covers a number Kordrun cannot rewrite exactly when it must re-render the file (detail `number-not-preserved`): edit the number or reformat the file, then preview. |
 | `settings-dir-missing` | The folder of the settings file does not exist. Start Claude once with this configuration, or pass `--settings`. |
 | `config-home-mismatch` | The resolved file is not the one Claude reads here. Set `CLAUDE_CONFIG_DIR` or pass `--settings`. |
-| `kordrun-locked` | Another kordrun command holds the home lock; run it again when that command has finished. |
+| `kordrun-locked` | Check [the refusal's lock fields](RELEASE.md#diagnose-a-lock-refusal) for the scope, owner verdict and failure stage. Wait for live owners or check access for filesystem errors. |
 | `config-home-relative` | `CLAUDE_CONFIG_DIR` is relative; set an absolute path, or pass `--settings`. |
 | `settings-not-default` | Warning only: `--settings` names a file Claude reads only when launched with it. It also appears when `--settings` is used with a relative `CLAUDE_CONFIG_DIR`. |
 | `record-invalid` | The ownership record is unreadable or invalid. Inspect `<kordrun-home>/permissions`. |

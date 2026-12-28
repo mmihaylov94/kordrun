@@ -9,7 +9,7 @@
 // preview and apply need an installation (exit 3); status, remove and preview --remove need only the Kordrun home (M4).
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { KordrunError } from './errors.mjs';
+import { KordrunError, toRefusal } from './errors.mjs';
 import { readState, withHomeLock, LOCK_LABEL } from './state.mjs';
 import { EXIT, configHomeOf, exitForReason, homeOf, newResult, refuse, settingsOf, userHome } from './lifecycle.mjs';
 import {
@@ -214,7 +214,8 @@ export async function permissions(ctx, deps = {}) {
       return refuse(result, [{ component: COMPONENT, reason: 'permissions-write-failed', message: 'The permissions command failed (' + code + '); the Claude settings file was not changed, but the permissions record may still be pending. Run kordrun permissions status, then preview again.' }]);
     }
     if (['plan-stale', 'settings-changed', 'record-not-finalized'].includes(error.reason)) addNext(result, previewLine);
-    const refusal = { component: error.component, reason: error.reason, message: error.message };
+    if (error.reason === 'permissions-io-failed') addNext(result, previewLine);
+    const refusal = toRefusal(error);
     if (error.recordPending) {
       // D016 (1): a settings-changed refusal whose record restore failed.
       refusal.message += ' The permissions record may still be pending; run kordrun permissions status.';

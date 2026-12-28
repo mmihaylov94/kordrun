@@ -118,7 +118,8 @@ export async function syncLauncherCommand(argv = [], deps = {}) {
     // m5: mirrors `runtime sync unlock`: removes exactly the named instance through owner-lock's guarded removal.
     const result = unlockLauncherLock({ root, token: values.token });
     const report = result.report ? { verdict: result.report.verdict ?? null, reason: result.report.reason ?? null, code: result.report.code ?? null,
-      holder_pid: result.report.holder_pid ?? null, guidance: result.report.guidance ?? null } : null;
+      holder_pid: result.report.holder_pid ?? null, guidance: result.report.guidance ?? null,
+      ...(result.report.diagnostic && { diagnostic: result.report.diagnostic }) } : null;
     const code = result.removed ? 0 : result.outcome === 'usage' ? 2 : 1;
     print({ kind: 'kordrun-sync-launcher-unlock', removed: result.removed, outcome: result.outcome, report },
       'sync-launcher unlock: ' + (UNLOCK_TEXT[result.outcome] ?? 'refused (' + result.outcome + (report?.reason ? ', ' + report.reason : '') + (report?.code ? ', ' + report.code : '') + ')') + ' (exit ' + code + ')');

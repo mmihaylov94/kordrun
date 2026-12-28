@@ -19,7 +19,7 @@ import { genericTaskPath, safe, taskFiles } from './task-files.mjs';
 import { AUDIT_TREE_MARKER, readTaskRecords, openItems, setTaskWriteObserver, withEvidenceLock } from './task-record.mjs';
 import { pathKey, openStore } from './audit-store.mjs';
 import { userStoreDir } from './agent-audit.mjs';
-import { acquireOwnerLock, inspectOwnerLock, ownerLockDeps, removeJudgedLock, SHARING_CODES } from './owner-lock.mjs';
+import { acquireOwnerLock, inspectOwnerLock, lockDiagnostic, ownerLockDeps, removeJudgedLock, SHARING_CODES } from './owner-lock.mjs';
 
 export const STORE_KIND = 'kordrun-audit-sync-store';
 export const TREE_KIND = 'kordrun-audit-tree';
@@ -414,6 +414,7 @@ const LOCK_FILES = { sync: ['sync.lock', SYNC_LOCK_KIND], journal: ['journal.loc
 function lockField(name, report, taskPath) {
   if (!report) return null;
   const field = { name, ...report };
+  if (report.diagnostic) field.diagnostic = lockDiagnostic(report.diagnostic);
   if ((report.verdict === 'unverifiable' || report.verdict === 'unverified') && typeof report.token === 'string') {
     field.guidance = report.label + ' is held by ' + (report.holder_pid === null ? 'an unknown process' : 'PID ' + report.holder_pid) +
       ' on another machine or OS, or cannot be verified (' + report.reason + '); if no Kordrun sync of this task runs anywhere: runtime sync unlock ' +

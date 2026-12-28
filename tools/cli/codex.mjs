@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { buildPlugin, renameWithRetry, verifyPlugin } from '../../scripts/plugin-package.mjs';
 import { acquireOwnerLock } from '../workflow/owner-lock.mjs';
 import { nativeAbsolute, pathWithin } from '../workflow/machine-local.mjs';
-import { withHomeLock } from './state.mjs';
-import { fail } from './errors.mjs';
+import { lockStat, withHomeLock } from './state.mjs';
+import { fail, lockError } from './errors.mjs';
 import { guardPath, homeOf, newResult, userHome } from './lifecycle.mjs';
 import { PLUGIN_DIR, sha256, stripReleaseSuffix, verifyPackage } from './release.mjs';
 
@@ -238,12 +238,12 @@ export function codex(ctx, { checkpoint }) {
   const change = homeLocked => {
     const paths = locations(ctx, action === 'setup');
     if (!exists(paths.store)) return transition(ctx, paths);
-    const lock = lockSkills(paths);
+    const lock = lockSkills(paths, 'codex-' + action);
     try {
       // Standalone setup must not create a management home. If one appeared
       // before our skill lock was visible, restart in the normal lock order.
       if (!homeLocked && home && exists(home)) {
-        fail('kordrun-locked', 'The management home appeared during Codex setup. Retry the command.');
+        throw lockError('management-home', 'codex-' + action, { stage: 'home-check', reason: 'home-appeared', recovery_attempted: false });
       }
       return transition(ctx, paths, checkpoint);
     } finally { lock.release(); }
@@ -253,12 +253,12 @@ export function codex(ctx, { checkpoint }) {
   return withHomeLock(home, 'codex ' + action, () => change(true));
 }
 
-function lockSkills(paths) {
+function lockSkills(paths, operation) {
   const file = join(paths.store, 'install.lock');
-  const stat = exists(file);
+  const stat = lockStat(file, 'codex-install', operation);
   if (stat && (stat.isSymbolicLink() || !stat.isFile())) invalid();
   const lock = acquireOwnerLock({ file, kind: 'kordrun-codex-install', label: 'Codex skills' });
-  if (!lock.held) fail('kordrun-locked', 'Another Codex installation operation may be in progress.');
+  if (!lock.held) throw lockError('codex-install', operation, lock.report?.diagnostic);
   return lock;
 }
 
@@ -272,7 +272,7 @@ export function clientCodex(ctx, create = false) {
     store: paths.store, active: state.active, pending: state.pending,
     hasLiveSkills() { return names.some(name => exists(join(paths.skills, name))); },
     async locked(fn) {
-      const lock = lockSkills(paths);
+      const lock = lockSkills(paths, 'client-' + ctx.args[0]);
       try { return await fn(); } finally { lock.release(); }
     },
     check(manifest) {

@@ -800,6 +800,8 @@ test('criterion 12: the home lock refuses a concurrent apply and remove with kor
   await state.withHomeLock(world.home, 'test-holder', async () => {
     const apply = await perm(world, pkg, ['apply', '--plan-hash', hashOf(preview)]);
     assertRefused(apply, 'kordrun-locked', { component: 'state' });
+    assert.equal(apply.result.refusals[0].lock.scope, 'management-home');
+    assert.equal(apply.result.refusals[0].lock.operation, 'permissions-apply');
     assert.equal(readFileSync(world.settings, 'utf8'), text);
     assert.deepEqual(recordFiles(world), []);
   });

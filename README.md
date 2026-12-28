@@ -79,6 +79,8 @@ to bootstrap a trusted local release. Use `kordrun client plan` before
 setup. Add `--collector` only if you want to enable it with Claude. Updates preserve
 the installed selection. `kordrun client rollback` switches the CLI and selected
 components together. Keep the separate trusted bootstrap for recovery.
+For a [lock refusal](docs/RELEASE.md#diagnose-a-lock-refusal), inspect
+`refusals[].lock` in JSON output before retrying.
 
 ## Develop and verify
 
