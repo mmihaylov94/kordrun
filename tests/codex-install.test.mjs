@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ownerRecord } from '../tools/workflow/owner-lock.mjs';
 import { main } from '../tools/cli/main.mjs';
 import { REPO, put, tempDir } from './config-fixtures.mjs';
 
@@ -36,6 +37,49 @@ function candidate(root) {
   put(pkgRoot, 'plugin/README.md', 'changed\n');
   return pkgRoot;
 }
+
+test('standalone Codex reports the lock verdict without exposing owner data or mutating skills', async t => {
+  const { root, home, store, run } = fixture(t);
+  await run('setup');
+  const state = read(join(store, 'state.json'));
+  const file = join(store, 'install.lock');
+  const marker = 'private-holder';
+  const owner = ownerRecord({ kind: 'kordrun-codex-install', token: marker });
+  owner.process_space = { host: 'private-machine-name' };
+  const foreign = { ...owner, machine: { ...owner.machine, host_hash: marker }, created_at: marker };
+  for (const [action, bytes, verdict, reason] of [
+    ['setup', JSON.stringify(owner), 'live', 'own-process'],
+    ['update', JSON.stringify(foreign), 'unverifiable', 'another-machine-or-os'],
+    ['recover', '{' + marker, 'invalid-young', 'invalid-record'],
+  ]) {
+    writeFileSync(file, bytes);
+    const failure = await run(action, 1);
+    const [{ component, reason: refusal, lock }] = failure.refusals;
+    assert.equal(component, 'state');
+    assert.equal(refusal, 'kordrun-locked');
+    assert.equal(lock.scope, 'codex-install');
+    assert.equal(lock.operation, 'codex-' + action);
+    assert.equal(lock.stage, 'owner-check');
+    assert.equal(lock.verdict, verdict);
+    assert.equal(lock.reason, reason);
+    assert.equal(lock.recovery_attempted, false);
+    assert.deepEqual(failure.changed, []);
+    const lines = [];
+    const capture = line => lines.push(line);
+    assert.equal(await main(['codex', action, '--home', home], {
+      env: { KORDRUN_REQUIRE_OVERRIDES: '1', HOME: root, USERPROFILE: root }, out: capture, err: capture,
+    }), 1);
+    const text = lines.join('\n');
+    assert.match(text, /Codex installation/i);
+    assert.match(text, /owner-check/);
+    assert.match(text, /wait|retry/i);
+    for (const secret of [marker, 'skill test home', owner.machine.host_hash, owner.process_space?.host].filter(Boolean)) {
+      assert.ok(!(text + JSON.stringify(failure)).includes(secret), 'private lock metadata leaked');
+    }
+    assert.equal(read(file), bytes);
+    assert.equal(read(join(store, 'state.json')), state);
+  }
+});
 
 test('Codex-only explicit skills use one verified runtime and no collector or other provider setup', async t => {
   const { home, skills, run } = fixture(t);

@@ -1016,6 +1016,10 @@ test('N2: a journal.lock whose owner cannot be verified is never taken over; it 
     assert.equal(result.lock?.verdict, 'unverifiable', label + ': ' + JSON.stringify(result.lock));
     assert.equal(result.lock?.reason, 'another-machine-or-os', label);
     assert.equal(result.lock?.token, token, label);
+    const diagnostic = result.lock.diagnostic;
+    assert.equal(diagnostic.stage, 'owner-check');
+    assert.equal(diagnostic.verdict, 'unverifiable');
+    assert.ok(!JSON.stringify(diagnostic).includes(token));
     assert.match(String(result.lock?.name ?? result.lock?.label), /journal/, label);
     assert.equal(readFileSync(join(w.folder, 'journal.lock'), 'utf8'), planted, label + ': the lock bytes are unchanged');
     for (const name of names) assert.ok(!journalPaths(w).includes(name), label + ': ' + name + ' is not journaled');

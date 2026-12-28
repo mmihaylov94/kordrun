@@ -34,18 +34,46 @@ test('tampering, changed selection, incompatible stores and active locks block u
     const failure = f.refuse('apply', ...args);
     assert.equal(failure.refusals[0].reason, reason, JSON.stringify(failure));
     assert.deepEqual(f.snapshot(), before);
+    if (reason !== 'kordrun-locked') assert.ok(!('lock' in failure.refusals[0]));
+    return failure;
   }
   refused('usage', '--tarball', B.tgz);
   refused('release-mismatch', '--tarball', B.tgz, '--release-hash', A.release_hash);
   refused('selection-changed', '--providers', 'claude', ...input(B));
-  await withHomeLock(f.env.KORDRUN_HOME, 'test', () => refused('kordrun-locked', ...input(B)));
+  function locked(scope) {
+    const failure = refused('kordrun-locked', ...input(B));
+    const [{ component, lock }] = failure.refusals;
+    assert.equal(failure.exit, 1);
+    assert.equal(component, 'state');
+    assert.equal(lock.scope, scope);
+    assert.equal(lock.operation, 'client-apply');
+    assert.equal(lock.recovery_attempted, false);
+    assert.ok(['live', 'unverifiable'].includes(lock.verdict));
+    assert.deepEqual(failure.changed, []);
+    return failure;
+  }
+  await withHomeLock(f.env.KORDRUN_HOME, 'test', () => locked('management-home'));
   for (const [file, kind] of [
     [join(f.pkg, '..', '.kordrun-client.lock'), 'kordrun-client'],
     [join(f.env.CODEX_HOME, 'kordrun/install.lock'), 'kordrun-codex-install'],
   ]) {
     const lock = acquireOwnerLock({ file, kind, label: 'test' });
     assert.ok(lock.held);
-    try { refused('kordrun-locked', ...input(B)); } finally { lock.release(); }
+    try {
+      const scope = kind === 'kordrun-client' ? 'cli-prefix' : 'codex-install';
+      const failure = locked(scope);
+      assert.equal(failure.refusals[0].lock.stage, 'owner-check');
+      assert.ok(!JSON.stringify(failure).includes(lock.token));
+      if (scope === 'cli-prefix') {
+        const before = f.snapshot();
+        const rollback = f.refuse('rollback');
+        assert.equal(rollback.exit, 1);
+        assert.equal(rollback.refusals[0].reason, 'kordrun-locked');
+        assert.equal(rollback.refusals[0].lock.operation, 'client-rollback');
+        assert.equal(rollback.refusals[0].lock.scope, scope);
+        assert.deepEqual(f.snapshot(), before);
+      }
+    } finally { lock.release(); }
   }
   const layout = put(f.env.KORDRUN_AUDIT_HOME, 'layout.json', '{"layout_version":99}');
   refused('incompatible-audit-layout', ...input(B));

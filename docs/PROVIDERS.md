@@ -114,6 +114,10 @@ check out the desired revision and run the commands from the Kordrun root.
 Rollback restores the retained previous installation after an update or removal.
 Removal deactivates the three skills and retains inactive files for recovery. Use `recover`
 after an interrupted operation. Preserve any local modifications if an ownership check fails.
+For `kordrun-locked`, check [lock diagnostics](RELEASE.md#diagnose-a-lock-refusal).
+Standalone Codex changes and coordinated upgrades share the Codex installation
+lock. When both locks apply, Kordrun acquires the management home lock before
+the Codex lock.
 
 ```bat
 node bin\kordrun.mjs codex update

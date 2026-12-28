@@ -298,6 +298,53 @@ with an original CMD launcher on Windows or npm symlink on Linux are supported.
 Linked package directories, custom launchers and read-only prefixes are unsupported.
 Do not run npm or another installer against the prefix during a switch.
 
+### Diagnose a lock refusal
+
+Inspect `refusals[].lock` in saved JSON. Lock conflicts retain `kordrun-locked`.
+Home filesystem failures retain their command-specific reason. A missing object
+or `null` field means that fact is unavailable. Use `--json` on your next safe retry.
+
+For example, an interrupted `client recover` can report exit 6 and
+`details.recovery: "cli"` in either case below. The phase tells you how far the
+switch progressed. The failing lock can belong to a different component.
+These are selected fields from two possible refusals.
+
+```jsonl
+{"component":"state","reason":"kordrun-locked","lock":{"scope":"codex-install","operation":"client-recover","stage":"exclusive-create","verdict":null,"code":"EPERM","publication":1,"open_attempts":3}}
+{"component":"state","reason":"kordrun-locked","lock":{"scope":"codex-install","operation":"client-recover","stage":"owner-check","verdict":"live","reason":"owner-alive","code":null}}
+```
+
+| Observed fields in `lock` | Safe next action |
+| --- | --- |
+| `stage: owner-check`, `verdict: live` | Wait for the active installation to finish. The Windows check also protects a process whose start falls within the five-second tolerance. This verdict alone cannot prove PID reuse or forward progress. |
+| `verdict: unverifiable`, `reason: process-table-unavailable` | Check whether the owner can be inspected and whether another environment is using the installation. Retry once you can account for the holder. A deferred lookup instead reports `unverified` and `lookup-deferred`. |
+| `stage: exclusive-create`, `code: EPERM`, `open_attempts: 3` | Windows denied all three opens. Check directory access and open handles, then retry. The code alone cannot identify the cause or establish that a competing installer exists. |
+| `stage: recovery-guard`, `guard_verdict: live`, `blocked: true` | Wait for the other recovery to finish. For an invalid or unverifiable guard, check for interrupted work before retrying. Escalate persistent conflicts to the operator. |
+| `unconfirmed: true` | The fallback publication could not be confirmed. Let the publishing process exit and retry through the same command or trusted recovery procedure. |
+
+Leave lock files, guards and journals intact. For a pending client switch, follow
+[Rollback and recovery](#rollback-and-recovery). Avoid starting another update.
+
+- `scope` identifies the CLI prefix (`cli-prefix`), Codex skills (`codex-install`)
+  or management directory (`management-home`). `operation` identifies the caller.
+  The home lock uses separate process-space and takeover checks. Home I/O
+  failures retain the command's existing error reason. A home process check
+  that returns EPERM reports `process-denied` and keeps the owner protected.
+  It supplies no filesystem code.
+- `stage` identifies the failed step. `code` is an allowlisted filesystem code.
+  `link_code` describes a link failure that led to fallback. `verdict` and
+  `owner_reason` describe the owner when known. Guard observations use
+  `guard_stage`, `guard_verdict` and `guard_reason`.
+- `publication` counts primary publication rounds starting at one, including
+  polls and a fresh publication after stale recovery. `open_attempts` counts
+  exclusive opens including the first within the reported publication or guard.
+  `waited_ms` is elapsed acquisition time in milliseconds, including earlier
+  rounds. `displacement_retries` excludes the first rename. Its separate
+  `displacement_waited_ms` applies to that displacement.
+- `recovery_attempted` refers to stale lock recovery during acquisition.
+  `blocked` and `unconfirmed` describe recovery or confirmation problems.
+  None of these fields authorizes a takeover.
+
 ### Rollback and recovery
 
 The client keeps the current archive and up to two previous releases in the

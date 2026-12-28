@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { KordrunError } from './errors.mjs';
+import { KordrunError, refusalLock, toRefusal } from './errors.mjs';
 import { readManifest } from './release.mjs';
 import * as lifecycle from './lifecycle.mjs';
 import { permissions } from './permissions.mjs';
@@ -103,6 +103,7 @@ const redact = text => redactText(text).slice(0, 400);
  */
 function redactResult(result) {
   for (const item of [...(result.refusals ?? []), ...(result.warnings ?? [])]) {
+    if (item?.lock) item.lock = refusalLock(item.lock);
     if (item && typeof item.message === 'string') item.message = redactText(item.message).slice(0, 1000);
   }
   if (Array.isArray(result.details?.output)) result.details.output = result.details.output.map(line => redactText(line).slice(0, 1000));
@@ -295,7 +296,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     result = newResult(ctxBase, command);
     if (error instanceof KordrunError || error?.name === 'KordrunPluginError' || error?.refusals) {
       const refusals = error.refusals ?? [error instanceof KordrunError
-        ? { component: error.component, reason: error.reason, message: error.message }
+        ? toRefusal(error)
         : { component: 'plugin', reason: error.reason, message: error.sentence ?? error.reason }];
       refuse(result, refusals, exitForReason(refusals[0]?.reason));
     } else if (['ERR_KORDRUN_STORE_CONFLICT', 'ERR_KORDRUN_STORE_SPLIT', 'ERR_KORDRUN_MACHINE_INVALID'].includes(error?.code)) {

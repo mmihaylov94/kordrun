@@ -75,6 +75,10 @@ against an independent bundle hash or a client tarball against its trusted relea
 hash. Keep a separate bootstrap for interrupted CLI changes. Use isolated prefixes
 and fake services in tests. File verification does not establish client discovery.
 
+For [lock diagnostics](docs/RELEASE.md#diagnose-a-lock-refusal), keep the CLI
+refusal projection separate from private operator reports. Use isolated lock
+fixtures and preserve owner, guard, retry and recovery decisions.
+
 For [private bundles](docs/RELEASE.md), use `npm run release:bundle` from one reviewed
 Git snapshot. Keep the two archives separate. The client must stay dependency-free.
 Keep the server inventory explicit and verify both components offline against a trusted
