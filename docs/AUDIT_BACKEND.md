@@ -274,7 +274,11 @@ Behavior to know:
   pending while a journaled revision is unacknowledged or its current bytes are neither journaled nor acknowledged.
   - **Growth:** the journal keeps one full copy of every revision until it is acknowledged, so it grows during a long
     outage. Leftover temporary files in the journal are removed by the scan.
-  - **Journal lock:** writing an entry takes a short per-task owner lock, `sync/<task id>/journal.lock`. It is never
+  - **Journal lock:** writing an entry takes a short per-task owner lock, `sync/<task id>/journal.lock`.
+    A sync scan checks up to 32 documents per acquisition and releases the lock between documents
+    once 25 ms have elapsed. A slow document can take longer. A record and its cited evidence stay
+    together, with evidence checked first. Runtime writes still lock each revision separately.
+    The lock is never
     taken over because of its age: only a lock whose owner is proven dead, or an invalid lock unchanged for 5 s, is
     recovered ([Lock ownership](#lock-ownership-and-stale-lock-recovery)). A wait for a live owner gives up after about
     5 s (plus up to 5 s while another process is recovering the lock) and the write is skipped. A process waits for a

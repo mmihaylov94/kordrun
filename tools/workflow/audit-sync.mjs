@@ -537,21 +537,23 @@ function withJournalLock(folder, action, { expensive = true } = {}) {
 function journalRevision(folder, taskDir, path, source, context = null) {
   ensureDir(folder);
   ensureDir(journalDir(folder));
-  return withJournalLock(folder, () => {
-    const bytes = journalBytes(taskDir, path);
-    if (!bytes) return null;
-    const sha256 = sha256Raw(bytes);
-    const acks = context?.acks ?? readAcks(folder);
-    const entries = journalEntries(folder);
-    if (knownRevision(path, sha256, openEntries(folder, acks, { entries }), acks, context?.refused ?? null)) return null;
-    let n = acks.maxRev;
-    for (const entry of entries) n = Math.max(n, entry.n);
-    const id = String(n + 1).padStart(12, '0') + '-' + pathTag(path) + '-' + sha256.slice(0, 16) + '-' + randomBytes(4).toString('hex');
-    atomicWrite(join(journalDir(folder), id + '.json'), JSON.stringify({ kind: JOURNAL_KIND, schema_version: 1, id, path, size: bytes.length, sha256, source,
-      journaled_at: now(), content_base64: bytes.toString('base64') }) + '\n');
-    testExit('journal-entry');
-    return id;
-  }, { expensive: source !== 'runtime' });
+  return withJournalLock(folder, () => journalLocked(folder, taskDir, path, source, context), { expensive: source !== 'runtime' });
+}
+// Caller holds journal.lock. Never reuse the journal listing after appending a revision.
+function journalLocked(folder, taskDir, path, source, context) {
+  const bytes = journalBytes(taskDir, path);
+  if (!bytes) return null;
+  const sha256 = sha256Raw(bytes);
+  const acks = context?.acks ?? readAcks(folder);
+  const entries = journalEntries(folder);
+  if (knownRevision(path, sha256, openEntries(folder, acks, { entries }), acks, context?.refused ?? null)) return null;
+  let n = acks.maxRev;
+  for (const entry of entries) n = Math.max(n, entry.n);
+  const id = String(n + 1).padStart(12, '0') + '-' + pathTag(path) + '-' + sha256.slice(0, 16) + '-' + randomBytes(4).toString('hex');
+  atomicWrite(join(journalDir(folder), id + '.json'), JSON.stringify({ kind: JOURNAL_KIND, schema_version: 1, id, path, size: bytes.length, sha256, source,
+    journaled_at: now(), content_base64: bytes.toString('base64') }) + '\n');
+  testExit('journal-entry');
+  return id;
 }
 /** Bytes of a task file that may be journaled (regular, safe name, not transient, within the document limit), else null. */
 function journalBytes(taskDir, rel) {
@@ -565,15 +567,15 @@ const RECORD_FILE = /(?:^|\/)records\/[^/]+\.json$/;
 /**
  * Journal a task file. For a record that cites evidence, the evidence file is journaled first when its bytes differ from
  * its latest journaled or acknowledged revision (M1), so the record never precedes its evidence in journal order. The
- * citation is read before the locks; each file's journaled bytes are read under the journal lock.
+ * runtime reads the citation before locking. Scans hold the lock for both files.
  */
-function journalTaskFile(folder, taskDir, rel, source, context = null) {
+function journalTaskFile(folder, taskDir, rel, source, context = null, append = journalRevision) {
   if (RECORD_FILE.test(rel)) {
     let cited = null;
     try { cited = JSON.parse((journalBytes(taskDir, rel) ?? Buffer.alloc(0)).toString('utf8'))?.evidence?.path ?? null; } catch { cited = null; }
-    if (typeof cited === 'string' && cited !== rel && pathOK(cited)) journalRevision(folder, taskDir, cited, source, context);
+    if (typeof cited === 'string' && cited !== rel && pathOK(cited)) append(folder, taskDir, cited, source, context);
   }
-  journalRevision(folder, taskDir, rel, source, context);
+  append(folder, taskDir, rel, source, context);
 }
 /** task-files onWrite for a central tree: journal the file just written by the runtime. */
 function journalTaskWrite(folders, tasksRoot, taskPath, rel) {
@@ -603,6 +605,22 @@ function journalRecorderWrite(treeRoot, absPath) {
 }
 setTaskWriteObserver(journalRecorderWrite);
 /**
+ * Amortize lock publication across adjacent documents. Check elapsed time
+ * between documents so a record and its cited evidence stay together. Start
+ * the clock after acquisition and always process at least one document.
+ */
+export function scanJournalChunks(documents, withLock, visit, clock = () => performance.now()) {
+  for (let i = 0; i < documents.length;) {
+    withLock(() => {
+      const stop = Math.min(i + 32, documents.length);
+      const until = clock() + 25;
+      do {
+        visit(documents[i++]);
+      } while (i < stop && clock() < until);
+    });
+  }
+}
+/**
  * Sync start (and before each new batch), under the sync lock: remove acknowledged entries and leftover temporary files (m4),
  * then journal every file whose bytes differ from its latest journaled or acknowledged revision (records after the others,
  * each record's cited evidence first). `refused` (N3) is the set of refused path and hash pairs that count as known. The scan
@@ -623,9 +641,11 @@ function journalChanges(files, taskPath, { refused = null } = {}) {
   } catch (error) { return busy(error); }
   const taskDir = files.path(taskPath);
   const context = { acks, refused };
-  for (const item of scanTask(files, taskPath).documents) {
-    try { journalTaskFile(folder, taskDir, item.path, 'scan', context); } catch (error) { return busy(error); }
-  }
+  try {
+    scanJournalChunks(scanTask(files, taskPath).documents,
+      action => withJournalLock(folder, action),
+      item => journalTaskFile(folder, taskDir, item.path, 'scan', context, journalLocked));
+  } catch (error) { return busy(error); }
   return null;
 }
 /** The refused path and hash pairs of the rejected batch that paused automatic sync (N3), or null. */
