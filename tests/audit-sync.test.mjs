@@ -15,7 +15,7 @@ import { createProject, workflowConfig, RUNTIME } from './runtime-fixtures.mjs';
 import { sha256Utf8Lf } from '../tools/workflow/audit-hash.mjs';
 import { tempDir, treeSnapshot } from './config-fixtures.mjs';
 import { lockProcessSpace, sameProcessSpace, taskWriteLockPath } from '../tools/workflow/task-record.mjs';
-import { centralTaskFiles, syncTask } from '../tools/workflow/audit-sync.mjs';
+import { centralTaskFiles, scanJournalChunks, syncTask } from '../tools/workflow/audit-sync.mjs';
 
 const PROJECT = 'rt-demo';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -819,6 +819,42 @@ const journalEntries = w => {
   });
 };
 const journalPaths = w => journalEntries(w).map(entry => entry.value?.path);
+
+test('journal scan amortizes lock acquisition, yields on elapsed time and keeps document order', () => {
+  const docs = Array.from({ length: 67 }, (_, i) => i);
+  const chunks = [];
+  let held = false, time = 0;
+  const withLock = action => {
+    assert.equal(held, false);
+    time += 100; // Waiting to acquire the lock does not consume the work budget.
+    held = true;
+    chunks.push([]);
+    try { action(); } finally { held = false; }
+  };
+  const visit = i => {
+    assert.equal(held, true);
+    chunks.at(-1).push(i);
+    if (i === 1) time += 25;
+    if (i === 2) time += 50;
+  };
+  scanJournalChunks([], withLock, visit, () => time);
+  scanJournalChunks(docs, withLock, visit, () => time);
+  assert.deepEqual(chunks.map(chunk => chunk.length), [2, 1, 32, 32]);
+  assert.deepEqual(chunks.flat(), docs);
+  assert.equal(held, false);
+});
+
+test('journal scan stops before visiting a chunk whose lock is busy', () => {
+  const busy = Object.assign(new Error('busy'), { code: 'journal-busy' });
+  let locks = 0, visited = 0;
+  const withLock = action => {
+    if (++locks === 2) throw busy;
+    action();
+  };
+  assert.throws(() => scanJournalChunks(Array(65), withLock, () => { visited++; }, () => 0), error => error === busy);
+  assert.equal(visited, 32);
+  assert.equal(locks, 2);
+});
 
 test('journal: runtime writes (start through files.create, record through the recorder) are journaled with their bytes before any upload', { timeout: 120000 }, async t => {
   const w = await world(t, { mode: 'refuse' });
